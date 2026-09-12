@@ -95,6 +95,16 @@ rem LoadGameTaskList with it. The memory cost is a few hundred megabytes over
 rem a boot, which is affordable exactly once.
 if not defined ARC_NO_LEAK_FREE set ARC_LEAK_FREE=1
 
+rem ...but only until the town is up.
+rem
+rem Leaking everything is affordable for a boot and ruinous for a session:
+rem measured at about 875 MB a minute once the game is being played, 9 GB after
+rem ten minutes, at which point the machine is paging and every frame takes
+rem long enough that input feels dead -- the game is still running, it is just
+rem no longer keeping up. The walk this covers for is over before the first
+rem frame, so frame 600 is well past it and well short of the cost.
+if not defined ARC_LEAK_UNTIL set ARC_LEAK_UNTIL=600
+
 rem Hand back zeroed memory.
 rem
 rem Bionic grows its heap by mapping pages and a fresh page is zero, so a game

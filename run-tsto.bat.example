@@ -95,15 +95,20 @@ rem LoadGameTaskList with it. The memory cost is a few hundred megabytes over
 rem a boot, which is affordable exactly once.
 if not defined ARC_NO_LEAK_FREE set ARC_LEAK_FREE=1
 
-rem ...but only until the town is up.
+rem ...and, for now, for the whole run.
 rem
 rem Leaking everything is affordable for a boot and ruinous for a session:
 rem measured at about 875 MB a minute once the game is being played, 9 GB after
 rem ten minutes, at which point the machine is paging and every frame takes
-rem long enough that input feels dead -- the game is still running, it is just
-rem no longer keeping up. The walk this covers for is over before the first
-rem frame, so frame 600 is well past it and well short of the cost.
-if not defined ARC_LEAK_UNTIL set ARC_LEAK_UNTIL=600
+rem long enough that input feels dead. ARC_LEAK_UNTIL=<frame> ends the leak --
+rem but a frame number is the wrong handle on "the town has finished loading".
+rem The tutorial town is in by frame 200; a level 5 town is still loading at
+rem 600, and switching recycling on mid-load walks straight into the
+rem use-after-free the leak was covering for, and stalls there. Until the
+rem cutoff keys off the load being finished rather than off a frame, leaking
+rem for the whole run is the safe default.
+rem
+rem set ARC_LEAK_UNTIL=600
 
 rem Hand back zeroed memory.
 rem

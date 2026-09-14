@@ -254,14 +254,25 @@ with no lifting involved.
   at 28,560 draws across every configuration that shows it, which is what
   places it as a fixed particle system rather than anything scene-derived.
 
-  Workaround, until the gate is found:
+  **Do not work around this by removing the winter packs.** It looks like it
+  works and it strands saves. The client reconciles missed events once per
+  save -- ten years of them, since the server hands out 2015-era windows to a
+  2026 clock -- and that catch-up writes winter content into the town. A save
+  carrying content whose pack is absent never finishes `LoadGameTaskList`: it
+  sits on the loading screen with the memory flat, forever. Three sessions were
+  lost to discovering that, each one looking like a fresh bug.
+
+  Keep every pack installed. To make the map readable meanwhile, skip the
+  atlas the layer draws from rather than deleting its content:
 
   ```sh
-  python dlc_index_filter.py --exclude XMAS --exclude Christmas --exclude Winter
+  set ARC_GL_SKIP_TEX=2      # the id the census names; it is a 2048x2048
+                             # page holding the two cloud puffs and nothing else
   ```
 
-  then move `work/assets/dlc/*XMAS*` aside and remove `dlcindexcodesave` so the
-  index is read again. `--restore` puts the index back.
+  That leaves a lighter scatter of smaller puffs, which share an atlas page
+  with the characters and so cannot be dropped by page. A render-side skip
+  cannot strand a save, which is the whole reason to prefer it.
 
 - **The asset tier is stuck at the lowest.** We ask the server for `-25`
   textures and `-iphone` menus where a device at the same 1280×720 resolves to

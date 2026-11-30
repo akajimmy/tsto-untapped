@@ -150,6 +150,17 @@ def main(argv):
     if not argv:
         print(__doc__)
         return 2
+    if "--stacks" in argv:
+        # Every "host arc_boot.exe +0x..." line in the log named (stall/dump reports, [gl] call chains,
+        # [hwwatch]), with the line before each run of them for context.
+        hmap, names = HostMap(MAP), load_names()
+        lines = open(argv[0], encoding="utf-8", errors="replace").read().splitlines()
+        for i, l in enumerate(lines):
+            if HOST_FRAME.match(l):
+                if i and not HOST_FRAME.match(lines[i - 1]):
+                    print(lines[i - 1].rstrip())
+                print(symbolize(l, hmap, names))
+        return 0
     if "--hw" in argv:
         # ARC_HWWATCH results: each watched location with its call chain, every arc_boot.exe frame named.
         hmap, names = HostMap(MAP), load_names()

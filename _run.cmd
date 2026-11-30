@@ -8,6 +8,8 @@ setlocal EnableDelayedExpansion
 rem Test runs never appear on the desktop (2026-11-30): the window is placed off-screen with no taskbar button
 rem and never takes focus. ARC_HIDDEN_WINDOW=0 shows it. Scripted window actions go in ARC_WINDOW_SCRIPT.
 if not defined ARC_HIDDEN_WINDOW set ARC_HIDDEN_WINDOW=1
+rem Test runs are silent (2026-11-30, Nick: "mute your test runs"). ARC_NO_AUDIO=0 brings sound back.
+if not defined ARC_NO_AUDIO set ARC_NO_AUDIO=1
 set HERE=%~dp0
 set NAME=%1
 set FRAMES=%2
@@ -32,5 +34,15 @@ set TAPS=!TAPS! --entry=%B%_pointerPressed --args=!TX!,!TY!,0 --entry-at=frame:!
 shift
 goto taps
 :run
+rem Test runs never keep changes to Nick's town (2026-11-30): the server's working town (also the one play-native
+rem uses) is copied aside first and put back after, verified by hash. Before this, test taps collected rent in it.
+set TOWN=%HERE%server\towns\nicktown
+set KEEP=%HERE%_testrun-town-keep
+copy /y "%TOWN%" "%KEEP%" > nul || (echo could not copy the town aside; not running & exit /b 1)
+copy /y "%TOWN%.prev" "%KEEP%.prev" > nul 2> nul
 call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%HERE%shots\%NAME%.ppm %TAPS% > "%HERE%_%NAME%.log" 2>&1
-echo === exit %ERRORLEVEL% >> "%HERE%_%NAME%.log"
+set RC=%ERRORLEVEL%
+copy /y "%KEEP%" "%TOWN%" > nul
+if exist "%KEEP%.prev" copy /y "%KEEP%.prev" "%TOWN%.prev" > nul
+fc /b "%KEEP%" "%TOWN%" > nul && (echo === town restored >> "%HERE%_%NAME%.log") || (echo === TOWN RESTORE FAILED: copy is in %KEEP% >> "%HERE%_%NAME%.log")
+echo === exit %RC% >> "%HERE%_%NAME%.log"

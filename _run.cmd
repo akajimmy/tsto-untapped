@@ -40,6 +40,10 @@ set TAPS=!TAPS! --entry=%B%_pointerPressed --args=!TX!,!TY!,0 --entry-at=frame:!
 shift
 goto taps
 :run
+rem Never while Nick is playing (2026-11-30): a test run shares the server and the town file with play-native, and
+rem putting the town back at the end would undo whatever he saved meanwhile.
+powershell -NoProfile -Command "if (Get-Process arc_boot -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\stable\*' }) { exit 1 } else { exit 0 }"
+if errorlevel 1 (echo Nick's game is running from stable\ -- no test runs until it is closed & exit /b 2)
 rem Test runs never keep changes to Nick's town (2026-11-30): the server's working town (also the one play-native
 rem uses) is copied aside first and put back after, verified by comparison. Before this, test taps collected rent.
 set TOWN=%HERE%server\towns\nicktown

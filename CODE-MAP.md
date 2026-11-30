@@ -4,6 +4,15 @@ All addresses are image offsets in libscorpio.so (Tapped Out 4.69, the copy in w
 
 Each entry says how it is known: **confirmed** (seen in a run: log, trace, watch or save) or **static** (read from the code only; a guess until a run shows it).
 
+## Folders and builds (2026-11-30)
+
+- **stable\**: the build Nick plays. play-native.cmd runs stable\arc_boot.exe and prints stable\BUILD.txt (when it was promoted, from which androidrecomp commit). It changes only through promote-stable.cmd, on Nick's word; demote-stable.cmd puts the previous one (stable-prev\) back.
+- **androidrecomp\build-opt**: the test build. _build_opt.cmd rebuilds it; _run.cmd always runs it.
+- **testruns\**: test-run logs (NAME.log), last-frame screenshots (shots\NAME.ppm) and the copy of the town kept during a run. Test runs are muted, off-screen, and put the town back when they end.
+- **logs\**: server logs from _reset_town.ps1 and _restart_server.ps1. Play logs stay in the root: _play.log, _play-prev.log, _server-play.log.
+- **_archive\DATE\**: old logs, data and one-off scripts moved out of the root by _archive_clutter.ps1 (moved.txt lists every file). Nothing is deleted.
+- tools\logsum.py names stacks in play logs with stable\arc_boot.map and in test logs with build-opt's map (--map PATH overrides).
+
 ## How to look things up
 
 Use tools\re.py (run it with the project's Python, .venv\Scripts\python.exe):

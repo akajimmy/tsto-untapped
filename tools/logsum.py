@@ -27,7 +27,20 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-MAP = os.path.join(ROOT, "androidrecomp", "build-opt", "arc_boot.map")
+MAP = os.path.join(ROOT, "androidrecomp", "build-opt", "arc_boot.map")       # the test build
+STABLE_MAP = os.path.join(ROOT, "stable", "arc_boot.map")                     # the build play-native plays
+# Play logs (_play.log, _play-prev.log) were written by stable\arc_boot.exe, so their stacks are named with its
+# map; everything else (test runs) with the test build's. --map PATH overrides.
+
+
+def map_for(argv):
+    if "--map" in argv:
+        i = argv.index("--map")
+        if i + 1 < len(argv):
+            return argv[i + 1]
+    if argv and not argv[0].startswith("--") and os.path.basename(argv[0]).startswith("_play"):
+        return STABLE_MAP
+    return MAP
 NAMES = os.path.join(HERE, "re_names.txt")
 BASE = 0x140000000
 
@@ -143,7 +156,7 @@ def is_noise(line):
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "--sym":
-        hmap, names = HostMap(MAP), load_names()
+        hmap, names = HostMap(map_for(argv)), load_names()
         for a in argv[1:]:
             print(f"{a}: {describe_host(hmap, names, int(a, 16))}")
         return 0
@@ -153,7 +166,7 @@ def main(argv):
     if "--stacks" in argv:
         # Every "host arc_boot.exe +0x..." line in the log named (stall/dump reports, [gl] call chains,
         # [hwwatch]), with the line before each run of them for context.
-        hmap, names = HostMap(MAP), load_names()
+        hmap, names = HostMap(map_for(argv)), load_names()
         lines = open(argv[0], encoding="utf-8", errors="replace").read().splitlines()
         for i, l in enumerate(lines):
             if HOST_FRAME.match(l):
@@ -163,7 +176,7 @@ def main(argv):
         return 0
     if "--hw" in argv:
         # ARC_HWWATCH results: each watched location with its call chain, every arc_boot.exe frame named.
-        hmap, names = HostMap(MAP), load_names()
+        hmap, names = HostMap(map_for(argv)), load_names()
         lines = open(argv[0], encoding="utf-8", errors="replace").read().splitlines()
         for i, l in enumerate(lines):
             if l.startswith("[hwwatch]") or (l.startswith("      host") and i and
@@ -173,10 +186,10 @@ def main(argv):
     path = argv[0]
     full = "--full" in argv
     raw = open(path, encoding="utf-8", errors="replace").read().splitlines()
-    hmap, names = HostMap(MAP), load_names()
+    hmap, names = HostMap(map_for(argv)), load_names()
 
     print(f"log: {path}  ({len(raw)} lines)")
-    if hmap.ok and os.path.getmtime(MAP) > os.path.getmtime(path) + 5:
+    if hmap.ok and os.path.getmtime(map_for(argv)) > os.path.getmtime(path) + 5:
         print("WARNING: arc_boot.map is newer than this log; arc_boot.exe frames may be named wrongly")
 
     # Stage timeline with durations.

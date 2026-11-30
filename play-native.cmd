@@ -27,6 +27,11 @@ if not defined ARC_SLOW_FRAME_MS set ARC_SLOW_FRAME_MS=1000
 rem Creating _dump.request beside this file makes the running game write every thread's state to _play.log
 rem (what it is in, for how long, host and guest stacks), then delete the file. Nothing on screen changes.
 if not defined ARC_DUMP_REQUEST set ARC_DUMP_REQUEST=%T%_dump.request
+rem The STABLE build (2026-11-30): stable\ holds the build Nick plays; test builds go to androidrecomp\build-opt and
+rem reach stable\ only through promote-stable.cmd, on Nick's word. stable\BUILD.txt says which build it is.
+if not exist "%T%stable\arc_boot.exe" (echo no stable build in %T%stable -- run promote-stable.cmd first & exit /b 1)
+set ARC_BUILD=%T%stable
+if exist "%T%stable\BUILD.txt" type "%T%stable\BUILD.txt"
 if exist "%T%_play.log" move /y "%T%_play.log" "%T%_play-prev.log" > nul
 echo starting the game (log: _play.log)...
 call "%T%run-tsto.bat" > "%T%_play.log" 2>&1

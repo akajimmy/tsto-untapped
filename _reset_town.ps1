@@ -11,7 +11,7 @@ Copy-Item "$t\_town-from-mumu-20261130\nicktown" "$t\server\towns\nicktown" -For
 if ((Get-FileHash "$t\server\towns\nicktown").Hash -ne (Get-FileHash "$t\_town-from-mumu-20261130\nicktown").Hash) { throw 'copy mismatch' }
 $stamp = Get-Date -Format 'HHmmss'
 Start-Process -FilePath "$t\.venv-server\Scripts\python.exe" -ArgumentList '-u', 'tsto_server.py' -WorkingDirectory "$t\server" `
-    -WindowStyle Hidden -RedirectStandardOutput "$t\_server-$stamp.log" -RedirectStandardError "$t\_server-$stamp.err"
+    -WindowStyle Hidden -RedirectStandardOutput "$t\logs\server-$stamp.log" -RedirectStandardError "$t\logs\server-$stamp.err"
 Start-Sleep 4
 $code = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 5).StatusCode
-"town reset, server up ($code), log _server-$stamp.err"
+"town reset, server up ($code), log logs\server-$stamp.err"

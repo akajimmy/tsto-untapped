@@ -1,6 +1,7 @@
 @echo off
-rem _run.cmd NAME FRAMES [TAP ...] -- one test run of run-tsto.bat: NAME.log beside this file, shots\NAME.ppm at the end.
-rem Each TAP is FRAME (a tap at the centre, 640,360) or FRAME-X-Y (a tap at X,Y in the 1280x720 window):
+rem _run.cmd NAME FRAMES [TAP ...] -- one test run of run-tsto.bat with the TEST build (androidrecomp\build-opt):
+rem log in testruns\NAME.log, screenshot of the last frame in testruns\shots\NAME.ppm. Nick's play uses stable\.
+rem Each TAP is FRAME (a tap at the centre, 640,360) or FRAME-X-Y (a tap at X,Y in window pixels):
 rem press at that frame, release two frames later. run-tsto.bat's own tap at frame 70 comes before the front end
 rem once the full DLC set is installed, so later taps are needed to get past it.
 rem HERE is taken before any shift: shift moves %0 too, and %~dp0 after it points somewhere else.
@@ -11,10 +12,13 @@ if not defined ARC_HIDDEN_WINDOW set ARC_HIDDEN_WINDOW=1
 rem Test runs are silent (2026-11-30, Nick: "mute your test runs"). ARC_NO_AUDIO=0 brings sound back.
 if not defined ARC_NO_AUDIO set ARC_NO_AUDIO=1
 set HERE=%~dp0
+set OUT=%HERE%testruns
+if not exist "%OUT%\shots" mkdir "%OUT%\shots"
 set NAME=%1
 set FRAMES=%2
 if "%NAME%"=="" set NAME=run
 if "%FRAMES%"=="" set FRAMES=400
+set LOG=%OUT%\%NAME%.log
 set B=Java_com_bight_android_jni_BGCoreJNIBridge
 set TAPS=
 shift
@@ -35,14 +39,16 @@ shift
 goto taps
 :run
 rem Test runs never keep changes to Nick's town (2026-11-30): the server's working town (also the one play-native
-rem uses) is copied aside first and put back after, verified by hash. Before this, test taps collected rent in it.
+rem uses) is copied aside first and put back after, verified by comparison. Before this, test taps collected rent.
 set TOWN=%HERE%server\towns\nicktown
-set KEEP=%HERE%_testrun-town-keep
+set KEEP=%OUT%\town-keep
 copy /y "%TOWN%" "%KEEP%" > nul || (echo could not copy the town aside; not running & exit /b 1)
 copy /y "%TOWN%.prev" "%KEEP%.prev" > nul 2> nul
-call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%HERE%shots\%NAME%.ppm %TAPS% > "%HERE%_%NAME%.log" 2>&1
+rem The test build, always: set here so an ARC_BUILD left over from elsewhere cannot point a test at stable\.
+set ARC_BUILD=build-opt
+call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%OUT%\shots\%NAME%.ppm %TAPS% > "%LOG%" 2>&1
 set RC=%ERRORLEVEL%
 copy /y "%KEEP%" "%TOWN%" > nul
 if exist "%KEEP%.prev" copy /y "%KEEP%.prev" "%TOWN%.prev" > nul
-fc /b "%KEEP%" "%TOWN%" > nul && (echo === town restored >> "%HERE%_%NAME%.log") || (echo === TOWN RESTORE FAILED: copy is in %KEEP% >> "%HERE%_%NAME%.log")
-echo === exit %RC% >> "%HERE%_%NAME%.log"
+fc /b "%KEEP%" "%TOWN%" > nul && (echo === town restored >> "%LOG%") || (echo === TOWN RESTORE FAILED: copy is in %KEEP% >> "%LOG%")
+echo === exit %RC% >> "%LOG%"

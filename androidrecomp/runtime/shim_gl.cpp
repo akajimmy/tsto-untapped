@@ -34,6 +34,9 @@
 #if defined(ARC_HAVE_SDL2)
 #include <SDL.h>
 #endif
+#if defined(_WIN32)
+#include <windows.h>  // RtlCaptureStackBackTrace, for the [gl] call chains (local, 2026-11-30)
+#endif
 
 namespace arc {
 
@@ -252,7 +255,9 @@ int TraceFrame() {
 int g_frame = 0;
 
 void TraceThisDraw(unsigned texture, int count) {
-  if (!TraceFrame() || g_frame != TraceFrame()) return;
+  // The host's frame number (local, 2026-11-30): g_frame counts glClear calls, which do not match the frames
+  // every other log line names.
+  if (!TraceFrame() || arc::ShimFrameNumber() != TraceFrame()) return;
   auto is_on = reinterpret_cast<unsigned char (*)(GLenum)>(Real("glIsEnabled"));
   auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(
       Real("glGetIntegerv"));
@@ -302,6 +307,19 @@ void WhoDrew(unsigned texture) {
   for (size_t i = 0; i < n && i < 24; ++i)
     fprintf(stderr, "[gl]   %#llx\n",
             static_cast<unsigned long long>(arc_frame_at(i)));
+#if defined(_WIN32)
+  // The call chain itself (local, 2026-11-30): lifted functions are host functions, so the host stack at the
+  // draw is the guest call chain. tools\logsum.py LOG --stacks names each arc_boot.exe frame.
+  void* frames[48];
+  const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+  const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+  fprintf(stderr, "[gl] call chain of that draw:\n");
+  for (USHORT i = 0; i < got; ++i) {
+    const uint64_t pc = reinterpret_cast<uint64_t>(frames[i]);
+    if (pc >= exe && pc < exe + 0x10000000)
+      fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+  }
+#endif
 }
 
 // The geometry a draw is about to use, read back through its own indices.

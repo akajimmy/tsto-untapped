@@ -1881,22 +1881,35 @@ int main(int argc, char** argv) {
           auto hud_family = [](int id) { return id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75; };
           uint64_t handler = 0;
           bool any_hud = false;
+          int other = -1;
           for (const Shown& s : shown) {
             if (s.id == 2) handler = s.provider;
             if (hud_family(s.id)) any_hud = true;
+            else other = s.id;
           }
-          for (const Shown& s : shown) {
-            const uint64_t id = static_cast<uint64_t>(static_cast<int64_t>(s.id));
-            bool ok;
-            if (hud_family(s.id)) {
-              if (!handler) continue;  // no handler to re-show it: leave it as it is
-              ok = guest(0x129439c, {mgr, s.menu, id});
-            } else {
-              ok = guest(0x129439c, {mgr, s.menu, id}) && guest(0x1292e70, {mgr, id, s.provider, 0, 0, 0});
+          // With any other menu up (a popup, the store, a dialog) nothing is touched: the HUD handler keeps the
+          // HUD hidden while it is open and re-shows it, freshly laid out, when it closes (run pp1). Hiding and
+          // re-showing a popup from here left it invisible and the game stuck behind it (run rl5).
+          if (other >= 0) {
+            fprintf(stderr, "[window] relayout deferred: menu %d is open; the game re-lays out the HUD when it "
+                            "closes\n", other);
+            any_hud = false;
+          }
+          if (alive && any_hud && handler) {
+            // HUDHandler's own hide (0x12552c4, HideHUD: called by the game before minigames, popups and other
+            // screens), the pair of its re-show below.
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = handler;
+            EntryCall hc{};
+            call_guest(ctx.image_base + 0x12552c4, &hc);
+            fprintf(stderr, "[window] HUD handler %#llx hide (+0x12552c4): %s\n",
+                    static_cast<unsigned long long>(handler), hc.rc == 0 ? "done" : "FAILED");
+            if (hc.rc != 0) {
+              ReportFrames();
+              ReportRegisters(&ctx);
+              alive = false;
             }
-            fprintf(stderr, "[window] relayout menu %d (%#llx): %s\n", s.id, static_cast<unsigned long long>(s.menu),
-                    !ok ? "FAILED" : hud_family(s.id) ? "hidden" : "hidden and shown again");
-            if (!ok) { alive = false; break; }
           }
           if (alive && any_hud && handler) {
             uint64_t vptr = 0, method = 0;
@@ -2199,7 +2212,25 @@ int main(int argc, char** argv) {
             uint64_t addr[4] = {};
             int len[4] = {};
             int n = 0;
-            if (strncmp(hw, "ui+", 3) == 0) {
+            if (strncmp(hw, "ptr:", 4) == 0) {
+              // "ptr:0xGLOBAL+0xOFF[:LEN]": the object a libscorpio global points at, plus an offset. E.g.
+              // ptr:0x1b009f0+0x5c:8 is the current renderer's (BGOGLES2Renderer) stored width and height.
+              char* end = nullptr;
+              const uint64_t global = strtoull(hw + 4, &end, 16);
+              uint64_t field = 0;
+              int flen = 8;
+              if (end && *end == '+') field = strtoull(end + 1, &end, 16);
+              if (end && *end == ':') flen = static_cast<int>(strtol(end + 1, nullptr, 10));
+              uint64_t obj = 0;
+              if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + global), 8))
+                memcpy(&obj, reinterpret_cast<const void*>(ctx.image_base + global), 8);
+              if (obj) {
+                addr[0] = obj + field; len[0] = flen;
+                n = 1;
+              }
+              fprintf(stderr, "[hwwatch] global %#llx -> object %#llx\n", static_cast<unsigned long long>(global),
+                      static_cast<unsigned long long>(obj));
+            } else if (strncmp(hw, "ui+", 3) == 0) {
               // "ui+0xOFF[:LEN]": a field of the MenuManager itself (global 0x1ae0128), e.g. ui+0x2d8 is the
               // slot of menu id 75 (slots at +0x80 + id*8).
               char* end = nullptr;

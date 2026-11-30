@@ -94,6 +94,7 @@ uint64_t ShimResolveAudio(const char* name);
 void ShimAudioMute();  // silence output (window closed, final save running)
 // Startup stage tracking (local 2026-11-30): frame numbers from the host, state changes from the game's log.
 void ShimNoteFrame(long frame);
+long ShimFrameNumber();  // the frame the host last reported
 void ShimNoteStage(const char* to, const char* from);
 void ShimCurrentStage(char* out, size_t n);
 double ShimSecondsSinceLaunch();

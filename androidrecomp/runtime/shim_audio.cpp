@@ -701,7 +701,10 @@ void ShimAudioMute() {
 
 uint64_t ShimResolveAudio(const char* name) {
 #if defined(_WIN32)
-  if (getenv("ARC_NO_AUDIO")) return 0;
+  {
+    const char* off = getenv("ARC_NO_AUDIO");  // 1 = silent (test runs set it); 0 or unset = sound
+    if (off && *off && *off != '0') return 0;
+  }
   if (name[0] != 'a' || name[1] != 'l') return 0;
   for (const Entry& e : kTable) {
     if (strcmp(e.name, name) != 0) continue;

@@ -640,6 +640,7 @@ const auto g_launch = std::chrono::steady_clock::now();
 char g_stage[64] = "start";
 std::mutex g_stage_mu;
 void ShimNoteFrame(long frame) { g_frame_no.store(frame, std::memory_order_relaxed); }
+long ShimFrameNumber() { return g_frame_no.load(std::memory_order_relaxed); }
 double ShimSecondsSinceLaunch() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_launch).count();
 }

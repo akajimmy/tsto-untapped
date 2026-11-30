@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <functional>
 #include <ctime>
 #include <chrono>
 #include <thread>
@@ -2390,6 +2391,82 @@ int main(int argc, char** argv) {
         }
 #endif
 #if defined(_WIN32)
+        // ARC_UI_DUMP=N (local, 2026-11-30, UI groundwork): at frame N, walk every showing menu's element tree
+        // from its root (menu +0x10) and print each element: depth, address, vtable (image offset; tools\re.py
+        // class VTABLE+0x10 names it), translation (+0x14 x, +0x24 y; written by SetPosition 0x13fb7f0),
+        // scale (+0x70, +0x74), drawable byte (+0xd1), flags (+0xb0). Children: element +0x138 -> +0xe0 is a
+        // vector (begin, end) of child pointers, the list the render walk 0x13fc224 follows. Static reading so
+        // far; this dump is how it gets confirmed. Every read is checked.
+        {
+          static const long dump_frame = [] {
+            const char* s = getenv("ARC_UI_DUMP");
+            return s ? strtol(s, nullptr, 10) : -1L;
+          }();
+          if (frames + 1 == dump_frame) {
+            const uint64_t base = ctx.image_base;
+            auto rd8 = [](uint64_t at, uint64_t* v) {
+              if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
+              memcpy(v, reinterpret_cast<const void*>(at), 8);
+              return true;
+            };
+            auto rdf = [](uint64_t at) -> float {
+              float f = 0;
+              if (at && ReadableHere(reinterpret_cast<const void*>(at), 4)) memcpy(&f, reinterpret_cast<const void*>(at), 4);
+              return f;
+            };
+            auto rdb = [](uint64_t at) -> int {
+              return at && ReadableHere(reinterpret_cast<const void*>(at), 1) ? *reinterpret_cast<const uint8_t*>(at) : -1;
+            };
+            long printed = 0;
+            std::function<void(uint64_t, int)> walk = [&](uint64_t node, int depth) {
+              if (!node || depth > 24 || printed > 4000) return;
+              uint64_t vt = 0;
+              if (!rd8(node, &vt)) return;
+              uint32_t flags = 0;
+              if (ReadableHere(reinterpret_cast<const void*>(node + 0xb0), 4)) memcpy(&flags, reinterpret_cast<const void*>(node + 0xb0), 4);
+              fprintf(stderr, "[uidump] %*s%#llx vt +%#llx pos %.0f,%.0f scale %.3f,%.3f draw %d flags %#x\n", depth * 2, "",
+                      static_cast<unsigned long long>(node), static_cast<unsigned long long>(vt >= base ? vt - base : vt),
+                      rdf(node + 0x14), rdf(node + 0x24), rdf(node + 0x70), rdf(node + 0x74), rdb(node + 0xd1), flags);
+              ++printed;
+              // Children (confirmed by BGMenuContainer's methods: ldr x19, [x0, #0xe0]; ldp x11, x9, [x19]):
+              // node +0xe0 points at a list whose first two words are begin and end. Accepted only if every
+              // entry is an object whose vtable lies in the image's data (0x1900000..0x1b10000), not code.
+              auto children_at = [&](uint64_t list) -> bool {
+                uint64_t b = 0, e = 0;
+                if (!rd8(list, &b) || !rd8(list + 8, &e)) return false;
+                if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return false;
+                for (uint64_t p = b; p < e; p += 8) {
+                  uint64_t child = 0, cvt = 0;
+                  if (!rd8(p, &child) || !rd8(child, &cvt)) return false;
+                  if (cvt < base + 0x1900000 || cvt > base + 0x1b10000) return false;
+                }
+                for (uint64_t p = b; p < e; p += 8) {
+                  uint64_t child = 0;
+                  if (rd8(p, &child)) walk(child, depth + 1);
+                }
+                return true;
+              };
+              uint64_t list = 0, holder = 0;
+              if (rd8(node + 0xe0, &list) && list && children_at(list)) return;
+              if (rd8(node + 0x138, &holder) && holder && rd8(holder + 0xe0, &list) && list) children_at(list);
+            };
+            uint64_t mgr = 0;
+            rd8(base + 0x1ae0128, &mgr);
+            for (int id = 0; mgr && id <= 0x9a; ++id) {
+              uint64_t menu = 0, root = 0;
+              if (!rd8(mgr + 0x80 + id * 8, &menu) || !menu) continue;
+              if (rdb(menu + 0xa5) != 1) continue;
+              uint64_t mvt = 0;
+              rd8(menu, &mvt);
+              rd8(menu + 0x10, &root);
+              fprintf(stderr, "[uidump] menu %d %#llx vt +%#llx root %#llx size %.0fx%.0f\n", id,
+                      static_cast<unsigned long long>(menu), static_cast<unsigned long long>(mvt - base),
+                      static_cast<unsigned long long>(root), rdf(menu + 0x94), rdf(menu + 0x98));
+              walk(root, 1);
+            }
+            fprintf(stderr, "[uidump] end (%ld elements)\n", printed);
+          }
+        }
         // ARC_PEEK_UI=N (local, 2026-11-30): at frame N, print the UI manager the renderer's resize notifies
         // (global at libscorpio 0x1ae0128; resize handler 0x12928e8) and every child in its table at +0x80 to
         // +0x558, each as "slot, object, vtable offset". tools\re.py class VTABLE+0x10 names the class.

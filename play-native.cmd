@@ -27,6 +27,9 @@ if not defined ARC_SLOW_FRAME_MS set ARC_SLOW_FRAME_MS=1000
 rem Creating _dump.request beside this file makes the running game write every thread's state to _play.log
 rem (what it is in, for how long, host and guest stacks), then delete the file. Nothing on screen changes.
 if not defined ARC_DUMP_REQUEST set ARC_DUMP_REQUEST=%T%_dump.request
+rem A hang is reported (every thread's state, to _play.log) after 10 s without a frame (2026-11-30): at the default
+rem 30 s the window had already been force-closed (17:52, after a maximize), so the report never got written.
+if not defined ARC_STALL_SECONDS set ARC_STALL_SECONDS=10
 rem The STABLE build (2026-11-30): stable\ holds the build Nick plays; test builds go to androidrecomp\build-opt and
 rem reach stable\ only through promote-stable.cmd, on Nick's word. stable\BUILD.txt says which build it is.
 if not exist "%T%stable\arc_boot.exe" (echo no stable build in %T%stable -- run promote-stable.cmd first & exit /b 1)

@@ -9,8 +9,10 @@ setlocal EnableDelayedExpansion
 rem Test runs never appear on the desktop (2026-11-30): the window is placed off-screen with no taskbar button
 rem and never takes focus. ARC_HIDDEN_WINDOW=0 shows it. Scripted window actions go in ARC_WINDOW_SCRIPT.
 if not defined ARC_HIDDEN_WINDOW set ARC_HIDDEN_WINDOW=1
-rem Test runs are silent (2026-11-30, Nick: "mute your test runs"). ARC_NO_AUDIO=0 brings sound back.
-if not defined ARC_NO_AUDIO set ARC_NO_AUDIO=1
+rem Test runs are silent (2026-11-30, Nick: "mute your test runs"): the audio path runs at output volume 0
+rem (ARC_AUDIO_SILENT), so sound code is still tested. ARC_AUDIO_SILENT=0 makes them audible; ARC_NO_AUDIO=1
+rem leaves audio out altogether.
+if not defined ARC_AUDIO_SILENT set ARC_AUDIO_SILENT=1
 set HERE=%~dp0
 set OUT=%HERE%testruns
 if not exist "%OUT%\shots" mkdir "%OUT%\shots"

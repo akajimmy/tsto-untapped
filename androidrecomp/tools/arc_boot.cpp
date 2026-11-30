@@ -601,6 +601,130 @@ bool ReportThread(unsigned number, unsigned os_id, const Arm64Ctx* tc, const cha
 }
 #endif
 
+#if defined(_WIN32)
+// Hardware data watchpoints on the guest thread (local, 2026-11-30): "which code reads or writes these bytes?"
+// Lifted code touches guest memory at its real address, so the CPU's debug registers see every access. A
+// vectored handler records the host instruction pointer of each access (unique locations, with a count and
+// the first frame) and lets execution continue; the main loop prints new locations between frames, and
+// tools\logsum.py names them (arc_boot.exe offsets -> lifted function -> guest address).
+// ARC_HWWATCH=screen watches the display object's size fields; ARC_HWWATCH=0xADDR[:LEN][,0xADDR[:LEN]...]
+// watches up to four addresses (LEN 1, 2, 4 or 8). ARC_HWWATCH_FRAME=N arms it at frame N (default 1).
+HANDLE g_guest_thread = nullptr;
+struct HwHit {
+  volatile uint64_t rip;
+  volatile long count;
+  volatile long frame;
+  volatile int slot;
+  uint64_t stack[20];  // host call chain at the first hit: lifted frames = the guest call chain
+  int depth;
+};
+HwHit g_hw_hits[512];
+volatile long g_hw_used = 0;
+long g_hw_printed = 0;
+
+LONG CALLBACK HwWatchHandler(EXCEPTION_POINTERS* ep) {
+  if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+  CONTEXT* cx = ep->ContextRecord;
+  const DWORD64 which = cx->Dr6 & 0xF;
+  if (!which) return EXCEPTION_CONTINUE_SEARCH;
+  const uint64_t rip = cx->Rip;
+  long used = g_hw_used;
+  long i = 0;
+  for (; i < used && i < 512; ++i)
+    if (g_hw_hits[i].rip == rip) break;
+  if (i == used && used < 512) {
+    // Only the guest thread holds these registers, so only it ever appends: no race on the slot.
+    g_hw_hits[i].rip = rip;
+    g_hw_hits[i].frame = g_frames_done.load();
+    g_hw_hits[i].slot = which & 1 ? 0 : which & 2 ? 1 : which & 4 ? 2 : 3;
+    // The call chain, once per location: unwind a copy of the context (RtlVirtualUnwind allocates nothing).
+    CONTEXT u = *cx;
+    int d = 0;
+    for (; d < 20 && u.Rip; ++d) {
+      g_hw_hits[i].stack[d] = u.Rip;
+      DWORD64 image = 0;
+      PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(u.Rip, &image, nullptr);
+      if (!fn) {
+        if (!u.Rsp) break;
+        u.Rip = *reinterpret_cast<DWORD64*>(u.Rsp);
+        u.Rsp += 8;
+      } else {
+        void* hd = nullptr;
+        DWORD64 fr = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, u.Rip, fn, &u, &hd, &fr, nullptr);
+      }
+    }
+    g_hw_hits[i].depth = d;
+    InterlockedIncrement(&g_hw_used);
+  }
+  if (i < 512) InterlockedIncrement(&g_hw_hits[i].count);
+  cx->Dr6 = 0;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Arm up to four watches on the guest thread. Called from the main thread between guest calls, while the
+// guest thread is waiting for work.
+bool ArmHwWatch(const uint64_t* addr, const int* len, int n) {
+  if (!g_guest_thread) return false;
+  static bool handler = false;
+  if (!handler) {
+    AddVectoredExceptionHandler(1, HwWatchHandler);
+    handler = true;
+  }
+  if (SuspendThread(g_guest_thread) == static_cast<DWORD>(-1)) return false;
+  CONTEXT cx;
+  memset(&cx, 0, sizeof cx);
+  cx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+  bool ok = GetThreadContext(g_guest_thread, &cx) != 0;
+  if (ok) {
+    DWORD64 dr7 = 0;
+    DWORD64* const regs[4] = {&cx.Dr0, &cx.Dr1, &cx.Dr2, &cx.Dr3};
+    for (int i = 0; i < n && i < 4; ++i) {
+      *regs[i] = addr[i];
+      const DWORD64 lenbits = len[i] == 8 ? 2 : len[i] == 4 ? 3 : len[i] == 2 ? 1 : 0;
+      dr7 |= 1ull << (i * 2);                 // local enable
+      dr7 |= 3ull << (16 + i * 4);            // break on read or write
+      dr7 |= lenbits << (18 + i * 4);
+    }
+    cx.Dr7 = dr7;
+    ok = SetThreadContext(g_guest_thread, &cx) != 0;
+  }
+  ResumeThread(g_guest_thread);
+  return ok;
+}
+
+// New watch locations since the last call, one line each, in the form logsum.py symbolizes.
+void ReportHwWatch() {
+  const long used = g_hw_used;
+  for (; g_hw_printed < used && g_hw_printed < 512; ++g_hw_printed) {
+    const HwHit& h = g_hw_hits[g_hw_printed];
+    HMODULE mod = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(h.rip), &mod))
+      GetModuleFileNameA(mod, path, sizeof path);
+    const char* base = strrchr(path, '\\');
+    fprintf(stderr, "[hwwatch] watch %d first at frame %ld\n      host %-20s +%#llx\n", h.slot, h.frame,
+            base ? base + 1 : path, static_cast<unsigned long long>(h.rip - reinterpret_cast<uint64_t>(mod)));
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    for (int d = 1; d < h.depth; ++d)
+      if (h.stack[d] >= exe && h.stack[d] < exe + 0x10000000)  // arc_boot.exe frames only
+        fprintf(stderr, "      host %-20s +%#llx\n", "arc_boot.exe", static_cast<unsigned long long>(h.stack[d] - exe));
+  }
+}
+
+// Totals per location, for the end of a run.
+void ReportHwWatchCounts() {
+  const long used = g_hw_used;
+  if (!used) return;
+  fprintf(stderr, "[hwwatch] %ld locations; accesses per location:\n", used);
+  for (long i = 0; i < used && i < 512; ++i)
+    fprintf(stderr, "[hwwatch]   watch %d  %8ld x  first frame %ld  at +%#llx\n", g_hw_hits[i].slot,
+            g_hw_hits[i].count, g_hw_hits[i].frame,
+            static_cast<unsigned long long>(g_hw_hits[i].rip - reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr))));
+}
+#endif
+
 // Every live guest thread: what it is in, its host stack and its guest frame chain. Threads that have exited
 // are counted, not read -- their saved context is gone. Used by the stall watch and by ARC_DUMP_REQUEST.
 void ReportAllThreads() {
@@ -1377,6 +1501,7 @@ int main(int argc, char** argv) {
             }
           },
           &w, 0, nullptr);
+      g_guest_thread = w.thread;  // for ARC_HWWATCH
     }
     if (!per_call && w.thread) {
       w.call = call;
@@ -1702,6 +1827,96 @@ int main(int argc, char** argv) {
                                            std::chrono::steady_clock::now() - t0)
                                            .count()),
                 alive ? "" : " (guest failed)");
+        // Relayout the menus on screen the game's own way (local, 2026-11-30; findings in CODE-MAP "Window
+        // size"). The renderer's resize already hands every menu the new size, but a menu that is showing only
+        // re-reads it when it is shown again. So each showing menu is hidden and shown again through the
+        // MenuManager: HideMenu(manager, menu, id) at 0x129439c, then ShowMenu(manager, id, provider, 0, 0, 0)
+        // at 0x1292e70 -- exactly what the game does to the HUD when a popup closes. The manager is the global
+        // at 0x1ae0128; its menus sit at +0x80 + id*8; a menu keeps its id at +0x80, its provider at +0x28,
+        // and its "showing" flag at +0xa5. EXPERIMENT, off by default: ARC_RESIZE_RELAYOUT=1 turns it on. In run
+        // rl5 it hid the HUD and popup but did not bring them back visibly, and the third resize faulted in the
+        // UI node walk (0x141cb08). The hide used here (MenuManager::HideMenu) is not the one the HUD handler uses
+        // when a popup opens; that one is still to be found (CODE-MAP "Window size").
+        static const bool relayout = [] {
+          const char* e = getenv("ARC_RESIZE_RELAYOUT");
+          return e && *e == '1';
+        }();
+        if (alive && relayout) {
+          auto guest = [&](uint64_t off, std::initializer_list<uint64_t> args) -> bool {
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            int i = 0;
+            for (uint64_t a : args) ctx.x[i++] = a;
+            EntryCall c{};
+            call_guest(ctx.image_base + off, &c);
+            if (c.rc != 0) {
+              fprintf(stderr, "[window] guest call %#llx failed: rc %d, code %#lx, %s\n",
+                      static_cast<unsigned long long>(off), c.rc, c.code, c.trap[0] ? c.trap : "(no trap text)");
+              fflush(stderr);
+              ReportFrames();
+              ReportRegisters(&ctx);
+              fflush(stdout);
+            }
+            return c.rc == 0;
+          };
+          uint64_t mgr = 0;
+          memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+          struct Shown { uint64_t menu, provider; int id; };
+          std::vector<Shown> shown;
+          for (int id = 0; mgr && id <= 0x9a; ++id) {
+            uint64_t menu = 0;
+            memcpy(&menu, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
+            shown.push_back({menu, *reinterpret_cast<const uint64_t*>(menu + 0x28),
+                             *reinterpret_cast<const int*>(menu + 0x80)});
+            fprintf(stderr, "[window] showing: menu %d %#llx provider %#llx\n", id,
+                    static_cast<unsigned long long>(menu),
+                    static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(menu + 0x28)));
+          }
+          // The HUD family (ids 2, 3, 24, 25, 71, 75) is not re-shown menu by menu: the game re-shows it through
+          // its HUD handler (class HUDHandler, method 20 at vtable +0xa0 = 0x1252644), which checks each of those
+          // menus' showing flag and shows the hidden ones with their own data -- menu 75 needs its currency data
+          // built first, and a bare ShowMenu crashed it. That is the routine the game runs when a popup closes.
+          // The handler is the provider the HUD menu (id 2) was shown with, kept at its +0x28.
+          auto hud_family = [](int id) { return id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75; };
+          uint64_t handler = 0;
+          bool any_hud = false;
+          for (const Shown& s : shown) {
+            if (s.id == 2) handler = s.provider;
+            if (hud_family(s.id)) any_hud = true;
+          }
+          for (const Shown& s : shown) {
+            const uint64_t id = static_cast<uint64_t>(static_cast<int64_t>(s.id));
+            bool ok;
+            if (hud_family(s.id)) {
+              if (!handler) continue;  // no handler to re-show it: leave it as it is
+              ok = guest(0x129439c, {mgr, s.menu, id});
+            } else {
+              ok = guest(0x129439c, {mgr, s.menu, id}) && guest(0x1292e70, {mgr, id, s.provider, 0, 0, 0});
+            }
+            fprintf(stderr, "[window] relayout menu %d (%#llx): %s\n", s.id, static_cast<unsigned long long>(s.menu),
+                    !ok ? "FAILED" : hud_family(s.id) ? "hidden" : "hidden and shown again");
+            if (!ok) { alive = false; break; }
+          }
+          if (alive && any_hud && handler) {
+            uint64_t vptr = 0, method = 0;
+            memcpy(&vptr, reinterpret_cast<const void*>(handler), 8);
+            if (vptr) memcpy(&method, reinterpret_cast<const void*>(vptr + 0xa0), 8);
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = handler;
+            EntryCall c{};
+            if (method) call_guest(method, &c);
+            const bool ok = method && c.rc == 0;
+            fprintf(stderr, "[window] HUD handler %#llx re-show (+%#llx): %s\n", static_cast<unsigned long long>(handler),
+                    static_cast<unsigned long long>(method ? method - ctx.image_base : 0), ok ? "done" : "FAILED");
+            if (!ok) {
+              ReportFrames();
+              ReportRegisters(&ctx);
+              alive = false;
+            }
+          }
+        }
         fflush(stderr);
       }
       arc::Window::Pointer p;
@@ -1973,6 +2188,120 @@ int main(int argc, char** argv) {
           }
           return out;
         }();
+#if defined(_WIN32)
+        {
+          static const char* const hw = getenv("ARC_HWWATCH");
+          static const long hw_frame = [] {
+            const char* s = getenv("ARC_HWWATCH_FRAME");
+            return s ? strtol(s, nullptr, 10) : 1L;
+          }();
+          if (hw && frames + 1 == hw_frame) {
+            uint64_t addr[4] = {};
+            int len[4] = {};
+            int n = 0;
+            if (strncmp(hw, "ui+", 3) == 0) {
+              // "ui+0xOFF[:LEN]": a field of the MenuManager itself (global 0x1ae0128), e.g. ui+0x2d8 is the
+              // slot of menu id 75 (slots at +0x80 + id*8).
+              char* end = nullptr;
+              const uint64_t field = strtoull(hw + 3, &end, 16);
+              int flen = 8;
+              if (end && *end == ':') flen = static_cast<int>(strtol(end + 1, nullptr, 10));
+              uint64_t mgr = 0;
+              memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+              if (mgr) {
+                addr[0] = mgr + field; len[0] = flen;
+                n = 1;
+              }
+              fprintf(stderr, "[hwwatch] UI manager %#llx\n", static_cast<unsigned long long>(mgr));
+            } else if (strncmp(hw, "hud", 3) == 0) {
+              // "hud" or "hud+0xOFF[:LEN]": a field of CustomHUDMenu (default +0x94, 8 bytes).
+              uint64_t field = 0x94;
+              int flen = 8;
+              if (hw[3] == '+') {
+                char* end = nullptr;
+                field = strtoull(hw + 4, &end, 16);
+                if (end && *end == ':') flen = static_cast<int>(strtol(end + 1, nullptr, 10));
+              }
+              // CustomHUDMenu's size field: UI manager (global 0x1ae0128) slot +0x90 -> object +0x94 (2 floats),
+              // written by the UI resize handler 0x12928e8. Who reads it is who lays the HUD out.
+              uint64_t mgr = 0, hud = 0;
+              if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8))
+                memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+              if (mgr && ReadableHere(reinterpret_cast<const void*>(mgr + 0x90), 8))
+                memcpy(&hud, reinterpret_cast<const void*>(mgr + 0x90), 8);
+              if (hud) {
+                addr[0] = hud + field; len[0] = flen;
+                n = 1;
+              }
+              fprintf(stderr, "[hwwatch] UI manager %#llx, CustomHUDMenu %#llx\n",
+                      static_cast<unsigned long long>(mgr), static_cast<unsigned long long>(hud));
+            } else if (strcmp(hw, "screen") == 0) {
+              // The size OGLESInit / OGLESResize store: App_Get (0x13c8e84) -> [App + 0x350] -> +0x60 and +0x70.
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              EntryCall c{};
+              call_guest(ctx.image_base + 0x13c8e84, &c);
+              const uint64_t app = c.rc == 0 ? ctx.x[0] : 0;
+              uint64_t disp = 0;
+              if (app && ReadableHere(reinterpret_cast<const void*>(app + 0x350), 8))
+                memcpy(&disp, reinterpret_cast<const void*>(app + 0x350), 8);
+              if (disp) {
+                addr[0] = disp + 0x60; len[0] = 8;
+                addr[1] = disp + 0x70; len[1] = 8;
+                n = 2;
+              }
+              fprintf(stderr, "[hwwatch] App %#llx, display %#llx\n", static_cast<unsigned long long>(app),
+                      static_cast<unsigned long long>(disp));
+            } else {
+              for (const char* p = hw; *p && n < 4;) {
+                char* end = nullptr;
+                addr[n] = strtoull(p, &end, 16);
+                len[n] = 8;
+                if (end && *end == ':') len[n] = static_cast<int>(strtol(end + 1, &end, 10));
+                if (addr[n]) ++n;
+                p = end && *end ? end + 1 : p + strlen(p);
+              }
+            }
+            const bool armed = n && ArmHwWatch(addr, len, n);
+            for (int i = 0; i < n; ++i)
+              fprintf(stderr, "[hwwatch] watch %d: %#llx, %d bytes, read or write -- %s\n", i,
+                      static_cast<unsigned long long>(addr[i]), len[i], armed ? "armed" : "NOT armed");
+          }
+        }
+#endif
+#if defined(_WIN32)
+        // ARC_PEEK_UI=N (local, 2026-11-30): at frame N, print the UI manager the renderer's resize notifies
+        // (global at libscorpio 0x1ae0128; resize handler 0x12928e8) and every child in its table at +0x80 to
+        // +0x558, each as "slot, object, vtable offset". tools\re.py class VTABLE+0x10 names the class.
+        {
+          static const long peek = [] {
+            const char* s = getenv("ARC_PEEK_UI");
+            return s ? strtol(s, nullptr, 10) : -1L;
+          }();
+          if (frames + 1 == peek) {
+            const uint64_t base = ctx.image_base;
+            uint64_t mgr = 0, vt = 0;
+            if (ReadableHere(reinterpret_cast<const void*>(base + 0x1ae0128), 8))
+              memcpy(&mgr, reinterpret_cast<const void*>(base + 0x1ae0128), 8);
+            auto rd = [](uint64_t at, size_t n) { return at && ReadableHere(reinterpret_cast<const void*>(at), n); };
+            if (rd(mgr, 8)) memcpy(&vt, reinterpret_cast<const void*>(mgr), 8);
+            fprintf(stderr, "[peekui] manager %#llx vtable +%#llx, size %d x %d\n",
+                    static_cast<unsigned long long>(mgr), static_cast<unsigned long long>(vt ? vt - base : 0),
+                    rd(mgr + 0x598, 8) ? *reinterpret_cast<const int*>(mgr + 0x598) : 0,
+                    rd(mgr + 0x598, 8) ? *reinterpret_cast<const int*>(mgr + 0x59c) : 0);
+            for (uint64_t off = 0x80; off < 0x558; off += 8) {  // the manager itself has no vtable
+              if (!rd(mgr + off, 8)) continue;
+              const uint64_t child = *reinterpret_cast<const uint64_t*>(mgr + off);
+              if (!rd(child, 8) || !rd(child + 0x94, 8)) continue;
+              const uint64_t cvt = *reinterpret_cast<const uint64_t*>(child);
+              const float* sz = reinterpret_cast<const float*>(child + 0x94);
+              fprintf(stderr, "[peekui]   slot +%#llx  object %#llx  vtable +%#llx  size %.0f x %.0f\n",
+                      static_cast<unsigned long long>(off), static_cast<unsigned long long>(child),
+                      static_cast<unsigned long long>(cvt - base), sz[0], sz[1]);
+            }
+          }
+        }
+#endif
         for (const WinStep& st : steps) {
           if (st.frame != frames + 1) continue;
           if (st.action.rfind("shot=", 0) == 0) pending_shot = st.action.substr(5);
@@ -1987,6 +2316,9 @@ int main(int argc, char** argv) {
         return s ? strtol(s, nullptr, 10) : 250L;
       }();
       arc::ShimNoteFrame(frames);
+#if defined(_WIN32)
+      ReportHwWatch();  // new ARC_HWWATCH locations from the previous frame (nothing when not armed)
+#endif
       // With ARC_FN_CENSUS set, count guest function entries per frame and print the busiest after a slow frame.
       static const bool census = getenv("ARC_FN_CENSUS") != nullptr;
       if (census) arc_census_clear();
@@ -2181,6 +2513,10 @@ int main(int argc, char** argv) {
       const long started = arc::ShimSavesStarted();
       fprintf(stderr, "[boot] exit: pause %s; saves started %ld, done %ld\n", paused ? "called" : "FAILED",
               started, arc::ShimSavesDone());
+#if defined(_WIN32)
+      ReportHwWatch();
+      ReportHwWatchCounts();
+#endif
       const auto t0 = std::chrono::steady_clock::now();
       while (arc::ShimSavesDone() < started &&
              std::chrono::steady_clock::now() - t0 < std::chrono::seconds(wait_s))

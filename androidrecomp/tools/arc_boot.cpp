@@ -2100,8 +2100,17 @@ int main(int argc, char** argv) {
           prev.swap(now);
           // Which Windows heap is it: committed bytes per heap (HeapSummary), marking the CRT's and the process
           // heap, and which heap the biggest grower belongs to.
+          // OPT-IN ONLY (ARC_HEAP_SUMMARY=1), local 2026-11-30: HeapSummary takes each heap's lock, including the
+          // graphics driver's and Windows' own heaps, on the window thread. Twice in Nick's play sessions, shortly
+          // after a maximize, the window thread stopped here for good (hang report 18:03, call at main+0x5522)
+          // while the game thread sat idle waiting for its next frame: a thread holding one of those heap locks
+          // needed the window thread to answer, and it was stuck waiting for the lock. Never on in play-native.
+          static const bool heap_summary = [] {
+            const char* e = getenv("ARC_HEAP_SUMMARY");
+            return e && *e == '1';
+          }();
           HANDLE heaps[64];
-          const DWORD nh = GetProcessHeaps(64, heaps);
+          const DWORD nh = heap_summary ? GetProcessHeaps(64, heaps) : 0;
           const HANDLE crt = reinterpret_cast<HANDLE>(_get_heap_handle());
           const HANDLE proc = GetProcessHeap();
           for (DWORD i = 0; i < nh && i < 64; ++i) {

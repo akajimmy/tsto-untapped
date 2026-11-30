@@ -100,7 +100,24 @@ Debug and test tools added 2026-11-30 evening (all confirmed working in hidden r
 - OGLESInit (JNI, 0x145f9d4, static reading): stores the size at App +0x70, builds a 0x80-byte display object (constructor 0x1460b00), installs it as the current one at 0x1b009f0 (0x1444440: the old one hands its state over through virtual 0xd0 / 0xc8, then is destroyed), and 0x14444c8 passes it to about 25 subsystems in turn. Then 0x1444090 on the singleton at 0x1ae5ff8, and the display object's virtual 0x10.
 - Calling OGLESInit again before OGLESResize (ARC_RESIZE_REINIT=1, off by default) does not relayout anything: the seam and the HUD stay as they were (run ri1, confirmed).
 - UI screens are laid out for the size current when they are created: a popup opened after a resize was centred correctly at 1600x900 and at 2560x1377 (runs rs1, ri1). The HUD is built once at town load and is not rebuilt. While a popup is open the game hides the HUD; screenshots for HUD checks must be taken with no popup up.
-- Not reproduced off-screen: the stall after a real maximize and restore (16:23 session). Hidden runs cannot maximize (Windows would move the window onto a monitor).
+- Not reproduced off-screen: the stall after a real maximize and restore (16:23 session).
+
+## UI menus (confirmed 2026-11-30 evening, runs peek3, pp1, pp2, hide1, m75, rl1 to rl5)
+
+- **MenuManager**: one object, pointer at the global 0x1ae0128 (created by 0x129255c, 0x628 bytes, no vtable). Menus by id 0 to 0x9a (155 ids) at +0x80 + id*8. Current UI size (ints, larger side first) at +0x598 / +0x59c, UI scale at +0x5a8, UI scene root at +0x558. Menu names by id: the string table at 0x1a41fd0 (e.g. 2 eMenu_MainHUD, 75 eMenu_HUDFriendPoint).
+- **ShowMenu(manager, id, iMenuResourceProvider*, bool, bool, bool)**: 0x1292e70 (its own debug string names it; logs "Show Menu - ID:%d ( %s )"). Creates the menu if needed, then the layout helper 0x1293354 sets the menu's size (+0x94/+0x98) and, only if the menu is not already showing, builds and lays it out (virtual +0x10 of the menu, e.g. 0xbbe938, down to element layout 0x140fd4c).
+- **GetMenu(manager, id, create)**: 0x1293234 (creates without showing).
+- **HideMenu(manager, menu, id)**: 0x129439c: posts game event 0xe4 with the id, detaches the menu root from the scene (+0x558, virtual 0xb8), calls the menu's Hide (vtable +0x30, method 6; base 0x1283c80 clears +0xa5, tells the manager, destroys the root node at +0x10).
+- **A menu object**: vtable at +0, root UI node +0x10, provider +0x28, manager +0x30, id +0x80, size +0x94 (2 floats), showing flag +0xa5 (byte).
+- Classes seen on screen in town (id: class): 2 CustomHUDMenu, 3 CustomHUDSidebar, 12 GenericMessageNoTitle (popup), 24 CustomBottomButtons, 25 CustomSpecialEventsButtons, 71 CustomToolMenu, 75 CustomFriendPointMenu; many DataDrivenMenuEntry. ARC_PEEK_UI=FRAME lists every menu with its vtable; tools\re.py class VTABLE+0x10 names it.
+- **HUD handler** (class HUDHandler; FriendHUDHandler and PeerHUDHandler share the methods): the per-frame HUD controller 0x1255858 (from Game_UpdateFrame). On town entry it creates menus 2, 25, 71, 75 with GetMenu (0x12517b0) and keeps them at +0xf8, +0x118, +0x120, +0x128; its show block 0x12575c0 calls ShowMenu 2, 25, 71, 24 and (if the sidebar is on) 3, all with provider 0. When a popup opens it hides the HUD (frame 1111 in hide1, inside 0x1255858); when the popup closes, method 20 (vtable +0xa0, 0x1252644) shows every HUD-family menu that is not showing, each with its own data (menu 75 builds its currency counts first).
+- **Resize behaviour**: the renderer (BGOGLES2Renderer, resize = method 7, 0x1460ce0) sets the viewport and calls the manager's resize 0x12928e8, which writes the new size into every menu (+0x94) and rebuilds fonts. A menu that is showing does not re-lay itself out; one shown afterwards does (a popup closing after a resize brings the HUD back correctly laid out, pp1).
+- Not yet working: relaying out the HUD on resize. MenuManager::HideMenu on each showing menu plus HUDHandler method 20 hid the HUD and popup without bringing them back visibly, and faulted on the third resize (0x141cb08, UI node walk). The hide to pair with method 20 is the HUD handler's own popup hide, still to be found. Kept as ARC_RESIZE_RELAYOUT=1, off by default.
+- Also stale after a resize: the squared screen diagonal in town units cached at 0x1adfb88 by 0x71b8f0 (camera singleton 0x1adfb90, screen to town 0x105d7e0), and one full-screen layer that keeps the launch rectangle.
+
+## Data watchpoints (tool, confirmed 2026-11-30)
+
+- **ARC_HWWATCH**: CPU debug registers on the guest thread; every code location reading or writing the watched bytes is logged once with its call chain, and counted. Presets: screen (display size fields), hud or hud+0xOFF:LEN (a field of CustomHUDMenu), ui+0xOFF:LEN (a field of the MenuManager); or up to four raw addresses 0xADDR:LEN. ARC_HWWATCH_FRAME=N arms it at frame N. Read results with tools\logsum.py LOG --hw (names every frame). Hidden runs cannot maximize (Windows would move the window onto a monitor).
 
 ## Other confirmed facts
 

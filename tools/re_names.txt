@@ -86,3 +86,22 @@
 0x12d3328 Java_isThreadComplete
 0x13e4bcc Mutex_Lock
 0x13e4bd4 Mutex_Unlock
+
+# UI menus and window size (2026-11-30, CODE-MAP "UI menus")
+0x1292e70 MenuManager_ShowMenu
+0x1293234 MenuManager_GetMenu
+0x129439c MenuManager_HideMenu
+0x1293354 MenuManager_LayoutMenu
+0x12928e8 MenuManager_OnResize
+0x129255c MenuManager_ctor
+0x1283c80 Menu_Hide_base
+0x1255858 HUDHandler_Update
+0x1252644 HUDHandler_ShowHUDMenus
+0x12517b0 HUDHandler_CreateHUDMenus_site
+0x1460ce0 BGOGLES2Renderer_Resize
+0x145f9d4 JNI_OGLESInit
+0x145fa74 JNI_OGLESResize
+0x1444440 Display_SetCurrent
+0x14444c8 Display_RegisterSubsystems
+0x71b8f0 Camera_CacheScreenDiagonal
+0x105d7e0 Camera_ScreenToWorld

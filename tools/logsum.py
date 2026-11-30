@@ -150,6 +150,15 @@ def main(argv):
     if not argv:
         print(__doc__)
         return 2
+    if "--hw" in argv:
+        # ARC_HWWATCH results: each watched location with its call chain, every arc_boot.exe frame named.
+        hmap, names = HostMap(MAP), load_names()
+        lines = open(argv[0], encoding="utf-8", errors="replace").read().splitlines()
+        for i, l in enumerate(lines):
+            if l.startswith("[hwwatch]") or (l.startswith("      host") and i and
+                                             (lines[i - 1].startswith("[hwwatch]") or lines[i - 1].startswith("      host"))):
+                print(symbolize(l, hmap, names))
+        return 0
     path = argv[0]
     full = "--full" in argv
     raw = open(path, encoding="utf-8", errors="replace").read().splitlines()

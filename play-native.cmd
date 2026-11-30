@@ -24,6 +24,9 @@ rem Load progress in this window (2026-11-30): each loading stage and any frame 
 rem since launch. ARC_SLOW_FRAME_MS sets the threshold; ARC_STAGE_CONSOLE=0 turns the lines off.
 if not defined ARC_STAGE_CONSOLE set ARC_STAGE_CONSOLE=1
 if not defined ARC_SLOW_FRAME_MS set ARC_SLOW_FRAME_MS=1000
+rem Creating _dump.request beside this file makes the running game write every thread's state to _play.log
+rem (what it is in, for how long, host and guest stacks), then delete the file. Nothing on screen changes.
+if not defined ARC_DUMP_REQUEST set ARC_DUMP_REQUEST=%T%_dump.request
 if exist "%T%_play.log" move /y "%T%_play.log" "%T%_play-prev.log" > nul
 echo starting the game (log: _play.log)...
 call "%T%run-tsto.bat" > "%T%_play.log" 2>&1

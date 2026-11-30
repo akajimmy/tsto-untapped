@@ -5,6 +5,9 @@ rem press at that frame, release two frames later. run-tsto.bat's own tap at fra
 rem once the full DLC set is installed, so later taps are needed to get past it.
 rem HERE is taken before any shift: shift moves %0 too, and %~dp0 after it points somewhere else.
 setlocal EnableDelayedExpansion
+rem Test runs never appear on the desktop (2026-11-30): the window is placed off-screen with no taskbar button
+rem and never takes focus. ARC_HIDDEN_WINDOW=0 shows it. Scripted window actions go in ARC_WINDOW_SCRIPT.
+if not defined ARC_HIDDEN_WINDOW set ARC_HIDDEN_WINDOW=1
 set HERE=%~dp0
 set NAME=%1
 set FRAMES=%2

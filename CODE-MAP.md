@@ -26,6 +26,17 @@ Runtime tools (environment variables for arc_boot, set before run-tsto.bat or pl
 - **ARC_TRACE_AUDIO=1**, **ARC_AUDIO_PEEK=1**: OpenAL calls; the sound categories' live state (on in play-native.cmd).
 - **ARC_TRACE_EXIT=1**: every guest function the exit pause runs.
 
+Debug and test tools added 2026-11-30 evening (all confirmed working in hidden runs win3 and win4):
+
+- **tools\logsum.py LOG**: a short report of a run log: stage timeline with durations, slow frames, window events, memory and fps per minute, failures, how the run ended. **--full** adds every stall, dump and fault report with stacks named: arc_boot.exe frames become guest functions through the linker map (androidrecomp\build-opt\arc_boot.map, so use it with the build that wrote the log), and known ones get their re_names.txt name. **--sym OFFSET** names one arc_boot.exe offset.
+- **Thread report**: the stall watch (no frame for ARC_STALL_SECONDS, default 30) now reports every live guest thread: the import it is inside and for how long (or "in guest code"), its host stack, and its guest frame chain. The host stack of a lifted thread IS the guest call stack, exact even when the guest frame chain is broken (it was, in the 16:23 maximize stall).
+- **ARC_DUMP_REQUEST=PATH**: the same report on demand: create that file and the running game writes the report to its log and deletes the file. play-native.cmd sets it to _dump.request beside the script, so a session that looks stuck can be inspected without touching its window.
+- **ARC_HIDDEN_WINDOW=1**: the test window is created hidden, given no taskbar button and no focus, moved left of the whole desktop, then shown (renders normally). _run.cmd sets it by default; ARC_HIDDEN_WINDOW=0 shows the window.
+- **ARC_WINDOW_SCRIPT=FRAME:ACTION,...**: window actions in a test run: maximize, restore, minimize, size=WxH, shot=FILE.ppm (screenshot of that frame). In a hidden run maximize and restore are refused (Windows would put the window on a real monitor); use size=WxH.
+- **[window] log lines**: every window state change (shown, maximized, minimized, restored, focus gained or lost, resized, moved) and each OGLESResize call with how long the game took.
+- **ARC_STAGE_CONSOLE=1**: stage and slow-frame lines in the launching console (play-native.cmd sets it).
+- Lead from the first dump (confirmed in win3, at DLCTask): the render thread was inside DSA_verify (libscorpio 0x158d9b8, called from 0x7236b0), a signature check during the pre-title load. Candidate for the intermittent 5 to 8 s pre-title stall; not measured yet.
+
 ## Lifecycle (JNI entry points)
 
 - jni_pause 0x145edc8: App_Get 0x13c8e84, then App_OnPause 0x13c9954, which calls the game object's (+0x358) virtual 0x18 (fn 0x9d8a30, which calls Sound_OnPause_SuspendDevice 0x726e00) and sets the paused flag +0xedb. **Confirmed** by ARC_TRACE_EXIT. It does not save and does not touch the sound categories' mute flags.

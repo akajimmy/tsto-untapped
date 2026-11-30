@@ -112,3 +112,15 @@
 0x144541c SetDefaultViewport
 0x145eea4 JNI_pointerPressed
 0x13c9a70 App_PointerPressed
+
+# UI layout (2026-11-30, CODE-MAP "UI layout")
+0x13fb7f0 MenuElement_SetPosition
+0x129b9cc Menu_BuildFromLayout
+0x14096d0 Menu_LoadLayoutA
+0x14096e4 Menu_LoadLayoutB
+0x141c4ac Layout_BuildRoot
+0x140fd4c Layout_CanvasToScreen
+0x140d180 Layout_ParseGroupHeader
+0x140edec Layout_ParseSetDirective
+0x1414990 Layout_CreateRootGroup
+0x13fc224 MenuElement_RenderWalk

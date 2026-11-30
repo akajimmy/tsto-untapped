@@ -211,6 +211,10 @@ void Window::Present() {
   if (window_) SDL_GL_SwapWindow(static_cast<SDL_Window*>(window_));
 }
 
+void Window::Hide() {
+  if (window_) SDL_HideWindow(static_cast<SDL_Window*>(window_));
+}
+
 void Window::Close() {
   if (context_) {
     SDL_GL_DeleteContext(static_cast<SDL_GLContext>(context_));

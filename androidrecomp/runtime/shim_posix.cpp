@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <atomic>
 #include <cwchar>
 #include <cmath>
 #include <cwctype>
@@ -315,7 +316,55 @@ BionicTm* Localtime(const time_t* t) {
   return LocaltimeR(t, &slot);
 }
 
-long g_timezone = 0;  // data symbol
+// ARC_TRACE_DATES=1 (local, 2026-11-30): the game's date parsing, made visible. sscanf arrives through the
+// integer bridge as (string, format, then up to ten more words), so the wrapper takes them as fixed arguments
+// and passes them on unchanged; only calls whose format has a "%d-%d" are logged, with the numbers they produced.
+// mktime is logged with the fields it was given and the time it returned.
+bool TracingDates() {
+  static const bool on = getenv("ARC_TRACE_DATES") != nullptr;
+  return on;
+}
+int SscanfTraced(const char* s, const char* fmt, void* a, void* b, void* c, void* d, void* e, void* f, void* g,
+                 void* h, void* i, void* j) {
+  const int n = sscanf(s, fmt, a, b, c, d, e, f, g, h, i, j);
+  if (TracingDates() && fmt && strstr(fmt, "%d-%d")) {
+    static std::atomic<int> left{20000};
+    if (left-- > 0) {
+      void* outs[] = {a, b, c, d, e, f};
+      fprintf(stderr, "[date] sscanf(\"%.40s\", \"%s\") = %d:", s ? s : "(null)", fmt, n);
+      for (int k = 0; k < n && k < 6; ++k) fprintf(stderr, " %d", outs[k] ? *static_cast<int*>(outs[k]) : -1);
+      fprintf(stderr, "\n");
+    }
+  }
+  return n;
+}
+time_t MktimeTraced(struct tm* t) {
+  int y = t ? t->tm_year : 0, mo = t ? t->tm_mon : 0, d = t ? t->tm_mday : 0, hh = t ? t->tm_hour : 0,
+      mi = t ? t->tm_min : 0, dst = t ? t->tm_isdst : 0;
+  const time_t r = mktime(t);
+  if (TracingDates()) {
+    static std::atomic<int> left{400};
+    if (left-- > 0)
+      fprintf(stderr, "[date] mktime(year+1900=%d mon+1=%d day=%d %d:%02d isdst=%d) = %lld\n", y + 1900, mo + 1, d, hh,
+              mi, dst, static_cast<long long>(r));
+  }
+  return r;
+}
+
+// Bionic's `long timezone`: seconds WEST of UTC, 8 bytes on arm64 (local, 2026-11-30). This was a Microsoft
+// `long` -- 4 bytes, always 0 -- so the game read 0 plus whatever 4 bytes followed it. The game turns the
+// event dates in its scripts ("2026-11-18 14:01") into UTC with mktime and this value; a wrong one shifts
+// every event. Set from the CRT's own answer at load.
+int64_t g_timezone = [] {
+#if defined(_WIN32)
+  _tzset();
+  long west = 0;
+  if (_get_timezone(&west) != 0) west = 0;
+  return static_cast<int64_t>(west);
+#else
+  return int64_t{0};
+#endif
+}();
 
 // --- BSD / glibc string helpers --------------------------------------------
 
@@ -688,7 +737,7 @@ const Entry kTable[] = {
     E("localtime_r", LocaltimeR),
     E("timezone", g_timezone),
     E("time", TimeNow),
-    E("mktime", mktime),
+    E("mktime", MktimeTraced),
     E("difftime", difftime),
     E("gmtime", Gmtime),
     E("localtime", Localtime),
@@ -715,7 +764,7 @@ const Entry kTable[] = {
     E("printf", printf),
     E("sprintf", sprintf),
     E("snprintf", snprintf),
-    E("sscanf", sscanf),
+    E("sscanf", SscanfTraced),
     E("vsnprintf", vsnprintf),
     E("vsscanf", vsscanf),
     E("vfprintf", vfprintf),

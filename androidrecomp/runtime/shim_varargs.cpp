@@ -239,6 +239,7 @@ int AndroidLogVprint(int prio, const char* tag, const char* fmt,
   if (!buffer) return n;
   Sink sink{buffer, static_cast<size_t>(n) + 1, 0};
   FormatInto(sink, fmt, ap);
+  ShimNoteLogText(buffer);
   fprintf(stderr, "[%d] %s: %s\n", prio, tag ? tag : "?", buffer);
   free(buffer);
   return n;
@@ -365,6 +366,7 @@ void AndroidLogPrintCtx(Arm64Ctx* c) {
   GuestVaList ap = VaFromContext(c, 3);
   int n = 0;
   char* text = FormatAlloc(reinterpret_cast<const char*>(c->x[2]), &ap, &n);
+  ShimNoteLogText(text);
   fprintf(stderr, "[%d] %s: %s\n", static_cast<int>(c->x[0]),
           c->x[1] ? reinterpret_cast<const char*>(c->x[1]) : "?",
           text ? text : "");
@@ -417,6 +419,12 @@ const Entry kTable[] = {
 // caller can walk several arguments without disturbing the guest's.
 uint64_t ShimVaNextInt(void* cursor) {
   return NextInt(static_cast<GuestVaList*>(cursor));
+}
+
+// The floating-point counterpart (local, 2026-11-30): a float passed through a va_list arrives promoted to
+// double, in the FP save area -- getFloatPreference(key, default) is called that way.
+double ShimVaNextDouble(void* cursor) {
+  return NextDouble(static_cast<GuestVaList*>(cursor));
 }
 
 size_t ShimVaListSize() { return sizeof(GuestVaList); }

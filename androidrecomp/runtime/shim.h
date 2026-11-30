@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 
 namespace arc {
 
@@ -67,9 +68,38 @@ uint64_t ShimOverride(const char* name);
 // leaked -- only frees after this call are honoured.
 void ShimStopLeaking();
 
+// Local, 2026-11-30: the game logged "Load Completed" (the town is in). Noted from the JNI log path, read by
+// the host to end the leak a set number of frames later (ARC_LEAK_AFTER_LOAD).
+void ShimNoteLoadCompleted();
+bool ShimLoadCompleted();
+// Local, 2026-11-30: every Android log line's text passes through here; counts "Server save Done!" so the
+// host can wait for the save that pause() starts (on close) before the process ends.
+void ShimNoteLogText(const char* text);
+long ShimSavesDone();
+// posix_memalign bookkeeping and heap accounting (ARC_MEM_STATS), local 2026-11-30.
+void ShimNoteAligned(void* p, size_t size);
+bool ShimTakeAligned(void* p);
+void ShimMemReport(FILE* out);
+void ShimGLReport(FILE* out);  // texture traffic counters (shim_gl.cpp)
+long ShimSavesStarted();  // "Server save on thread!" -- a save in flight when started > done
+// The same, for the title screen's FrontEndState_TapToContinue (ARC_AUTO_CONTINUE in arc_boot).
+void ShimNoteTapToContinue();
+bool ShimTapToContinueSeen();
+
 // The float-taking and float-returning imports, bound as context-taking
 // natives because the integer bridge cannot pass or return an FP register.
 uint64_t ShimResolveMath(const char* name);
+// OpenAL on XAudio2 (shim_audio.cpp), local 2026-11-30. Context natives; ARC_NO_AUDIO=1 disables.
+uint64_t ShimResolveAudio(const char* name);
+void ShimAudioMute();  // silence output (window closed, final save running)
+// Startup stage tracking (local 2026-11-30): frame numbers from the host, state changes from the game's log.
+void ShimNoteFrame(long frame);
+void ShimNoteStage(const char* to, const char* from);
+void ShimCurrentStage(char* out, size_t n);
+double ShimSecondsSinceLaunch();
+// One progress line to the launching console when ARC_STAGE_CONSOLE is set, prefixed with seconds since launch.
+void ShimConsoleLine(const char* fmt, ...);
+void ShimAudioReport(FILE* out);  // per-source gain / voice volume / state, for telemetry
 
 uint64_t ShimResolvePosix(const char* name);
 size_t ShimPosixCount();
@@ -86,6 +116,7 @@ void ShimRegisterVarargs();
 // and walk that: a Java method called through Call*MethodV receives its
 // arguments this way.
 uint64_t ShimVaNextInt(void* cursor);
+double ShimVaNextDouble(void* cursor);  // local, 2026-11-30
 size_t ShimVaListSize();
 
 // GL entry points, asked of the GL driver by name. Answers only once a context

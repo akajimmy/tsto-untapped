@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #include "arm64_context.h"
 #include "shim.h"
@@ -76,6 +77,15 @@ void Sincosf(Arm64Ctx* c) {
   if (float* k = Ptr<float>(c, 1)) *k = cosf(x);
 }
 
+// difftime: integer arguments, double result (local, 2026-11-30) -- missed by the list above, which looked at
+// float arguments. Through the integer bridge its result stayed in the host's xmm0 and the guest read whatever
+// was left in its own d0. difftime is how the game decides whether now is inside an event's window (libscorpio
+// 0xe22488: start <= now < end, 0 = no limit), so every event and season check came out at random: Breakout
+// Bounty running without dates, Thanksgiving judged over and its quests deleted, spring butterflies in November.
+void Difftime(Arm64Ctx* c) {
+  RetD(c, difftime(static_cast<time_t>(c->x[0]), static_cast<time_t>(c->x[1])));
+}
+
 // And the string-to-float family, whose arguments are pointers but whose
 // result is a float -- so they are wrong in the other direction.
 void Atof(Arm64Ctx* c) {
@@ -103,6 +113,7 @@ const Entry kTable[] = {
     {"log10", &Log10},     {"pow", &Pow},       {"fmod", &Fmod},
     {"modf", &Modf},       {"modff", &Modff},   {"sincosf", &Sincosf},
     {"atof", &Atof},       {"strtod", &Strtod}, {"strtof", &Strtof},
+    {"difftime", &Difftime},
 };
 
 }  // namespace

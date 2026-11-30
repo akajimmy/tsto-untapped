@@ -313,6 +313,50 @@ void TraceIo(const char* what, int fd, int64_t n, int64_t rc) {
 // 443 is taken at its word.
 constexpr int kTlsPort = 443;
 
+// Local-only guard (added for this PC, 2026-11-29): while a redirect is set, an https (443) connection
+// may only go to a host named in ARC_TLS_ALLOW (comma-separated; default "www.google.com", the
+// reachability check). Every other https lookup and connection is refused and logged, so nothing reaches
+// EA's or a community server's real hosts. ARC_TLS_ALLOW=* turns the guard off (upstream behaviour).
+std::mutex g_tls_mu;
+std::vector<uint32_t> g_tls_allowed_ips;   // network order, from lookups of allowed names
+
+bool TlsGuardOff() {
+  const char* a = getenv("ARC_TLS_ALLOW");
+  return a && strcmp(a, "*") == 0;
+}
+
+bool RedirectTarget(sockaddr_in* out);  // defined below
+
+// Whether the guard applies: always while the local redirect is on, and also whenever ARC_TLS_ALLOW names
+// hosts -- a real-server profile has no redirect, and must still reach only the hosts it lists.
+bool TlsGuardOn() {
+  if (TlsGuardOff()) return false;
+  sockaddr_in target{};
+  const char* a = getenv("ARC_TLS_ALLOW");
+  return RedirectTarget(&target) || (a && *a);
+}
+
+bool TlsNameAllowed(const char* node) {
+  if (!node) return false;
+  const char* a = getenv("ARC_TLS_ALLOW");
+  const char* list = (a && *a) ? a : "www.google.com";
+  const size_t n = strlen(node);
+  for (const char* p = list; *p;) {
+    const char* e = strchr(p, ',');
+    const size_t len = e ? static_cast<size_t>(e - p) : strlen(p);
+    if (len == n && _strnicmp(p, node, n) == 0) return true;
+    if (!e) break;
+    p = e + 1;
+  }
+  return false;
+}
+
+bool TlsAddrAllowed(uint32_t addr) {
+  std::lock_guard<std::mutex> lk(g_tls_mu);
+  for (uint32_t a : g_tls_allowed_ips) if (a == addr) return true;
+  return false;
+}
+
 bool RedirectTarget(sockaddr_in* out) {
   static bool looked = false;
   static bool have = false;
@@ -381,6 +425,21 @@ int Connect(int fd, const void* addr, uint32_t len) {
     return -1;
   }
   sockaddr_in target{};
+  // Local-only guard: https to anything but an allowed host is refused (see TlsNameAllowed).
+  // With the local redirect on, only https needs the check (plain http is redirected). Without it (a real-server
+  // profile), every port is checked: only addresses that came from looking up an allowed name may be reached.
+  const bool strict = !RedirectTarget(&target);
+  if (TlsGuardOn() && !IsLoopback(host.get()) && host.get()->sa_family == AF_INET) {
+    const auto* in = reinterpret_cast<const sockaddr_in*>(host.get());
+    if ((strict || ntohs(in->sin_port) == kTlsPort) && !TlsAddrAllowed(in->sin_addr.s_addr)) {
+      char ip[32] = {0};
+      ::inet_ntop(AF_INET, &in->sin_addr, ip, sizeof ip);
+      fprintf(stderr, "[net] BLOCKED connect to %s:%d (not from a name in ARC_TLS_ALLOW)\n", ip,
+              ntohs(in->sin_port));
+      errno = kGuestEConnRefused;
+      return -1;
+    }
+  }
   if (RedirectTarget(&target) && ShouldRedirect(host.get(), target)) {
     const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&target),
                              static_cast<int>(sizeof target));
@@ -670,8 +729,34 @@ int Getaddrinfo(const char* node, const char* service, const void* hints_in,
     }
   }
 
+  // Local-only guard: an https lookup of a name that is not allowed is refused outright, so no
+  // connection to it can even be attempted; an allowed name's addresses are remembered for connect.
+  bool tls_allowed_lookup = false;
+  {
+    sockaddr_in target{};
+    const int port = service ? atoi(service) : 0;
+    const bool https = port == kTlsPort || (service && strcmp(service, "https") == 0);
+    // Real-server profile (no redirect, ARC_TLS_ALLOW set): every lookup is checked, whatever the port.
+    const bool strict = !RedirectTarget(&target);
+    if (node && (https || strict) && TlsGuardOn() && !IsLoopbackName(node)) {
+      if (!TlsNameAllowed(node)) {
+        fprintf(stderr, "[net] BLOCKED lookup of %s:%s (not in ARC_TLS_ALLOW)\n", node,
+                service ? service : "");
+        return EAI_NONAME;
+      }
+      tls_allowed_lookup = true;
+      fprintf(stderr, "[net] allowed lookup of %s:%s\n", node, service ? service : "");
+    }
+  }
+
   addrinfo* host = nullptr;
   int rc = ::getaddrinfo(node, service, hints_ptr, &host);
+  if (rc == 0 && tls_allowed_lookup) {
+    std::lock_guard<std::mutex> lk(g_tls_mu);
+    for (addrinfo* h = host; h; h = h->ai_next)
+      if (h->ai_family == AF_INET)
+        g_tls_allowed_ips.push_back(reinterpret_cast<sockaddr_in*>(h->ai_addr)->sin_addr.s_addr);
+  }
   if (rc != 0) {
     // A name that will not resolve is the end of the road for whatever asked,
     // and the caller usually reports it as its own failure -- "no internet",

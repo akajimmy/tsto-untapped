@@ -678,6 +678,7 @@ void arc_frame_note(uint64_t packed);
 #endif
 size_t arc_frame_count(void);
 size_t arc_frame_seen(void);
+void arc_trace_force(int on);  // local, 2026-11-30: full [fn] trace on/off from the host
 uint64_t arc_frame_at(size_t back);  // 0 is the most recent
 void arc_frame_clear(void);
 
@@ -685,6 +686,7 @@ void arc_frame_clear(void);
    that runs once per drawn thing. Off unless ARC_FN_CENSUS is set. */
 void arc_census_note(uint64_t packed);
 void arc_census_report(int top);
+void arc_census_clear(void);  // local, 2026-11-30: per-frame census from the host (slow frames)
 int arc_census_pending(void);
 size_t arc_trace_count(void);
 const char* arc_trace_at(size_t back);  // 0 is the most recent

@@ -9,10 +9,12 @@
 #include "arm64_context.h"
 
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <deque>
 #include <string>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <cstdarg>
 #include <cstdio>
@@ -52,6 +54,7 @@ int AndroidLogPrint(int prio, const char* tag, const char* fmt, ...) {
 }
 
 int AndroidLogWrite(int prio, const char* tag, const char* text) {
+  ShimNoteLogText(text);
   return fprintf(stderr, "[%d] %s: %s\n", prio, tag ? tag : "?",
                  text ? text : "");
 }
@@ -257,13 +260,53 @@ struct Entry {
 // as you play.
 std::atomic<int> g_leak_state{-1};  // -1 undecided, 1 leaking, 0 recycling
 
+// Heap accounting (local, 2026-11-30), ARC_MEM_STATS=1: live bytes through these shims, bytes the leak mode
+// kept, and blocks from posix_memalign. Off, it costs one relaxed load per call.
+std::atomic<int> g_mem_stats{-1};
+std::atomic<long long> g_live_bytes{0}, g_leaked_bytes{0}, g_allocs{0}, g_frees{0};
+bool MemStats() {
+  int s = g_mem_stats.load(std::memory_order_relaxed);
+  if (s < 0) {
+    s = getenv("ARC_MEM_STATS") != nullptr ? 1 : 0;
+    g_mem_stats.store(s, std::memory_order_relaxed);
+  }
+  return s == 1;
+}
+size_t BlockSize(void* p) {
+#if defined(_WIN32)
+  return p ? _msize(p) : 0;
+#else
+  return p ? malloc_usable_size(p) : 0;
+#endif
+}
+
 void ArcFree(void* p) {
+  if (!p) return;
   int state = g_leak_state.load(std::memory_order_relaxed);
   if (state < 0) {
     state = getenv("ARC_LEAK_FREE") != nullptr ? 1 : 0;
     g_leak_state.store(state, std::memory_order_relaxed);
   }
-  if (state == 1) return;
+  // A posix_memalign block (Windows _aligned_malloc) cannot go to free(); see ShimTakeAligned.
+  if (ShimTakeAligned(p)) {
+    if (state != 1) {
+#if defined(_WIN32)
+      _aligned_free(p);
+#else
+      free(p);
+#endif
+    }
+    return;
+  }
+  const bool stats = MemStats();
+  if (state == 1) {
+    if (stats) g_leaked_bytes.fetch_add(static_cast<long long>(BlockSize(p)), std::memory_order_relaxed);
+    return;
+  }
+  if (stats) {
+    g_live_bytes.fetch_sub(static_cast<long long>(BlockSize(p)), std::memory_order_relaxed);
+    g_frees.fetch_add(1, std::memory_order_relaxed);
+  }
   free(p);
 }
 
@@ -280,10 +323,32 @@ void ArcFree(void* p) {
 // is to find the type that depends on it, not to make this cleverer.
 void* ArcMalloc(size_t n) {
   static const bool zero = getenv("ARC_ZERO_HEAP") != nullptr;
-  return zero ? calloc(1, n) : malloc(n);
+  void* p = zero ? calloc(1, n) : malloc(n);
+  if (p && MemStats()) {
+    g_live_bytes.fetch_add(static_cast<long long>(BlockSize(p)), std::memory_order_relaxed);
+    g_allocs.fetch_add(1, std::memory_order_relaxed);
+  }
+  return p;
+}
+
+void* ArcCalloc(size_t n, size_t m) {
+  void* p = calloc(n, m);
+  if (p && MemStats()) {
+    g_live_bytes.fetch_add(static_cast<long long>(BlockSize(p)), std::memory_order_relaxed);
+    g_allocs.fetch_add(1, std::memory_order_relaxed);
+  }
+  return p;
 }
 
 void* ArcRealloc(void* p, size_t n) {
+  if (MemStats()) {
+    const size_t had = BlockSize(p);
+    void* q = realloc(p, n);
+    if (q || n == 0)
+      g_live_bytes.fetch_add(static_cast<long long>(BlockSize(q)) - static_cast<long long>(had),
+                             std::memory_order_relaxed);
+    return q;
+  }
   static const bool zero = getenv("ARC_ZERO_HEAP") != nullptr;
   if (!zero) return realloc(p, n);
   // Only the part past the old contents is new, and only that part may be
@@ -397,6 +462,7 @@ const Entry kExplicit[] = {
     {"free", reinterpret_cast<void*>(&ArcFree)},
     {"malloc", reinterpret_cast<void*>(&ArcMalloc)},
     {"realloc", reinterpret_cast<void*>(&ArcRealloc)},
+    {"calloc", reinterpret_cast<void*>(&ArcCalloc)},
     {"alcOpenDevice", reinterpret_cast<void*>(&AlcOpenDevice)},
     {"alcCloseDevice", reinterpret_cast<void*>(&AlcCloseDevice)},
     {"alcCreateContext", reinterpret_cast<void*>(&AlcCreateContext)},
@@ -515,6 +581,104 @@ void* HostLookup(const char* name) {
 // The resolver prefers lifted code for everything, and rightly: a guest's own
 // implementation is the one the guest was built against. The exception is a
 // function whose whole job is to end the process.
+// Local, 2026-11-30: set when the game logs "Load Completed", so the host can end the leak relative to the
+// load being finished rather than to a frame number (ARC_LEAK_AFTER_LOAD in arc_boot).
+std::atomic<bool> g_load_completed{false};
+void ShimNoteLoadCompleted() {
+  if (!g_load_completed.exchange(true)) fprintf(stderr, "[shim] game reports Load Completed\n");
+}
+bool ShimLoadCompleted() { return g_load_completed.load(); }
+// Local, 2026-11-30: how many times the game has logged "Server save Done!" (ScorpioC), so the host can wait
+// for the save that pause() starts before it lets the process end.
+// posix_memalign blocks (local, 2026-11-30). On Windows they come from _aligned_malloc, which free() cannot
+// release -- and the guest frees them with free(). Kept in a set so ArcFree can send them to _aligned_free.
+// The set is only locked once an aligned block exists.
+std::mutex g_aligned_mu;
+std::unordered_map<void*, size_t> g_aligned;
+std::atomic<long> g_aligned_count{0};
+std::atomic<long long> g_aligned_total{0};
+void ShimNoteAligned(void* p, size_t size) {
+  if (!p) return;
+  std::lock_guard<std::mutex> held(g_aligned_mu);
+  g_aligned[p] = size;
+  g_aligned_count.store(static_cast<long>(g_aligned.size()));
+  g_aligned_total.fetch_add(1);
+}
+bool ShimTakeAligned(void* p) {
+  if (g_aligned_count.load(std::memory_order_relaxed) == 0) return false;
+  std::lock_guard<std::mutex> held(g_aligned_mu);
+  auto it = g_aligned.find(p);
+  if (it == g_aligned.end()) return false;
+  g_aligned.erase(it);
+  g_aligned_count.store(static_cast<long>(g_aligned.size()));
+  return true;
+}
+void ShimMemReport(FILE* out) {
+  long long aligned_bytes = 0;
+  {
+    std::lock_guard<std::mutex> held(g_aligned_mu);
+    for (const auto& kv : g_aligned) aligned_bytes += static_cast<long long>(kv.second);
+  }
+  fprintf(out, "[memstats] live %lld MB, kept by leak mode %lld MB, allocs %lld, frees %lld, aligned live %ld (%lld MB) of %lld made\n",
+          g_live_bytes.load() >> 20, g_leaked_bytes.load() >> 20, g_allocs.load(), g_frees.load(),
+          g_aligned_count.load(), aligned_bytes >> 20, g_aligned_total.load());
+}
+
+std::atomic<long> g_saves_done{0};
+std::atomic<long> g_saves_started{0};
+void ShimNoteLogText(const char* text) {
+  if (!text) return;
+  if (strstr(text, "Server save Done")) g_saves_done.fetch_add(1);
+  else if (strstr(text, "Server save on thread")) g_saves_started.fetch_add(1);
+}
+long ShimSavesDone() { return g_saves_done.load(); }
+long ShimSavesStarted() { return g_saves_started.load(); }
+// Startup stages and frame numbers (local, 2026-11-30). The host reports each frame; the game's state changes
+// are printed as "[stage] +12.3s frame 845  LoadingState > DLCTask", which is the console's view of the load.
+std::atomic<long> g_frame_no{0};
+const auto g_launch = std::chrono::steady_clock::now();
+char g_stage[64] = "start";
+std::mutex g_stage_mu;
+void ShimNoteFrame(long frame) { g_frame_no.store(frame, std::memory_order_relaxed); }
+double ShimSecondsSinceLaunch() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_launch).count();
+}
+// ARC_STAGE_CONSOLE=1 (local, 2026-11-30): the same progress lines also go to the console window the game was
+// started from (CONOUT$), since stderr is redirected to the log. play-native.cmd sets it.
+void ShimConsoleLine(const char* fmt, ...) {
+  static FILE* const con = [] {
+    const char* e = getenv("ARC_STAGE_CONSOLE");
+    FILE* f = (e && *e && *e != '0') ? fopen("CONOUT$", "w") : (FILE*)nullptr;
+    if (e && *e && *e != '0') fprintf(stderr, "[console] progress lines %s\n", f ? "on" : "unavailable (no console)");
+    return f;
+  }();
+  if (!con) return;
+  static std::mutex mu;
+  std::lock_guard<std::mutex> held(mu);
+  fprintf(con, "  %6.1fs  ", ShimSecondsSinceLaunch());
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(con, fmt, ap);
+  va_end(ap);
+  fputc('\n', con);
+  fflush(con);
+}
+void ShimNoteStage(const char* to, const char* from) {
+  std::lock_guard<std::mutex> held(g_stage_mu);
+  snprintf(g_stage, sizeof g_stage, "%s", to ? to : "?");
+  fprintf(stderr, "[stage] +%.1fs frame %ld  %s > %s\n", ShimSecondsSinceLaunch(), g_frame_no.load(),
+          from && *from ? from : "?", g_stage);
+  fflush(stderr);
+  ShimConsoleLine("stage  %s > %s", from && *from ? from : "?", g_stage);
+}
+void ShimCurrentStage(char* out, size_t n) {
+  std::lock_guard<std::mutex> held(g_stage_mu);
+  snprintf(out, n, "%s", g_stage);
+}
+std::atomic<bool> g_tap_to_continue{false};
+void ShimNoteTapToContinue() { g_tap_to_continue.store(true); }
+bool ShimTapToContinueSeen() { return g_tap_to_continue.load(); }
+
 void ShimStopLeaking() {
   // Blocks freed while leaking stay leaked: they may still be pointed at by
   // whatever the walk left dangling, and handing them back now is the exact
@@ -539,6 +703,7 @@ uint64_t ShimResolve(const char* name) {
   // cannot go through the integer bridge the rest of these use, so they are
   // bound as context-taking natives and have to win over any plain forwarder
   // of the same name elsewhere in the shim.
+  if (uint64_t a = ShimResolveAudio(name)) return a;
   if (uint64_t a = ShimResolveMath(name)) return a;
   if (uint64_t a = ShimResolveVarargs(name)) return a;
   if (uint64_t a = ShimResolvePthread(name)) return a;

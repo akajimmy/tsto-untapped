@@ -797,6 +797,29 @@ bool FlagForMethod(Arm64Ctx* c, uint64_t id, bool* answered) {
     *answered = true;
     return ThreadComplete();
   }
+  // getBooleanPreference(String) -> boolean (signature "(Ljava/lang/String;)Z", read with tools\re.py at
+  // 0x12d2760; local, 2026-11-30). The key only: the default lives in the APK's Java, which is not run here.
+  // Answered from the port's preference store (prefs.txt), then ARC_PREF_<key> (run-tsto.bat sets play_music
+  // and play_sfx true), else false. Answering false for the sound keys muted the game.
+  if (strcmp(name, "getBooleanPreference") == 0 && c->x[3]) {
+    *answered = true;
+    std::vector<unsigned char> cursor(arc::ShimVaListSize());
+    memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+    uint64_t key = 0;
+    for (int i = 0; i < 4 && !key; ++i) {
+      const uint64_t v = arc::ShimVaNextInt(cursor.data());
+      if (v && arc_jni_owns(v)) key = v;
+    }
+    bool result = false;
+    const char* k = key ? reinterpret_cast<const char*>(key) : nullptr;
+    const char* stored = k ? PreferenceValue(k) : nullptr;
+    if (stored) result = strcmp(stored, "true") == 0 || strcmp(stored, "1") == 0;
+    static int said = 0;
+    if (said++ < 20)
+      fprintf(stderr, "[jni] getBooleanPreference(%s) -> %s%s\n", k ? k : "?", result ? "true" : "false",
+              stored ? "" : " (not set)");
+    return result;
+  }
   // "Is this feature switched off?" is the one unanswered question whose
   // default is not neutral. Answering false says every feature the title asks
   // about is on -- including the seasonal ones, which is how a September boot
@@ -1106,11 +1129,29 @@ void Handle(size_t index, Arm64Ctx* c) {
     case 101: {  // GetLongField
       const Field* f = FieldFromId(c->x[2]);
       c->x[0] = f && f->kind == 'i' ? static_cast<uint64_t>(f->number) : 0;
+      // ARC_FIELD_<name>=N (local, 2026-11-30) overrides an int field without a rebuild -- added to try
+      // values of screenOverride, which the engine takes as a forced asset tier unless it reads -1.
+      if (f) {
+        char key[96];
+        snprintf(key, sizeof key, "ARC_FIELD_%s", f->name);
+        if (const char* v = getenv(key)) {
+          c->x[0] = static_cast<uint64_t>(static_cast<int64_t>(atoll(v)));
+          static bool said = false;
+          if (!said) { said = true; fprintf(stderr, "[jni] field %s overridden to %s\n", f->name, v); }
+        }
+      }
       return;
     }
     case 102: {  // GetFloatField -- the result belongs in v0, not x0
       const Field* f = FieldFromId(c->x[2]);
-      arc_s_w(c, 0, f && f->kind == 'f' ? static_cast<float>(f->real) : 0.0f);
+      float v = f && f->kind == 'f' ? static_cast<float>(f->real) : 0.0f;
+      // ARC_FIELD_<name>=X for float fields too (local, 2026-11-30): density / densityDPI, to match MuMu (1.75 / 280).
+      if (f) {
+        char key[96];
+        snprintf(key, sizeof key, "ARC_FIELD_%s", f->name);
+        if (const char* s = getenv(key)) v = static_cast<float>(atof(s));
+      }
+      arc_s_w(c, 0, v);
       return;
     }
     case 167: {  // NewStringUTF(env, const char*)
@@ -1412,9 +1453,30 @@ void Handle(size_t index, Arm64Ctx* c) {
         for (uint64_t arg : OwnedArgs(c)) {
           fprintf(stderr, any ? "  %.400s" : "[game] %.400s",
                   reinterpret_cast<const char*>(arg));
+          // The game's own "town is loaded" line (SetNextState <GameState> ... Load Completed), which is
+          // what ARC_LEAK_AFTER_LOAD keys off (local, 2026-11-30).
+          if (strstr(reinterpret_cast<const char*>(arg), "Load Completed"))
+            arc::ShimNoteLoadCompleted();
+          if (strstr(reinterpret_cast<const char*>(arg), "SetNextState <FrontEndState_TapToContinue>"))
+            arc::ShimNoteTapToContinue();
           any = true;
         }
         if (any) fputc('\n', stderr);
+        // Startup stages (local, 2026-11-30): one short line per state change, with time since launch and the
+        // frame number, so the load can be followed in the console. Also kept for arc_boot's slow-frame lines.
+        for (uint64_t arg : OwnedArgs(c)) {
+          const char* t = reinterpret_cast<const char*>(arg);
+          const char* s = strstr(t, "SetNextState <");
+          if (!s) continue;
+          const char* e = strchr(s + 14, '>');
+          const char* f = strstr(s, "from <");
+          const char* fe = f ? strchr(f + 6, '>') : nullptr;
+          if (!e) continue;
+          char to[64] = "", from[64] = "";
+          snprintf(to, sizeof to, "%.*s", static_cast<int>(e - (s + 14)), s + 14);
+          if (f && fe) snprintf(from, sizeof from, "%.*s", static_cast<int>(fe - (f + 6)), f + 6);
+          arc::ShimNoteStage(to, from);
+        }
       }
       c->x[0] = 0;
       return;
@@ -1536,6 +1598,43 @@ void Handle(size_t index, Arm64Ctx* c) {
     case kVmBase + 5:  // DetachCurrentThread
       c->x[0] = 0;
       return;
+
+    // A method returning a float or double (local, 2026-11-30). These fell to the default below, which answers
+    // in x0 -- but the result belongs in v0, so the engine read whatever its own register held. The one that
+    // matters is getFloatPreference(String) -> float ("(Ljava/lang/String;)F", key only): the music and
+    // sound-effect volume sliders (slider_music, slider_sfx). Answered: the stored preference, else
+    // ARC_PREF_<key> (run-tsto.bat sets both sliders 1.0), else 0. Only the V forms carry a va_list we can read.
+    case 55: case 56: case 57:     // CallFloatMethod{,V,A}
+    case 58: case 59: case 60:     // CallDoubleMethod{,V,A}
+    case 135: case 136: case 137:  // CallStaticFloatMethod{,V,A}
+    case 138: case 139: case 140:  // CallStaticDoubleMethod{,V,A}
+    {
+      const char* name = MethodName(c->x[2]);
+      if (name) NoteCalled(name);
+      double result = 0.0;
+      const bool va = index == 56 || index == 59 || index == 136 || index == 139;
+      if (name && va && c->x[3] && strcmp(name, "getFloatPreference") == 0) {
+        std::vector<unsigned char> cursor(arc::ShimVaListSize());
+        memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+        uint64_t key = 0;
+        for (int i = 0; i < 4 && !key; ++i) {
+          const uint64_t v = arc::ShimVaNextInt(cursor.data());
+          if (v && arc_jni_owns(v)) key = v;
+        }
+        const char* k = key ? reinterpret_cast<const char*>(key) : nullptr;
+        const char* stored = k ? PreferenceValue(k) : nullptr;
+        if (stored) result = atof(stored);
+        static int said = 0;
+        if (said++ < 20)
+          fprintf(stderr, "[jni] getFloatPreference(%s) -> %g%s\n", k ? k : "?", result, stored ? "" : " (not set)");
+      }
+      const bool is_double = index >= 58 && index <= 60 ? true : index >= 138;
+      if (is_double)
+        arc_d_w(c, 0, result);
+      else
+        arc_s_w(c, 0, static_cast<float>(result));
+      return;
+    }
 
     default:
       break;

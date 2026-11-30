@@ -13,6 +13,8 @@
 #include <setjmp.h>
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include <ctime>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -29,6 +31,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <malloc.h>
 #include <dbghelp.h>
 #endif
 
@@ -987,7 +990,12 @@ int main(int argc, char** argv) {
     int gl_major = 0, gl_minor = 0;
     if (gl_version) sscanf(gl_version, "%d.%d", &gl_major, &gl_minor);
     std::string window_err;
-    if (!window.Open("androidrecomp", 1280, 720, &window_err, gl_major,
+    // ARC_WINDOW=WxH (local, 2026-11-30): the window size, 1280x720 by default. Tapped Out at the ipad3 tier
+    // lays its interface out for a bigger screen; at 1280x720 menus come out ~1.5x and run off the edges.
+    // The same size has to reach the engine too: OGLESInit/OGLESResize and ARC_FIELD_width/height.
+    int win_w = 1280, win_h = 720;
+    if (const char* ws = getenv("ARC_WINDOW")) sscanf(ws, "%dx%d", &win_w, &win_h);
+    if (!window.Open("androidrecomp", win_w, win_h, &window_err, gl_major,
                      gl_minor)) {
       fprintf(stderr, "window failed: %s\n", window_err.c_str());
       return 1;
@@ -1213,14 +1221,46 @@ int main(int argc, char** argv) {
     // and a count near zero means it did nothing at all.
     arc_frame_clear();
 #if defined(_WIN32)
-    // 512 MB reserved. It is address space, not memory: only the pages the
-    // guest actually touches are ever committed.
-    HANDLE th = CreateThread(nullptr, 512u << 20, RunEntry, call, 0, nullptr);
-    if (th) {
-      WaitForGuestThread(th);
-      CloseHandle(th);
+    // One long-lived guest thread (local, 2026-11-30). This used to be a new thread per call -- every frame,
+    // every touch -- each making the GL context current and exiting. The NVIDIA driver kept memory for every
+    // thread that ever held the context: a 1 GB pool inside nvoglv64.dll grew ~100 MB a minute (~800 threads
+    // a minute at 13 fps). A phone runs all of this on one GL thread; so does this now.
+    // ARC_THREAD_PER_CALL=1 goes back to a thread per call.
+    static const bool per_call = getenv("ARC_THREAD_PER_CALL") != nullptr;
+    struct Worker {
+      HANDLE go = nullptr, done = nullptr, thread = nullptr;
+      EntryCall* call = nullptr;
+    };
+    static Worker w;
+    if (!per_call && !w.thread) {
+      w.go = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+      w.done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+      w.thread = CreateThread(
+          nullptr, 512u << 20,
+          [](void* p) -> DWORD {
+            Worker* wk = static_cast<Worker*>(p);
+            for (;;) {
+              WaitForSingleObject(wk->go, INFINITE);
+              RunEntry(wk->call);
+              SetEvent(wk->done);
+            }
+          },
+          &w, 0, nullptr);
+    }
+    if (!per_call && w.thread) {
+      w.call = call;
+      SetEvent(w.go);
+      WaitForGuestThread(w.done);
     } else {
-      call->rc = CallGuarded(&ctx, addr, &call->code);
+      // 512 MB reserved. It is address space, not memory: only the pages the
+      // guest actually touches are ever committed.
+      HANDLE th = CreateThread(nullptr, 512u << 20, RunEntry, call, 0, nullptr);
+      if (th) {
+        WaitForGuestThread(th);
+        CloseHandle(th);
+      } else {
+        call->rc = CallGuarded(&ctx, addr, &call->code);
+      }
     }
 #else
     call->rc = CallGuarded(&ctx, addr, &call->code);
@@ -1522,6 +1562,228 @@ int main(int argc, char** argv) {
         else
           alive = call(released, {x, y, 0});
       }
+      // ARC_AUTO_CONTINUE=<frames> (local, 2026-11-30): one centre tap that many frames after the game enters
+      // FrontEndState_TapToContinue, so a player is not left facing a title screen that may draw nothing.
+      // A frame-numbered --entry-at tap misses it: how long loading takes depends on the installed DLC.
+      {
+        static const char* const ac_s = getenv("ARC_AUTO_CONTINUE");
+        static const long ac = ac_s ? strtol(ac_s, nullptr, 0) : -1;
+        static long seen_at = -1;
+        static int step = 0;  // 0 waiting, 1 pressed, 2 done
+        if (alive && ac >= 0 && step < 2) {
+          if (seen_at < 0 && arc::ShimTapToContinueSeen()) seen_at = frames;
+          const uint64_t cx = static_cast<uint64_t>(window.width() / 2);
+          const uint64_t cy = static_cast<uint64_t>(window.height() / 2);
+          if (seen_at >= 0 && step == 0 && frames >= seen_at + ac) {
+            fprintf(stderr, "[boot] tap to continue: auto tap at frame %ld\n", frames);
+            alive = call(pressed, {cx, cy, 0});
+            step = 1;
+          } else if (step == 1) {
+            alive = call(released, {cx, cy, 0});
+            step = 2;
+          }
+        }
+      }
+      // ARC_MEM_STATS=1 (local, 2026-11-30): the shim's heap accounting every 10 seconds, with the frame; and
+      // every 30 seconds a walk of the address space: committed private memory per allocation, compared with
+      // the previous walk -- growth of allocations that already existed (a heap growing) versus new ones.
+      {
+        static const bool ms = getenv("ARC_MEM_STATS") != nullptr;
+        static auto last = std::chrono::steady_clock::now();
+        static auto last_walk = std::chrono::steady_clock::now();
+        if (ms && std::chrono::steady_clock::now() - last >= std::chrono::seconds(10)) {
+          last = std::chrono::steady_clock::now();
+          {
+            const std::time_t wall = std::time(nullptr);
+            char hms[16] = "";
+            std::tm local{};
+            if (localtime_s(&local, &wall) == 0) std::strftime(hms, sizeof hms, "%H:%M:%S", &local);
+            fprintf(stderr, "[memstats] %s frame %ld\n", hms, frames);
+          }
+          arc::ShimMemReport(stderr);
+          arc::ShimGLReport(stderr);
+#if defined(_WIN32)
+          // ARC_AUDIO_PEEK=1 (local, 2026-11-30): the game's sound categories, live. Music manager at
+          // libscorpio *0x1adff68: +0x4c / +0x50 the two volumes it was given (sfx / music sliders), +0x54 its
+          // "push" flag, +0x60 the mixer. Mixer +0x28..+0x30: category pointers. Per category (0x13e6fec): +0x41
+          // muted, +0x42 paused, +0x44 volume, +0x18 first node of its modifier set (value at node +0x28), +0x70 id.
+          if (getenv("ARC_AUDIO_PEEK")) arc::ShimAudioReport(stderr);
+          if (getenv("ARC_AUDIO_PEEK")) {
+            auto readable = [](uint64_t p, size_t n) {
+              MEMORY_BASIC_INFORMATION m;
+              return p && VirtualQuery(reinterpret_cast<void*>(p), &m, sizeof m) && m.State == MEM_COMMIT &&
+                     !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+                     p + n <= reinterpret_cast<uint64_t>(m.BaseAddress) + m.RegionSize;
+            };
+            auto rd64 = [&](uint64_t p) { return readable(p, 8) ? *reinterpret_cast<uint64_t*>(p) : 0; };
+            auto rdf = [&](uint64_t p) { return readable(p, 4) ? *reinterpret_cast<float*>(p) : -1.0f; };
+            auto rd8 = [&](uint64_t p) { return readable(p, 1) ? *reinterpret_cast<uint8_t*>(p) : 0xff; };
+            const uint64_t mgr = rd64(ctx.image_base + 0x1adff68);
+            if (mgr) {
+              fprintf(stderr, "[audiopeek] manager sfx %g music %g push %u\n", rdf(mgr + 0x4c), rdf(mgr + 0x50),
+                      rd8(mgr + 0x54));
+              const uint64_t mixer = rd64(mgr + 0x60);
+              const uint64_t b = rd64(mixer + 0x28), e = rd64(mixer + 0x30);
+              for (uint64_t p = b; mixer && p && p < e && p < b + 8 * 32; p += 8) {
+                const uint64_t cat = rd64(p);
+                if (!cat) continue;
+                const uint64_t node = rd64(cat + 0x18);
+                const uint64_t pair = rd64(cat + 0x60);  // the two master floats Category_EffectiveGain multiplies in
+                fprintf(stderr,
+                        "[audiopeek]   category %#llx id %#llx muted %u paused %u volume %g first-modifier %g%s master %g x %g\n",
+                        (unsigned long long)cat, (unsigned long long)rd64(cat + 0x70), rd8(cat + 0x41),
+                        rd8(cat + 0x42), rdf(cat + 0x44), node && node != cat + 0x10 ? rdf(node + 0x28) : -2.0f,
+                        node == cat + 0x10 ? " (no modifiers)" : "", rdf(pair), rdf(pair + 4));
+                // Its live sound instances (vector +0x78..+0x80); Sound_ApplyGain multiplies the category gain by
+                // the instance's own volume at +0x0 and passes the source index at +0x8.
+                const uint64_t ib = rd64(cat + 0x78), ie = rd64(cat + 0x80);
+                for (uint64_t q = ib; ib && q < ie && q < ib + 8 * 8; q += 8) {
+                  const uint64_t inst = rd64(q);
+                  if (!inst) continue;
+                  const uint32_t raw = readable(inst, 4) ? *reinterpret_cast<uint32_t*>(inst) : 0;
+                  fprintf(stderr, "[audiopeek]     instance %#llx volume %g (bits %#x) index %u\n",
+                          (unsigned long long)inst, rdf(inst), raw,
+                          readable(inst + 8, 4) ? *reinterpret_cast<uint32_t*>(inst + 8) : 0xffffffffu);
+                }
+              }
+            }
+          }
+#endif
+        }
+#if defined(_WIN32)
+        if (ms && std::chrono::steady_clock::now() - last_walk >= std::chrono::seconds(30)) {
+          last_walk = std::chrono::steady_clock::now();
+          static std::map<uint64_t, uint64_t> prev;
+          std::map<uint64_t, uint64_t> now;
+          MEMORY_BASIC_INFORMATION mbi;
+          for (uint8_t* p = nullptr; VirtualQuery(p, &mbi, sizeof mbi) == sizeof mbi;
+               p = static_cast<uint8_t*>(mbi.BaseAddress) + mbi.RegionSize) {
+            if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE)
+              now[reinterpret_cast<uint64_t>(mbi.AllocationBase)] += mbi.RegionSize;
+            if (reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize < reinterpret_cast<uint64_t>(mbi.BaseAddress))
+              break;
+          }
+          uint64_t total = 0, grown = 0, fresh = 0, gone = 0;
+          long n_fresh = 0, n_gone = 0;
+          std::map<uint64_t, long> fresh_sizes;  // MB bucket -> count
+          std::vector<std::pair<int64_t, uint64_t>> growers;
+          for (const auto& kv : now) {
+            total += kv.second;
+            auto it = prev.find(kv.first);
+            if (it == prev.end()) {
+              fresh += kv.second;
+              ++n_fresh;
+              ++fresh_sizes[kv.second >> 20];
+            } else if (kv.second > it->second) {
+              grown += kv.second - it->second;
+              growers.push_back({static_cast<int64_t>(kv.second - it->second), kv.first});
+            }
+          }
+          for (const auto& kv : prev)
+            if (!now.count(kv.first)) { gone += kv.second; ++n_gone; }
+          if (!prev.empty()) {
+            fprintf(stderr,
+                    "[vmwalk] frame %ld: private committed %llu MB in %zu allocations; since last: existing grew %llu MB, "
+                    "%ld new (%llu MB), %ld released (%llu MB)\n",
+                    frames, (unsigned long long)(total >> 20), now.size(), (unsigned long long)(grown >> 20), n_fresh,
+                    (unsigned long long)(fresh >> 20), n_gone, (unsigned long long)(gone >> 20));
+            std::sort(growers.begin(), growers.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (size_t i = 0; i < growers.size() && i < 4; ++i) {
+              // What the allocation is: its whole span (reserved too), the protection it was created with, and
+              // whether it has a guard page -- a thread stack does.
+              uint64_t span = 0;
+              int guards = 0;
+              DWORD alloc_protect = 0;
+              MEMORY_BASIC_INFORMATION r;
+              for (uint8_t* q = reinterpret_cast<uint8_t*>(growers[i].second);
+                   VirtualQuery(q, &r, sizeof r) == sizeof r &&
+                   reinterpret_cast<uint64_t>(r.AllocationBase) == growers[i].second;
+                   q = static_cast<uint8_t*>(r.BaseAddress) + r.RegionSize) {
+                span += r.RegionSize;
+                alloc_protect = r.AllocationProtect;
+                if (r.Protect & PAGE_GUARD) ++guards;
+              }
+              fprintf(stderr,
+                      "[vmwalk]   grew %+lld KB: allocation %#llx (now %llu MB of %llu MB reserved, created %#lx, %d guard)\n",
+                      (long long)(growers[i].first >> 10), (unsigned long long)growers[i].second,
+                      (unsigned long long)(now[growers[i].second] >> 20), (unsigned long long)(span >> 20),
+                      alloc_protect, guards);
+            }
+            int shown = 0;
+            for (auto it = fresh_sizes.rbegin(); it != fresh_sizes.rend() && shown < 4; ++it, ++shown)
+              fprintf(stderr, "[vmwalk]   new: %ld x %llu-%llu MB\n", it->second, (unsigned long long)it->first,
+                      (unsigned long long)it->first + 1);
+          }
+          prev.swap(now);
+          // Which Windows heap is it: committed bytes per heap (HeapSummary), marking the CRT's and the process
+          // heap, and which heap the biggest grower belongs to.
+          HANDLE heaps[64];
+          const DWORD nh = GetProcessHeaps(64, heaps);
+          const HANDLE crt = reinterpret_cast<HANDLE>(_get_heap_handle());
+          const HANDLE proc = GetProcessHeap();
+          for (DWORD i = 0; i < nh && i < 64; ++i) {
+            HEAP_SUMMARY hs{};
+            hs.cb = sizeof hs;
+            if (!HeapSummary(heaps[i], 0, &hs)) continue;
+            if (hs.cbCommitted < (16u << 20)) continue;
+            fprintf(stderr, "[vmwalk]   heap %p%s%s: committed %llu MB, allocated %llu MB\n", heaps[i],
+                    heaps[i] == crt ? " (CRT)" : "", heaps[i] == proc ? " (process)" : "",
+                    (unsigned long long)(hs.cbCommitted >> 20), (unsigned long long)(hs.cbAllocated >> 20));
+          }
+        }
+#endif
+      }
+      // Resume, as Android does (local, 2026-11-30): a phone calls BGCoreJNIBridge.resume when the app comes to the
+      // front, and the port never did. Every sound category stayed flagged muted (+0x41, read by the gain
+      // computation 0x13e6fec), so music never played. Called once, at the first frame after "Load Completed",
+      // when the categories exist. ARC_NO_RESUME=1 skips it.
+      {
+        static bool resumed = getenv("ARC_NO_RESUME") != nullptr;
+        if (alive && !resumed && arc::ShimLoadCompleted()) {
+          resumed = true;
+          const uint64_t resume_fn = g_image.Lookup((std::string(kBridge) + "resume").c_str());
+          alive = !resume_fn || call(resume_fn, {});
+          fprintf(stderr, "[boot] resume called at frame %ld%s\n", frames, resume_fn ? "" : " (not found)");
+        }
+      }
+      // ARC_FONT_REBUILD_AFTER_LOAD=1 (local, 2026-11-30): run the game's own font rebuild once, on this thread,
+      // at the first frame boundary after "Load Completed" -- the same calls, in the same order, that
+      // libscorpio 0x7a2d0c makes when the server's CustomFontEnabled changes the font flag:
+      //   x = 0x13c86c8() (the font manager); 0x9d55cc(x) (clears its file cache at +0x108);
+      //   0x9d5738(x) (registers the fonts again); y = 0xe955ec(); 0xa603bc(y).
+      // Why: DLCTask unmounts and remounts core/res-core after the first fonts were opened, and the font file
+      // cache keeps entries from the closed archive. The game only rebuilds when the flag changes, and with
+      // CustomFontEnabled=0 (Helvetica, what MuMu shows) it never does here -- the server's config arrives
+      // before DLCTask -- so the first new font size (the Daily Task menu's) reads 0 bytes, FreeType gives no
+      // face, and 0x1427be4 reads through null.
+      {
+        static const char* const fr_s = getenv("ARC_FONT_REBUILD_AFTER_LOAD");
+        static bool fr_done = !(fr_s && *fr_s && *fr_s != '0');
+        if (alive && !fr_done && arc::ShimLoadCompleted()) {
+          fr_done = true;
+          auto plain = [&](uint64_t off, uint64_t x0, bool* ok) -> uint64_t {
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = x0;
+            EntryCall c{};
+            call_guest(ctx.image_base + off, &c);
+            if (c.rc != 0) {
+              *ok = false;
+              fprintf(stderr, "[boot] font rebuild: call %#llx failed (rc %d)\n",
+                      static_cast<unsigned long long>(off), c.rc);
+            }
+            return ctx.x[0];
+          };
+          bool ok = true;
+          const uint64_t x = plain(0x13c86c8, 0, &ok);
+          if (ok) plain(0x9d55cc, x, &ok);
+          if (ok) plain(0x9d5738, x, &ok);
+          const uint64_t y = ok ? plain(0xe955ec, 0, &ok) : 0;
+          if (ok) plain(0xa603bc, y, &ok);
+          fprintf(stderr, "[boot] font rebuild after load at frame %ld: %s\n", frames, ok ? "done" : "FAILED");
+          if (!ok) alive = false;
+        }
+      }
       if (!alive) break;
       // Where a --entry-at=frame:N step belongs: after this frame's events,
       // before anything is drawn for it. Android hands an engine its lifecycle
@@ -1538,7 +1800,34 @@ int main(int argc, char** argv) {
           issued[i] = 1;
           if (!run_entry(entries[i])) return 1;
         }
+      // Slow frames (local, 2026-11-30): every frame whose render call takes longer than ARC_SLOW_FRAME_MS
+      // (default 250) is logged with the game stage it happened in -- the stalls that freeze the loading donut.
+      static const long slow_ms = [] {
+        const char* s = getenv("ARC_SLOW_FRAME_MS");
+        return s ? strtol(s, nullptr, 10) : 250L;
+      }();
+      arc::ShimNoteFrame(frames);
+      // With ARC_FN_CENSUS set, count guest function entries per frame and print the busiest after a slow frame.
+      static const bool census = getenv("ARC_FN_CENSUS") != nullptr;
+      if (census) arc_census_clear();
+      const auto render_t0 = std::chrono::steady_clock::now();
       alive = call(render, {});
+      {
+        const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now() - render_t0)
+                                              .count());
+        if (slow_ms > 0 && ms >= slow_ms) {
+          char stage[64];
+          arc::ShimCurrentStage(stage, sizeof stage);
+          fprintf(stderr, "[slow] +%.1fs frame %ld took %ld ms in %s\n", arc::ShimSecondsSinceLaunch(), frames, ms,
+                  stage);
+          arc::ShimConsoleLine("  busy %.1fs in %s", ms / 1000.0, stage);
+          if (census) {
+            const char* top = getenv("ARC_FN_CENSUS_TOP");
+            arc_census_report(top ? atoi(top) : 20);
+          }
+        }
+      }
       // The guest thread gives the context up when it returns, so the present
       // -- and a capture, which is a GL call like any other -- has to take it.
       std::string err;
@@ -1567,6 +1856,42 @@ int main(int argc, char** argv) {
         if (until > 0 && !stopped && frames >= until) {
           stopped = true;
           arc::ShimStopLeaking();
+        }
+        // ARC_FONT_FLAG_START=<0|1> (local, 2026-11-30): the starting value of the "custom font" flag, byte
+        // +0x6e of the font settings object whose pointer is at libscorpio 0x1adea98 (chooser 0x9d965c:
+        // 0 = helveticaneue, else comiccrazyrevised). The constructor starts it at 0. The game rebuilds its
+        // fonts (0x9d55cc, 0x9d5738, ...) only when the server's CustomFontEnabled value differs from the
+        // flag (0x7a2988) -- and the fonts must be rebuilt, because DLCTask unmounts and remounts
+        // core/res-core after the first fonts were opened, which leaves the font file cache pointing into the
+        // closed archive (reads return 0, FreeType gives no face, null read at 0x1427be4 when the Daily Task
+        // menu opens). Server 1 rebuilds by itself; for server 0 (Helvetica, what MuMu shows) start at 1.
+        // Set once, as soon as the object exists; the server's value overwrites it later.
+        {
+          static const char* const fs = getenv("ARC_FONT_FLAG_START");
+          static bool done = fs == nullptr;
+          if (!done) {
+            const uint64_t obj = *reinterpret_cast<const uint64_t*>(ctx.image_base + 0x1adea98);
+            if (obj) {
+              *reinterpret_cast<uint8_t*>(obj + 0x6e) = static_cast<uint8_t>(atoi(fs) != 0);
+              done = true;
+              fprintf(stderr, "[boot] font flag set to %d at frame %ld\n", atoi(fs) != 0, frames);
+            }
+          }
+        }
+        // ARC_LEAK_AFTER_LOAD=<frames> (local, 2026-11-30): recycle again that many frames after the game
+        // logs "Load Completed" -- the cutoff upstream wanted ("keys off the load being finished rather than
+        // off a frame"), since a big town is still loading at frames where a small one has long finished.
+        static const char* const after_s = getenv("ARC_LEAK_AFTER_LOAD");
+        static const long after = after_s ? strtol(after_s, nullptr, 0) : -1;
+        static long loaded_at = -1;
+        if (after >= 0 && !stopped) {
+          if (loaded_at < 0 && arc::ShimLoadCompleted()) loaded_at = frames;
+          if (loaded_at >= 0 && frames >= loaded_at + after) {
+            stopped = true;
+            fprintf(stderr, "[boot] load completed at frame %ld; ending the leak at frame %ld\n", loaded_at,
+                    frames);
+            arc::ShimStopLeaking();
+          }
         }
         // What the guest is doing *now*, on a timer.
         //
@@ -1600,6 +1925,16 @@ int main(int argc, char** argv) {
         if (shot && frames == (frame_limit ? frame_limit : 1))
           SaveFrame(shot, window.width(), window.height());
         window.Present();
+#if defined(_WIN32)
+        // ARC_GL_FINISH=1 (local, 2026-11-30): glFinish after each present, to test whether the driver's 1 GB
+        // pool growing at ~100 MB/min is upload copies it has not retired yet.
+        {
+          static const bool fin = getenv("ARC_GL_FINISH") != nullptr;
+          static auto gl_finish = reinterpret_cast<void(WINAPI*)()>(
+              GetProcAddress(GetModuleHandleA("opengl32.dll"), "glFinish"));
+          if (fin && gl_finish) gl_finish();
+        }
+#endif
         window.ReleaseCurrent();
       }
       if (frame_limit && frames >= frame_limit) break;
@@ -1616,6 +1951,57 @@ int main(int argc, char** argv) {
                         ? "the frame limit was reached"
                         : "the window closed");
     fflush(stdout);
+    // Exit like a phone (local, 2026-11-30): leaving the app calls BGCoreJNIBridge.pause. Traced: on this build
+    // pause does NOT save (0x145edc8 -> 0x13c9954 -> the game object's pause 0x9d8a30, which releases files);
+    // the game saves right after each change instead ("Server save on thread!" ... "Server save Done!"). So:
+    // call pause, and if a save is still in flight, wait for its Done (up to ARC_EXIT_SAVE_WAIT seconds,
+    // default 20) so closing the window cannot cut it off half-sent. ARC_NO_SAVE_ON_EXIT skips all of it;
+    // ARC_TRACE_EXIT=1 prints every guest function the pause call enters.
+    // Flush first (local, 2026-11-30): the game uploads the town on its server-save timer (ServerSaveInterval,
+    // the game's own default 10 s) and at the next launch it loads the SERVER copy -- its 10 s local saves are
+    // not used. So a change made in the last few seconds before closing was lost. When the user closes the
+    // window, it is hidden and the game keeps running (no drawing to screen) until one more "Server save Done!"
+    // lands, at most ARC_EXIT_FLUSH_SECONDS (default 15); then it is paused as before.
+    const bool window_closed = alive && !(frame_limit && frames >= frame_limit);
+    if (window_closed && arc::ShimLoadCompleted() && !getenv("ARC_NO_SAVE_ON_EXIT")) {
+      const char* fs = getenv("ARC_EXIT_FLUSH_SECONDS");
+      const long flush_s = fs ? strtol(fs, nullptr, 10) : 15;
+      const long before = arc::ShimSavesDone();
+      window.Hide();
+      arc::ShimAudioMute();
+      fprintf(stderr, "[boot] exit: window hidden, sound muted; running until the next server save (up to %ld s)\n", flush_s);
+      const auto t0 = std::chrono::steady_clock::now();
+      while (alive && arc::ShimSavesDone() == before &&
+             std::chrono::steady_clock::now() - t0 < std::chrono::seconds(flush_s)) {
+        alive = call(render, {});
+        std::string err;
+        window.MakeCurrent(&err);
+        window.ReleaseCurrent();
+      }
+      const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (arc::ShimSavesDone() > before)
+        fprintf(stderr, "[boot] exit: server save done after %.1f s\n", took);
+      else
+        fprintf(stderr, "[boot] exit: no server save within %ld s\n", flush_s);
+    }
+    if (alive && arc::ShimLoadCompleted() && !getenv("ARC_NO_SAVE_ON_EXIT")) {
+      const uint64_t pause_fn = g_image.Lookup((std::string(kBridge) + "pause").c_str());
+      const char* w = getenv("ARC_EXIT_SAVE_WAIT");
+      const long wait_s = w ? strtol(w, nullptr, 10) : 20;
+      const bool trace_exit = getenv("ARC_TRACE_EXIT") != nullptr;
+      if (trace_exit) arc_trace_force(1);
+      const bool paused = pause_fn && call(pause_fn, {});
+      if (trace_exit) arc_trace_force(0);
+      const long started = arc::ShimSavesStarted();
+      fprintf(stderr, "[boot] exit: pause %s; saves started %ld, done %ld\n", paused ? "called" : "FAILED",
+              started, arc::ShimSavesDone());
+      const auto t0 = std::chrono::steady_clock::now();
+      while (arc::ShimSavesDone() < started &&
+             std::chrono::steady_clock::now() - t0 < std::chrono::seconds(wait_s))
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      if (arc::ShimSavesDone() < started)
+        fprintf(stderr, "[boot] exit: a save was still in flight after %ld s\n", wait_s);
+    }
   }
   return 0;
 }

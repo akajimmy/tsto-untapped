@@ -2789,7 +2789,28 @@ def emit_program(lifter: Lifter, images, out_dir: str, shards: int,
                  "const char* arc_image_name(size_t index) {\n"
                  "  return index < ARC_IMAGE_COUNT ? kNames[index] : 0;\n"
                  "}\n\n")
-        fh.write("""static void arc_dispatch_lifted(Arm64Ctx* c, uint64_t target) {
+        fh.write("""// Per-thread cache of resolved branch targets (local, 2026-11-30). A virtual
+// call costs a binary search over ~70k functions without it, and the town load
+// makes hundreds of millions of them (one getter, fc776c, 65M in one frame).
+// Per thread so a slot is never torn by another thread's write; fn 0 records
+// "not lifted", which goes straight to the import lookup.
+#if defined(_MSC_VER)
+#define ARC_DISPATCH_TLS __declspec(thread)
+#else
+#define ARC_DISPATCH_TLS __thread
+#endif
+#define ARC_DISPATCH_CACHE 8192
+typedef struct { uint64_t target; Arc64Fn fn; } ArcCacheSlot;
+static ARC_DISPATCH_TLS ArcCacheSlot t_dispatch_cache[ARC_DISPATCH_CACHE];
+
+static void arc_dispatch_lifted(Arm64Ctx* c, uint64_t target) {
+  ArcCacheSlot* const slot =
+      &t_dispatch_cache[(target >> 2) & (ARC_DISPATCH_CACHE - 1)];
+  if (slot->target == target && target) {
+    if (slot->fn) slot->fn(c);
+    else arc_dispatch_miss(c, target);
+    return;
+  }
   for (size_t im = 0; im < ARC_IMAGE_COUNT; ++im) {
     const uint64_t base = arc_image_bases[im];
     if (!base || target < base || target >= base + g_spans[im]) continue;
@@ -2802,6 +2823,8 @@ def emit_program(lifter: Lifter, images, out_dir: str, shards: int,
       else hi = mid;
     }
     if (lo < kTables[im].count && items[lo].offset == off) {
+      slot->target = target;
+      slot->fn = items[lo].fn;
       items[lo].fn(c);
       return;
     }
@@ -2809,6 +2832,8 @@ def emit_program(lifter: Lifter, images, out_dir: str, shards: int,
   }
   // Not lifted code at all. It may be a host import the guest reached through
   // its GOT, which the runtime knows about and we do not.
+  slot->target = target;
+  slot->fn = 0;
   arc_dispatch_miss(c, target);
 }
 """)

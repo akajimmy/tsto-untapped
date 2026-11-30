@@ -359,6 +359,14 @@ int GuestThreadFault(EXCEPTION_POINTERS* ep, const Arm64Ctx* c, unsigned id) {
   }
   fprintf(stderr, "\nguest thread %u faulted: %#lx on %s of %#llx\n",
           id, code, kind, at);
+  {
+    // What the faulting page looked like: whether it was released, decommitted or re-protected.
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (at && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof mbi))
+      fprintf(stderr, "  page: base=%p alloc_base=%p size=%#zx state=%#lx protect=%#lx alloc_protect=%#lx type=%#lx\n",
+              mbi.BaseAddress, mbi.AllocationBase, mbi.RegionSize, mbi.State, mbi.Protect,
+              mbi.AllocationProtect, mbi.Type);
+  }
   const size_t frames = arc_frame_count();
   if (frames) {
     fprintf(stderr, "  guest functions entered, most recent first:\n");

@@ -26,6 +26,7 @@
 
 #include "arm64_context.h"
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include "shim.h"
@@ -128,13 +129,13 @@ void ShaderSource(GLuint shader, GLsizei count, const GLchar* const* strings,
     fprintf(stderr, "[shader %u]\n%s\n", shader, translated.c_str());
   const char* p = translated.c_str();
   const GLint n = static_cast<GLint>(translated.size());
-  auto real = reinterpret_cast<void (*)(GLuint, GLsizei, const GLchar* const*,
+  static auto real = reinterpret_cast<void (*)(GLuint, GLsizei, const GLchar* const*,
                                         const GLint*)>(Real("glShaderSource"));
   if (real) real(shader, 1, &p, &n);
 }
 
 void CompileShader(GLuint shader) {
-  auto real = reinterpret_cast<void (*)(GLuint)>(Real("glCompileShader"));
+  static auto real = reinterpret_cast<void (*)(GLuint)>(Real("glCompileShader"));
   if (real) real(shader);
   auto get_iv =
       reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(Real("glGetShaderiv"));
@@ -146,7 +147,7 @@ void CompileShader(GLuint shader) {
 }
 
 void LinkProgram(GLuint program) {
-  auto real = reinterpret_cast<void (*)(GLuint)>(Real("glLinkProgram"));
+  static auto real = reinterpret_cast<void (*)(GLuint)>(Real("glLinkProgram"));
   if (real) real(program);
   auto get_iv = reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(
       Real("glGetProgramiv"));
@@ -464,7 +465,19 @@ void ShowVertices(unsigned texture, GLsizei count, GLenum type,
   }
 }
 
+// ARC_GL_PERFRAME=N (local, 2026-11-30): every N frames, print how many glDrawElements calls the last N
+// frames made, so "when do the draws stop" can be read off one run.
+std::atomic<long> g_draws_since{0};
+int PerFrameEvery() {
+  static const int n = [] {
+    const char* v = getenv("ARC_GL_PERFRAME");
+    return v ? atoi(v) : 0;
+  }();
+  return n;
+}
+
 void NoteDraw() {
+  ++g_draws_since;
   if (!CensusAfter()) return;
   const unsigned id = BoundTexture();
   std::lock_guard<std::mutex> held(g_texture_lock);
@@ -571,7 +584,17 @@ void SkipNote(const char* why, unsigned long long at) {
             at, skipped);
 }
 
+bool IndicesAreUnusableTracked(const void* indices);
+bool GlQueriesPerDraw() {
+  static const bool on = getenv("ARC_GL_QUERY_STATE") != nullptr;
+  return on;
+}
+
 bool IndicesAreUnusable(const void* indices) {
+  // Local, 2026-11-30: answered from the bindings this shim tracks (glBindBuffer, glVertexAttribPointer and
+  // glEnable/DisableVertexAttribArray all come through here) instead of ~20 glGet queries per draw.
+  // ARC_GL_QUERY_STATE=1 asks the driver as before.
+  if (!GlQueriesPerDraw()) return IndicesAreUnusableTracked(indices);
   GLint bound = 0;
   if (LooksLikeAnOffset(indices) &&
       NoBufferFor(0x8895 /* GL_ELEMENT_ARRAY_BUFFER_BINDING */, &bound)) {
@@ -611,20 +634,192 @@ bool IndicesAreUnusable(const void* indices) {
   return false;
 }
 
+// --- streaming client-side arrays (local, 2026-11-30), ARC_GL_STREAM=1 -------------------------------------
+//
+// The engine draws ~300 times a frame straight from its own memory: attribute pointers and index pointers with
+// no buffer bound. The NVIDIA driver copies each draw's data into a private pool -- a 1 GB reservation inside
+// nvoglv64.dll that grew ~100 MB a minute for as long as the game ran (measured: texture and buffer traffic
+// were flat; the region's only code pointers were into nvoglv64). Here the data is copied into two streaming
+// buffers of our own instead (filled front to back, orphaned with glBufferData(NULL) when full), the draw is
+// issued from them, and the engine's client pointers and bindings are put back afterwards so its view of the
+// state never changes.
+struct ClientAttrib {
+  bool enabled = false;
+  bool client = false;
+  GLint size = 0;
+  GLenum type = 0;
+  unsigned char norm = 0;
+  GLsizei stride = 0;
+  const void* ptr = nullptr;
+  GLuint buffer = 0;  // the array buffer bound when the pointer was set (0 = client memory)
+};
+ClientAttrib g_attr[16];  // by the real (shifted) index
+GLuint g_bound_array = 0;
+GLuint g_bound_element = 0;
+std::atomic<long long> g_streamed{0}, g_streamed_bytes{0};
+
+bool StreamOn() {
+  static const bool on = [] {
+    const char* s = getenv("ARC_GL_STREAM");
+    return s && *s && *s != '0';
+  }();
+  return on;
+}
+
+int TypeBytes(GLenum t) {
+  switch (t) {
+    case 0x1400: case 0x1401: return 1;  // BYTE, UNSIGNED_BYTE
+    case 0x1402: case 0x1403: return 2;  // SHORT, UNSIGNED_SHORT
+    default: return 4;                   // INT, UNSIGNED_INT, FLOAT, FIXED
+  }
+}
+
+struct StreamBuf {
+  GLuint id = 0;
+  size_t off = 0;
+};
+StreamBuf g_vstream, g_istream;
+constexpr size_t kStreamSize = 16u << 20;
+
+using BindBufferFn = void (*)(GLenum, GLuint);
+using BufferDataFn = void (*)(GLenum, intptr_t, const void*, GLenum);
+using BufferSubDataFn = void (*)(GLenum, intptr_t, intptr_t, const void*);
+using AttribPointerFn = void (*)(GLuint, GLint, GLenum, unsigned char, GLsizei, const void*);
+
+BindBufferFn RealBindBuffer() {
+  static auto f = reinterpret_cast<BindBufferFn>(Real("glBindBuffer"));
+  return f;
+}
+AttribPointerFn RealAttribPointer() {
+  static auto f = reinterpret_cast<AttribPointerFn>(Real("glVertexAttribPointer"));
+  return f;
+}
+
+// Copies n bytes into the stream on target (left bound) and returns the offset, or SIZE_MAX if it cannot.
+size_t StreamPut(StreamBuf& s, GLenum target, const void* data, size_t n) {
+  static auto gen = reinterpret_cast<void (*)(GLsizei, GLuint*)>(Real("glGenBuffers"));
+  static auto data_fn = reinterpret_cast<BufferDataFn>(Real("glBufferData"));
+  static auto sub_fn = reinterpret_cast<BufferSubDataFn>(Real("glBufferSubData"));
+  if (!gen || !data_fn || !sub_fn || n == 0 || n > kStreamSize) return SIZE_MAX;
+  const size_t want = (n + 15) & ~size_t{15};
+  if (!s.id) {
+    gen(1, &s.id);
+    RealBindBuffer()(target, s.id);
+    data_fn(target, kStreamSize, nullptr, 0x88E0 /* STREAM_DRAW */);
+  } else {
+    RealBindBuffer()(target, s.id);
+  }
+  if (s.off + want > kStreamSize) {
+    data_fn(target, kStreamSize, nullptr, 0x88E0);  // orphan: the driver keeps the old storage until drawn
+    s.off = 0;
+  }
+  sub_fn(target, static_cast<intptr_t>(s.off), static_cast<intptr_t>(n), data);
+  const size_t at = s.off;
+  s.off += want;
+  return at;
+}
+
+bool IndicesAreUnusableTracked(const void* indices) {
+  if (LooksLikeAnOffset(indices) && g_bound_element == 0) {
+    SkipNote("index offset with no element array buffer bound", reinterpret_cast<uintptr_t>(indices));
+    return true;
+  }
+  for (const ClientAttrib& a : g_attr) {
+    if (!a.enabled || !a.client || !LooksLikeAnOffset(a.ptr)) continue;
+    SkipNote("an enabled attribute is an offset with no array buffer bound", reinterpret_cast<uintptr_t>(a.ptr));
+    return true;
+  }
+  return false;
+}
+
+bool GlDiagnostics() {
+  static const bool on = getenv("ARC_GL_SKIP_TEX") || getenv("ARC_GL_TRACE_FRAME") || getenv("ARC_GL_WHO") ||
+                         getenv("ARC_GL_VERTS") || getenv("ARC_GL_CENSUS");
+  return on;
+}
+
+// True if the draw was issued from the streams.
+bool DrawStreamed(GLenum mode, GLsizei count, GLenum type, const void* indices,
+                  void (*real_draw)(GLenum, GLsizei, GLenum, const void*)) {
+  if (!StreamOn() || g_bound_element != 0 || !indices || count <= 0 || !real_draw) return false;
+  bool any = false;
+  for (const ClientAttrib& a : g_attr) any |= a.enabled && a.client && a.ptr;
+  if (!any) return false;
+  const int ib = TypeBytes(type);
+  unsigned max_index = 0;
+  if (type == 0x1401) {
+    const auto* p = static_cast<const uint8_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else if (type == 0x1403) {
+    const auto* p = static_cast<const uint16_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else if (type == 0x1405) {
+    const auto* p = static_cast<const uint32_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else {
+    return false;
+  }
+  AttribPointerFn set = RealAttribPointer();
+  if (!set) return false;
+  bool streamed[16] = {};
+  size_t total = 0;
+  for (GLuint i = 0; i < 16; ++i) {
+    const ClientAttrib& a = g_attr[i];
+    if (!(a.enabled && a.client && a.ptr)) continue;
+    const size_t elem = static_cast<size_t>(a.size) * TypeBytes(a.type);
+    const size_t step = a.stride ? static_cast<size_t>(a.stride) : elem;
+    const size_t bytes = step * max_index + elem;
+    const size_t at = StreamPut(g_vstream, 0x8892, a.ptr, bytes);
+    if (at == SIZE_MAX) break;
+    set(i, a.size, a.type, a.norm, a.stride, reinterpret_cast<const void*>(at));
+    streamed[i] = true;
+    total += bytes;
+  }
+  const size_t iat = StreamPut(g_istream, 0x8893, indices, static_cast<size_t>(count) * ib);
+  if (iat != SIZE_MAX) {
+    real_draw(mode, count, type, reinterpret_cast<const void*>(iat));
+    g_streamed.fetch_add(1, std::memory_order_relaxed);
+    g_streamed_bytes.fetch_add(static_cast<long long>(total + static_cast<size_t>(count) * ib),
+                               std::memory_order_relaxed);
+  }
+  // Put the engine's state back: client pointers (set with no array buffer bound), then its own bindings.
+  RealBindBuffer()(0x8892, 0);
+  for (GLuint i = 0; i < 16; ++i)
+    if (streamed[i]) set(i, g_attr[i].size, g_attr[i].type, g_attr[i].norm, g_attr[i].stride, g_attr[i].ptr);
+  RealBindBuffer()(0x8892, g_bound_array);
+  RealBindBuffer()(0x8893, g_bound_element);
+  if (iat == SIZE_MAX) return false;  // the real call below draws it the old way
+  return true;
+}
+
+void BindBuffer(GLenum target, GLuint id) {
+  if (target == 0x8892) g_bound_array = id;
+  if (target == 0x8893) g_bound_element = id;
+  if (auto f = RealBindBuffer()) f(target, id);
+}
+
 void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
   if (IndicesAreUnusable(indices)) return;
-  const unsigned bound = BoundTexture();
-  if (TextureIsSkipped(bound)) return;
-  TraceThisDraw(bound, static_cast<int>(count));
-  WhoDrew(bound);
-  ShowVertices(bound, count, type, indices);
+  // Local, 2026-11-30: the bound texture is a glGet, needed only by the diagnostics; the GL entry points are
+  // looked up once; errors are checked for the first 3000 draws only (each check is two glGetError calls).
+  if (GlDiagnostics()) {
+    const unsigned bound = BoundTexture();
+    if (TextureIsSkipped(bound)) return;
+    TraceThisDraw(bound, static_cast<int>(count));
+    WhoDrew(bound);
+    ShowVertices(bound, count, type, indices);
+  }
   NoteDraw();
-  auto real = reinterpret_cast<void (*)(GLenum, GLsizei, GLenum, const void*)>(
+  static auto real = reinterpret_cast<void (*)(GLenum, GLsizei, GLenum, const void*)>(
       Real("glDrawElements"));
-  auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
+  static auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
   static int left = 8;
+  static long checks = 3000;
+  if (checks > 0) --checks;
+  else left = 0;
   if (left > 0 && get_error) while (get_error()) {}
-  if (real) real(mode, count, type, indices);
+  if (!DrawStreamed(mode, count, type, indices, real))
+    if (real) real(mode, count, type, indices);
   if (left <= 0) return;
   const GLenum e = get_error ? get_error() : 0;
   if (e) {
@@ -638,11 +833,45 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) 
 // does not know, and the call that carries it leaves the texture at whatever
 // it was -- which is the transparent black a fresh texture starts as, drawn
 // without complaint over every frame after.
+// Texture traffic counters (local, 2026-11-30), reported with ARC_MEM_STATS: the NVIDIA driver's 1 GB pool
+// that grows ~100 MB/min holds RGBA4444 pixels, so either uploads outpace deletes or the same names are
+// re-specified and the driver keeps the old storage.
+std::atomic<long long> g_tex_gen{0}, g_tex_del{0}, g_tex_img{0}, g_tex_img_bytes{0}, g_tex_sub{0},
+    g_tex_sub_bytes{0}, g_tex_img_null{0};
+long long PixelBytes(GLsizei w, GLsizei h, GLenum format, GLenum type) {
+  long long px = static_cast<long long>(w) * h;
+  if (type == 0x8033 || type == 0x8034 || type == 0x8363) return px * 2;  // 4444, 5551, 565
+  int ch = format == 0x1908 ? 4 : format == 0x1907 ? 3 : format == 0x190A ? 2 : 1;  // RGBA, RGB, LA
+  return px * ch;
+}
+
+void GenTextures(GLsizei n, GLuint* ids) {
+  static auto real = reinterpret_cast<void (*)(GLsizei, GLuint*)>(Real("glGenTextures"));
+  if (real) real(n, ids);
+  g_tex_gen.fetch_add(n, std::memory_order_relaxed);
+}
+void DeleteTextures(GLsizei n, const GLuint* ids) {
+  static auto real = reinterpret_cast<void (*)(GLsizei, const GLuint*)>(Real("glDeleteTextures"));
+  if (real) real(n, ids);
+  g_tex_del.fetch_add(n, std::memory_order_relaxed);
+}
+void TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
+                   GLenum type, const void* pixels) {
+  static auto real = reinterpret_cast<void (*)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum,
+                                        const void*)>(Real("glTexSubImage2D"));
+  if (real) real(target, level, x, y, w, h, format, type, pixels);
+  g_tex_sub.fetch_add(1, std::memory_order_relaxed);
+  g_tex_sub_bytes.fetch_add(PixelBytes(w, h, format, type), std::memory_order_relaxed);
+}
+
 void TexImage2D(GLenum target, GLint level, GLint internal, GLsizei w,
                 GLsizei h, GLint border, GLenum format, GLenum type,
                 const void* pixels) {
   if (level == 0) NoteTexture(static_cast<int>(w), static_cast<int>(h));
-  auto real = reinterpret_cast<void (*)(GLenum, GLint, GLint, GLsizei, GLsizei,
+  g_tex_img.fetch_add(1, std::memory_order_relaxed);
+  g_tex_img_bytes.fetch_add(PixelBytes(w, h, format, type), std::memory_order_relaxed);
+  if (!pixels) g_tex_img_null.fetch_add(1, std::memory_order_relaxed);
+  static auto real = reinterpret_cast<void (*)(GLenum, GLint, GLint, GLsizei, GLsizei,
                                         GLint, GLenum, GLenum, const void*)>(
       Real("glTexImage2D"));
   auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
@@ -711,18 +940,54 @@ void NoteBufferFill(const char* how, intptr_t size) {
             static_cast<unsigned long long>(arc_frame_at(i)));
 }
 
+std::atomic<long long> g_buf_data{0}, g_buf_data_bytes{0}, g_buf_sub{0}, g_buf_sub_bytes{0}, g_buf_gen{0},
+    g_buf_del{0};
+void GenBuffers(GLsizei n, GLuint* ids) {
+  static auto real = reinterpret_cast<void (*)(GLsizei, GLuint*)>(Real("glGenBuffers"));
+  if (real) real(n, ids);
+  g_buf_gen.fetch_add(n, std::memory_order_relaxed);
+}
+void DeleteBuffers(GLsizei n, const GLuint* ids) {
+  static auto real = reinterpret_cast<void (*)(GLsizei, const GLuint*)>(Real("glDeleteBuffers"));
+  if (real) real(n, ids);
+  g_buf_del.fetch_add(n, std::memory_order_relaxed);
+  // What GL does on delete, mirrored in the tracked state (local, 2026-11-30): a deleted buffer is unbound
+  // from the current bindings and from every attribute that was reading from it. Such an attribute's pointer
+  // is then a client pointer -- in practice a small offset like 0xc -- and drawing with it reads the first
+  // page of memory inside the driver. Missing this let a Daily Challenges "Go to" crash nvoglv64.dll.
+  for (GLsizei k = 0; ids && k < n; ++k) {
+    const GLuint id = ids[k];
+    if (!id) continue;
+    if (g_bound_array == id) g_bound_array = 0;
+    if (g_bound_element == id) g_bound_element = 0;
+    for (ClientAttrib& a : g_attr)
+      if (a.buffer == id) {
+        a.buffer = 0;
+        a.client = true;
+        static int said = 0;
+        if (said++ < 3)
+          fprintf(stderr, "[gl] buffer %u deleted while attribute pointer %p still read from it (%s)\n", id,
+                  a.ptr, a.enabled ? "enabled" : "disabled");
+      }
+  }
+}
+
 void BufferData(GLenum target, intptr_t size, const void* data, GLenum use) {
-  auto real = reinterpret_cast<void (*)(GLenum, intptr_t, const void*,
+  static auto real = reinterpret_cast<void (*)(GLenum, intptr_t, const void*,
                                         GLenum)>(Real("glBufferData"));
   if (real) real(target, size, data, use);
+  g_buf_data.fetch_add(1, std::memory_order_relaxed);
+  g_buf_data_bytes.fetch_add(size, std::memory_order_relaxed);
   if (target == 0x8892) NoteBufferFill("glBufferData", size);
 }
 
 void BufferSubData(GLenum target, intptr_t at, intptr_t size,
                    const void* data) {
-  auto real = reinterpret_cast<void (*)(GLenum, intptr_t, intptr_t,
+  static auto real = reinterpret_cast<void (*)(GLenum, intptr_t, intptr_t,
                                         const void*)>(Real("glBufferSubData"));
   if (real) real(target, at, size, data);
+  g_buf_sub.fetch_add(1, std::memory_order_relaxed);
+  g_buf_sub_bytes.fetch_add(size, std::memory_order_relaxed);
   if (target == 0x8892) NoteBufferFill("glBufferSubData", size);
 }
 
@@ -732,7 +997,7 @@ void BufferSubData(GLenum target, intptr_t at, intptr_t size,
 float g_last_uniform4[4] = {1, 1, 1, 1};
 
 void Uniform4fv(GLint location, GLsizei count, const float* v) {
-  auto real = reinterpret_cast<void (*)(GLint, GLsizei, const float*)>(
+  static auto real = reinterpret_cast<void (*)(GLint, GLsizei, const float*)>(
       Real("glUniform4fv"));
   if (real) real(location, count, v);
   if (v && count >= 1) memcpy(g_last_uniform4, v, sizeof g_last_uniform4);
@@ -740,7 +1005,7 @@ void Uniform4fv(GLint location, GLsizei count, const float* v) {
 
 void UniformMatrix4fv(GLint location, GLsizei count, unsigned char transpose,
                       const float* v) {
-  auto real = reinterpret_cast<void (*)(GLint, GLsizei, unsigned char,
+  static auto real = reinterpret_cast<void (*)(GLint, GLsizei, unsigned char,
                                         const float*)>(
       Real("glUniformMatrix4fv"));
   if (real) real(location, count, transpose, v);
@@ -749,7 +1014,8 @@ void UniformMatrix4fv(GLint location, GLsizei count, unsigned char transpose,
   // matrices, and that is visible here and nowhere else.
   if (v) memcpy(g_last_matrix, v, sizeof g_last_matrix);
   static int left = 4;
-  if (!getenv("ARC_TRACE_GL") || left <= 0 || !v || location < 0) return;
+  static const bool trace_gl = getenv("ARC_TRACE_GL") != nullptr;
+  if (!trace_gl || left <= 0 || !v || location < 0) return;
   --left;
   fprintf(stderr, "glUniformMatrix4fv loc=%d\n", location);
   for (int r = 0; r < 4; ++r)
@@ -780,7 +1046,7 @@ GLuint ShiftAttrib(GLuint index) {
 }
 
 void BindAttribLocation(GLuint program, GLuint index, const GLchar* name) {
-  auto real = reinterpret_cast<void (*)(GLuint, GLuint, const GLchar*)>(
+  static auto real = reinterpret_cast<void (*)(GLuint, GLuint, const GLchar*)>(
       Real("glBindAttribLocation"));
   if (real) real(program, ShiftAttrib(index), name);
 }
@@ -788,23 +1054,36 @@ void BindAttribLocation(GLuint program, GLuint index, const GLchar* name) {
 void VertexAttribPointer(GLuint index, GLint size, GLenum type,
                          unsigned char normalized, GLsizei stride,
                          const void* pointer) {
-  auto real = reinterpret_cast<void (*)(GLuint, GLint, GLenum, unsigned char,
-                                        GLsizei, const void*)>(
-      Real("glVertexAttribPointer"));
+  auto real = RealAttribPointer();
+  const GLuint i = ShiftAttrib(index);
+  if (i < 16) {
+    ClientAttrib& a = g_attr[i];
+    a.client = g_bound_array == 0;
+    a.buffer = g_bound_array;
+    a.size = size;
+    a.type = type;
+    a.norm = normalized;
+    a.stride = stride;
+    a.ptr = pointer;
+  }
   if (real)
-    real(ShiftAttrib(index), size, type, normalized, stride, pointer);
+    real(i, size, type, normalized, stride, pointer);
 }
 
 void EnableVertexAttribArray(GLuint index) {
-  auto real =
+  static auto real =
       reinterpret_cast<void (*)(GLuint)>(Real("glEnableVertexAttribArray"));
-  if (real) real(ShiftAttrib(index));
+  const GLuint i = ShiftAttrib(index);
+  if (i < 16) g_attr[i].enabled = true;
+  if (real) real(i);
 }
 
 void DisableVertexAttribArray(GLuint index) {
-  auto real =
+  static auto real =
       reinterpret_cast<void (*)(GLuint)>(Real("glDisableVertexAttribArray"));
-  if (real) real(ShiftAttrib(index));
+  const GLuint i = ShiftAttrib(index);
+  if (i < 16) g_attr[i].enabled = false;
+  if (real) real(i);
 }
 
 // A deliberate diagnostic, off unless asked for: clear to a colour nothing in
@@ -823,9 +1102,12 @@ void Clear(unsigned mask) {
         Real("glClearColor"));
     if (cc) cc(0.4f, 0.0f, 0.5f, 1.0f);
   }
-  auto real = reinterpret_cast<void (*)(unsigned)>(Real("glClear"));
+  static auto real = reinterpret_cast<void (*)(unsigned)>(Real("glClear"));
   if (real) real(mask);
   ++g_frame;
+  if (PerFrameEvery() && g_frame % PerFrameEvery() == 0)
+    fprintf(stderr, "[gl] frame %d: %ld draws in the last %d frames\n", g_frame,
+            g_draws_since.exchange(0), PerFrameEvery());
   // The function census covers one frame, so it is reported and reset here --
   // at the top of the next one. Reported for the frame named by
   // ARC_GL_TRACE_FRAME, so it lines up with that frame's draw log.
@@ -854,7 +1136,7 @@ void Clear(unsigned mask) {
 // itself or as black: a mipmap minification filter with no mip levels makes a
 // texture incomplete, and an incomplete texture reads (0,0,0,1) everywhere.
 void TexParameterf(GLenum target, GLenum pname, float value) {
-  auto real = reinterpret_cast<void (*)(GLenum, GLenum, float)>(
+  static auto real = reinterpret_cast<void (*)(GLenum, GLenum, float)>(
       Real("glTexParameterf"));
   if (real) real(target, pname, value);
   if (!getenv("ARC_TRACE_GL")) return;
@@ -878,14 +1160,14 @@ void TexParameterf(GLenum target, GLenum pname, float value) {
 //
 // These four take the context instead and read v0 onward themselves.
 void CtxClearColor(Arm64Ctx* c) {
-  auto real = reinterpret_cast<void (*)(float, float, float, float)>(
+  static auto real = reinterpret_cast<void (*)(float, float, float, float)>(
       Real("glClearColor"));
   if (real)
     real(ARC_S_R(c, 0), ARC_S_R(c, 1), ARC_S_R(c, 2), ARC_S_R(c, 3));
 }
 
 void CtxTexParameterf(Arm64Ctx* c) {
-  auto real = reinterpret_cast<void (*)(GLenum, GLenum, float)>(
+  static auto real = reinterpret_cast<void (*)(GLenum, GLenum, float)>(
       Real("glTexParameterf"));
   if (real)
     real(static_cast<GLenum>(c->x[0]), static_cast<GLenum>(c->x[1]),
@@ -893,12 +1175,12 @@ void CtxTexParameterf(Arm64Ctx* c) {
 }
 
 void CtxLineWidth(Arm64Ctx* c) {
-  auto real = reinterpret_cast<void (*)(float)>(Real("glLineWidth"));
+  static auto real = reinterpret_cast<void (*)(float)>(Real("glLineWidth"));
   if (real) real(ARC_S_R(c, 0));
 }
 
 void CtxUniform1f(Arm64Ctx* c) {
-  auto real = reinterpret_cast<void (*)(GLint, float)>(Real("glUniform1f"));
+  static auto real = reinterpret_cast<void (*)(GLint, float)>(Real("glUniform1f"));
   if (real) real(static_cast<GLint>(c->x[0]), ARC_S_R(c, 0));
 }
 
@@ -957,6 +1239,19 @@ void ShimRegisterGL() {
 #endif
 }
 
+void ShimGLReport(FILE* out) {
+  fprintf(out,
+          "[memstats] gl textures: gen %lld, delete %lld, glTexImage2D %lld (%lld MB, %lld with no pixels), "
+          "glTexSubImage2D %lld (%lld MB)\n",
+          g_tex_gen.load(), g_tex_del.load(), g_tex_img.load(), g_tex_img_bytes.load() >> 20,
+          g_tex_img_null.load(), g_tex_sub.load(), g_tex_sub_bytes.load() >> 20);
+  fprintf(out,
+          "[memstats] gl buffers: gen %lld, delete %lld, glBufferData %lld (%lld MB), glBufferSubData %lld (%lld MB)\n",
+          g_buf_gen.load(), g_buf_del.load(), g_buf_data.load(), g_buf_data_bytes.load() >> 20, g_buf_sub.load(),
+          g_buf_sub_bytes.load() >> 20);
+  fprintf(out, "[memstats] gl streamed draws %lld (%lld MB)\n", g_streamed.load(), g_streamed_bytes.load() >> 20);
+}
+
 uint64_t ShimResolveGL(const char* name) {
   if (strcmp(name, "eglGetProcAddress") == 0)
     return reinterpret_cast<uint64_t>(&EglGetProcAddress);
@@ -978,6 +1273,18 @@ uint64_t ShimResolveGL(const char* name) {
     return reinterpret_cast<uint64_t>(&DrawElements);
   if (strcmp(name, "glTexImage2D") == 0)
     return reinterpret_cast<uint64_t>(&TexImage2D);
+  if (strcmp(name, "glTexSubImage2D") == 0)
+    return reinterpret_cast<uint64_t>(&TexSubImage2D);
+  if (strcmp(name, "glBindBuffer") == 0)
+    return reinterpret_cast<uint64_t>(&BindBuffer);
+  if (strcmp(name, "glGenBuffers") == 0)
+    return reinterpret_cast<uint64_t>(&GenBuffers);
+  if (strcmp(name, "glDeleteBuffers") == 0)
+    return reinterpret_cast<uint64_t>(&DeleteBuffers);
+  if (strcmp(name, "glGenTextures") == 0)
+    return reinterpret_cast<uint64_t>(&GenTextures);
+  if (strcmp(name, "glDeleteTextures") == 0)
+    return reinterpret_cast<uint64_t>(&DeleteTextures);
   if (strcmp(name, "glTexParameterf") == 0)
     return reinterpret_cast<uint64_t>(&TexParameterf);
   if (strcmp(name, "glUniformMatrix4fv") == 0)

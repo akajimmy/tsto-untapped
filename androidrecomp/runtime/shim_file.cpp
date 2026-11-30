@@ -149,6 +149,32 @@ void TraceFile(const char* what, const char* path, bool found) {
             path ? path : "(null)");
 }
 
+// ARC_PATH_MAP="GUESTPREFIX=HOSTDIR[;GUESTPREFIX=HOSTDIR...]" (local, 2026-11-30). An absolute Android path
+// otherwise reaches the Windows CRT unchanged and names nothing. Added for the game's own curl/OpenSSL, whose
+// trust store is Android's /system/etc/security/cacerts (hashed PEM files); without it every https peer fails
+// verification. Returns the path to use: the mapped one in a thread-local buffer, or the original.
+const char* MapGuestPath(const char* path) {
+  static const char* const spec = getenv("ARC_PATH_MAP");
+  if (!spec || !path || path[0] != '/') return path;
+  thread_local std::string mapped;
+  for (const char* p = spec; *p;) {
+    const char* end = strchr(p, ';');
+    const std::string item(p, end ? static_cast<size_t>(end - p) : strlen(p));
+    const size_t eq = item.find('=');
+    if (eq != std::string::npos) {
+      const std::string from = item.substr(0, eq);
+      if (!from.empty() && strncmp(path, from.c_str(), from.size()) == 0 &&
+          (path[from.size()] == 0 || path[from.size()] == '/')) {
+        mapped = item.substr(eq + 1) + (path + from.size());
+        return mapped.c_str();
+      }
+    }
+    if (!end) break;
+    p = end + 1;
+  }
+  return path;
+}
+
 // Which file a stream is, so that closing it can be traced by name.
 //
 // A trace of opens with no closes answers "did it find the file" and nothing
@@ -211,6 +237,7 @@ int StatPath(const char* path, GuestStat* out) {
 }
 
 int Stat(const char* path, GuestStat* out) {
+  path = MapGuestPath(path);
   const int rc = StatPath(path, out);
   TraceFile("stat", path, rc == 0);
   return rc;
@@ -274,6 +301,7 @@ FILE* Fopen(const char* path, const char* mode) {
     binary[n++] = *m;
   }
   if (!has_b) binary[n++] = 'b';
+  path = MapGuestPath(path);
   FILE* f = fopen(path, binary);
   TraceFile("fopen", path, f != nullptr);
   RememberOpen(f, path);
@@ -296,6 +324,7 @@ FILE* Freopen(const char* path, const char* mode, FILE* stream) {
 
 int Open(const char* path, int flags, ...) {
   if (IsRandomDevice(path)) return kRandomFd;
+  path = MapGuestPath(path);
 #if defined(_WIN32)
   const int fd = _open(path, TranslateOpenFlags(flags), _S_IREAD | _S_IWRITE);
 #else
@@ -389,6 +418,7 @@ int64_t Lseek(int fd, int64_t off, int whence) {
 }
 
 int Access(const char* path, int mode) {
+  path = MapGuestPath(path);
 #if defined(_WIN32)
   // Bionic's X_OK (1) has no Windows meaning and _access rejects it.
   return _access(path, mode == 1 ? 0 : mode);
@@ -563,6 +593,7 @@ struct GuestDir {
 
 void* Opendir(const char* path) {
   if (!path || !*path) return nullptr;
+  path = MapGuestPath(path);
   auto* d = new GuestDir();
 #if defined(_WIN32)
   std::string pattern(path);
@@ -646,6 +677,9 @@ void* Mmap(void* /*addr*/, uint64_t length, int /*prot*/, int flags, int fd,
   if (p == MAP_FAILED) p = nullptr;
 #endif
   if (!p) return kMapFailed;
+  if (getenv("ARC_TRACE_MEM"))
+    fprintf(stderr, "[mem] mmap %p %llu %s\n", p, static_cast<unsigned long long>(length),
+            (flags & kGuestMapAnonymous) ? "anon" : "file");
   if (!(flags & kGuestMapAnonymous) && fd >= 0) {
     Lseek(fd, offset, 0 /* SEEK_SET */);
     uint64_t got = 0;
@@ -658,9 +692,13 @@ void* Mmap(void* /*addr*/, uint64_t length, int /*prot*/, int flags, int fd,
   return p;
 }
 
-int Munmap(void* addr, uint64_t) {
+int Munmap(void* addr, uint64_t length) {
 #if defined(_WIN32)
-  return VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1;
+  const bool ok = VirtualFree(addr, 0, MEM_RELEASE) != 0;
+  if (getenv("ARC_TRACE_MEM"))
+    fprintf(stderr, "[mem] munmap %p %llu %s\n", addr, static_cast<unsigned long long>(length),
+            ok ? "ok" : "FAILED");
+  return ok ? 0 : -1;
 #else
   return munmap(addr, 0);
 #endif
@@ -675,6 +713,8 @@ int Getpagesize() { return 4096; }
 int PosixMemalign(void** out, uint64_t alignment, uint64_t size) {
 #if defined(_WIN32)
   *out = _aligned_malloc(size, alignment);
+  // The guest releases this with free(); ArcFree looks it up and uses _aligned_free (local, 2026-11-30).
+  if (*out) ShimNoteAligned(*out, static_cast<size_t>(size));
 #else
   if (posix_memalign(out, alignment, size) != 0) *out = nullptr;
 #endif

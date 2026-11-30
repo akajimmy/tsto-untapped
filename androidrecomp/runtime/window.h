@@ -46,6 +46,9 @@ class Window {
 
   void Present();
   void Close();
+  // Takes the window off the screen without destroying it or its GL context (local, 2026-11-30): the game
+  // keeps running for a few seconds after the user closes it, to send its last save.
+  void Hide();
 
   // Hand the context to the calling thread, and give it up again.
   //

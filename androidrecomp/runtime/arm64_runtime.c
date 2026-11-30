@@ -278,6 +278,22 @@ static size_t g_ctx_native_count;
 // Overflowing either table is a configuration mistake, and one that produces a
 // symptom pointing anywhere but here. Say so, once, rather than dropping the
 // registration in silence.
+// Address -> table index, open addressing (local, 2026-11-30). The linear
+// scans above were the whole cost of an import call: a town load makes ~28M
+// strncmp calls from the XML parser, each one walking several hundred entries
+// before reaching the plain-native table. Slots hold index + 1; 0 is empty.
+// The entry is written before its slot, and a 16-bit store is atomic here, so
+// a reader racing a late registration (ShimHandOut) sees nothing or the entry.
+#define ARC_NATIVE_HASH 8192
+static volatile int16_t g_native_slot[ARC_NATIVE_HASH];
+static volatile int16_t g_ctx_slot[ARC_NATIVE_HASH];
+static size_t arc_addr_hash(uint64_t a) {
+  a ^= a >> 33;
+  a *= 0xff51afd7ed558ccdULL;
+  a ^= a >> 33;
+  return (size_t)(a & (ARC_NATIVE_HASH - 1));
+}
+
 static void arc_full(const char* which, const char* name) {
   static int said[2];
   const int i = which[0] == 'c' ? 0 : 1;
@@ -301,7 +317,32 @@ void arc_register_ctx_native(uint64_t address, const char* name, ArcCtxFn fn) {
   g_ctx_natives[g_ctx_native_count].address = address;
   g_ctx_natives[g_ctx_native_count].name = name;
   g_ctx_natives[g_ctx_native_count].fn = fn;
+  {
+    size_t h = arc_addr_hash(address);
+    while (g_ctx_slot[h]) h = (h + 1) & (ARC_NATIVE_HASH - 1);
+    g_ctx_slot[h] = (int16_t)(g_ctx_native_count + 1);
+  }
   ++g_ctx_native_count;
+}
+
+static int arc_find_ctx(uint64_t address) {
+  size_t h = arc_addr_hash(address);
+  int16_t s;
+  while ((s = g_ctx_slot[h]) != 0) {
+    if (g_ctx_natives[s - 1].address == address) return s - 1;
+    h = (h + 1) & (ARC_NATIVE_HASH - 1);
+  }
+  return -1;
+}
+
+static int arc_find_native(uint64_t address) {
+  size_t h = arc_addr_hash(address);
+  int16_t s;
+  while ((s = g_native_slot[h]) != 0) {
+    if (g_natives[s - 1].address == address) return s - 1;
+    h = (h + 1) & (ARC_NATIVE_HASH - 1);
+  }
+  return -1;
 }
 
 void arc_register_native(uint64_t address, const char* name) {
@@ -314,6 +355,11 @@ void arc_register_native(uint64_t address, const char* name) {
     if (g_natives[i].address == address) return;
   g_natives[g_native_count].address = address;
   g_natives[g_native_count].name = name;
+  {
+    size_t h = arc_addr_hash(address);
+    while (g_native_slot[h]) h = (h + 1) & (ARC_NATIVE_HASH - 1);
+    g_native_slot[h] = (int16_t)(g_native_count + 1);
+  }
   ++g_native_count;
 }
 
@@ -397,42 +443,68 @@ static int arc_traced_fn(uint64_t packed) {
   static const char* list;
   static int looked;
   const char* p;
+  /* Parsed once into a small table (local, 2026-11-30). Re-parsing the text on every guest function entry made
+     a traced town load run at 0.2 frames a second. */
+  static unsigned long long table[64];
+  static int count;
+  int i;
   if (!looked) {
-    looked = 1;
     list = getenv("ARC_TRACE_FN");
+    if (list) {
+      for (p = list; *p && count < 64;) {
+        char* end;
+        unsigned long long v = strtoull(p, &end, 16);
+        if (end != p) table[count++] = v;
+        p = (end != p) ? end : p + 1;
+        while (*p && *p != ',') ++p;
+        while (*p == ',') ++p;
+      }
+    }
+    looked = 1;
   }
   if (!list) return 1;
-  for (p = list; *p;) {
-    char* end;
-    unsigned long long v = strtoull(p, &end, 16);
-    if (end != p && v == packed) return 1;
-    p = (end != p) ? end : p + 1;
-    while (*p && *p != ',') ++p;
-    while (*p == ',') ++p;
-  }
+  for (i = 0; i < count; ++i)
+    if (table[i] == packed) return 1;
   return 0;
 }
+
+/* Local, 2026-11-30: the host can turn a full trace on for a window of its own
+   choosing (one entry-point call), which ARC_TRACE_GUEST cannot do without
+   tracing the whole boot. Read without a lock: a line or two either side of
+   the window is fine. */
+static volatile int g_trace_force;
+void arc_trace_force(int on) { g_trace_force = on; }
 
 #if defined(ARC_FRAMES)
 void arc_frame_note(uint64_t packed) {
   /* The ring holds sixteen frames, which says where a fault happened and
      nothing about how a call that returned cleanly spent its time. A whole
      trace answers the other question: which branch a state machine took. */
-  static int trace = -1;
-  if (trace < 0)
+  /* Local, 2026-11-30: this runs on every lifted function entry -- hundreds
+     of millions of times in a town load, mostly ahead of one-instruction
+     getters -- so the common case is one test of one flag. The flag is set
+     when any trace or census is asked for; only then is the rest checked. */
+  static int slow = -1;
+  static int trace;
+  if (slow < 0) {
     trace = getenv("ARC_TRACE_GUEST") != NULL || getenv("ARC_TRACE_FN") != NULL;
-  /* errno is saved across this: the trace fires on every guest function
-     entry, including the one between a call that set errno and the guest
-     reading it, and fprintf may set errno itself. Without this a traced
-     run is not a run of the same program -- which is the one thing a
-     diagnostic must never be. */
-  if (trace && arc_traced_fn(packed)) {
-    const int saved = errno;
-    fprintf(stderr, "[fn] t%u %llx\n", arc_trace_thread(),
-            (unsigned long long)packed);
-    errno = saved;
+    slow = trace || getenv("ARC_FN_CENSUS") != NULL ||
+           getenv("ARC_FN_CENSUS_FROM") != NULL;
   }
-  arc_census_note(packed);
+  if (slow | g_trace_force) {
+    /* errno is saved across this: the trace fires on every guest function
+       entry, including the one between a call that set errno and the guest
+       reading it, and fprintf may set errno itself. Without this a traced
+       run is not a run of the same program -- which is the one thing a
+       diagnostic must never be. */
+    if (g_trace_force || (trace && arc_traced_fn(packed))) {
+      const int saved = errno;
+      fprintf(stderr, "[fn] t%u %llx\n", arc_trace_thread(),
+              (unsigned long long)packed);
+      errno = saved;
+    }
+    arc_census_note(packed);
+  }
   t_frames[t_frame_next] = packed;
   t_frame_next = (t_frame_next + 1) % ARC_FRAME_RING;
   ++t_frame_seen;
@@ -474,7 +546,7 @@ static int g_census_pending;
    work the marker introduces, and nothing after. */
 int arc_census_pending(void) { return g_census_pending; }
 
-static void arc_census_clear(void) {
+void arc_census_clear(void) {
   size_t i;
   for (i = 0; i < ARC_CENSUS_SLOTS; ++i) {
     g_census_key[i] = 0;
@@ -627,6 +699,8 @@ static void arc_watch_bytes(const char* label, uint64_t p, int n) {
    a buffer the caller passes in x8, so for a great deal of real code the
    result is not in x0 at all -- and x8 itself is caller-saved, so reading it
    afterwards reads whatever the callee left there. */
+void arc_guest_backtrace(const Arm64Ctx* c);
+
 static void arc_watch_report(const char* when, const Arm64Ctx* c,
                              uint64_t target, uint64_t sret) {
   int i;
@@ -637,6 +711,36 @@ static void arc_watch_report(const char* when, const Arm64Ctx* c,
   fprintf(stderr, "x8=%llx\n", (unsigned long long)sret);
   for (i = 0; i < 4; ++i) arc_watch_bytes("arg", c->x[i], 64);
   arc_watch_bytes("x8 ", sret, 32);
+  /* Who called it (local, 2026-11-30): x30 on the way in is the caller's
+     return address, and the x29 frame records give the callers above it --
+     the question a destructor watch exists to answer. Image offsets. */
+  if (when[0] == 'c') arc_guest_backtrace(c);
+}
+
+void arc_guest_backtrace(const Arm64Ctx* c) {
+  int i;
+  {
+    uint64_t fp = c->x[29];
+    fprintf(stderr, "  from %#llx",
+            (unsigned long long)(c->x[30] - g_watch_base));
+    for (i = 0; i < 12 && fp; ++i) {
+#if defined(_WIN32)
+      MEMORY_BASIC_INFORMATION mbi;
+      if (!VirtualQuery((void*)(uintptr_t)fp, &mbi, sizeof mbi) ||
+          mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD))
+        break;
+#endif
+      {
+        const uint64_t* rec = (const uint64_t*)(uintptr_t)fp;
+        const uint64_t lr = rec[1];
+        if (lr < g_watch_base) break;
+        fprintf(stderr, " < %#llx", (unsigned long long)(lr - g_watch_base));
+        if (rec[0] <= fp) break;
+        fp = rec[0];
+      }
+    }
+    fprintf(stderr, "\n");
+  }
 }
 
 void arc_dispatch(Arm64Ctx* c, uint64_t target) {
@@ -715,14 +819,18 @@ const char* arc_native_near(uint64_t address, uint64_t* delta) {
 void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
   // Context-taking natives first: they are a strict superset of what the
   // thunk can express, so a name registered both ways wants this one.
-  for (size_t i = 0; i < g_ctx_native_count; ++i) {
-    if (g_ctx_natives[i].address != target) continue;
-    arc_trace_note(g_ctx_natives[i].name);
-    g_ctx_natives[i].fn(c);
-    return;
+  {
+    const int k = arc_find_ctx(target);
+    if (k >= 0) {
+      arc_trace_note(g_ctx_natives[k].name);
+      g_ctx_natives[k].fn(c);
+      return;
+    }
   }
-  for (size_t i = 0; i < g_native_count; ++i) {
-    if (g_natives[i].address != target) continue;
+  {
+    const int found = arc_find_native(target);
+    if (found < 0) goto nowhere;
+    const size_t i = (size_t)found;
     arc_trace_note(g_natives[i].name);
     /* Optional argument trace. A name in the trail says the guest called
        memmove; the arguments say whether it asked for a sane length. Set
@@ -778,6 +886,12 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
                     g_natives[i].name, (unsigned long long)c->x[0],
                     (unsigned long long)c->x[1],
                     (unsigned long long)c->x[2]);
+          {
+            /* ARC_TRACE_CALLS_BT (local, 2026-11-30): who in the guest made the call. */
+            static int bt = -1;
+            if (bt < 0) bt = getenv("ARC_TRACE_CALLS_BT") != NULL;
+            if (bt) arc_guest_backtrace(c);
+          }
           errno = saved_errno;
         }
     }
@@ -785,12 +899,40 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
     /* Arguments past the eighth sit at the stack pointer, in order. A callee
        taking fewer simply never looks at them. */
     const uint64_t* rest = (const uint64_t*)(uintptr_t)c->sp;
+    /* ARC_SLOW_CALL_MS=N (local, 2026-11-30): an import that blocks for N ms or more is logged with its name,
+       duration, first arguments and the guest backtrace -- for finding what a load is waiting on. */
+    static long slow_ms = -2;
+    if (slow_ms == -2) {
+      const char* s = getenv("ARC_SLOW_CALL_MS");
+      slow_ms = s ? strtol(s, NULL, 10) : -1;
+    }
+#if defined(_WIN32)
+    LARGE_INTEGER t0, t1, freq;
+    if (slow_ms >= 0) QueryPerformanceCounter(&t0);
+#endif
+    const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
     uint64_t r = fn(c->x[0], c->x[1], c->x[2], c->x[3],
                     c->x[4], c->x[5], c->x[6], c->x[7],
                     rest[0], rest[1], rest[2], rest[3]);
+#if defined(_WIN32)
+    if (slow_ms >= 0) {
+      QueryPerformanceCounter(&t1);
+      QueryPerformanceFrequency(&freq);
+      const long ms = (long)((t1.QuadPart - t0.QuadPart) * 1000 / freq.QuadPart);
+      if (ms >= slow_ms) {
+        const int saved = errno;
+        fprintf(stderr, "[slowcall] t%u %s took %ld ms (x0=%#llx x1=%#llx x2=%#llx) -> %#llx\n", arc_trace_thread(),
+                g_natives[i].name, ms, (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2,
+                (unsigned long long)r);
+        arc_guest_backtrace(c);
+        errno = saved;
+      }
+    }
+#endif
     c->x[0] = r;
     return;
   }
+nowhere:
   {
     char msg[256];
     const char* what = g_explain ? g_explain(target) : NULL;

@@ -20,6 +20,7 @@ add_library(androidrecomp STATIC
   runtime/shim.cpp
   runtime/shim_pthread.cpp
   runtime/shim_math.cpp
+  runtime/shim_audio.cpp
   runtime/shim_posix.cpp
   runtime/shim_gl.cpp
   runtime/shim_asset.cpp
@@ -37,7 +38,8 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(androidrecomp PUBLIC dl)
 endif()
 if(WIN32)
-  target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp)
+  # xaudio2 + ole32: the OpenAL implementation in shim_audio.cpp (local, 2026-11-30).
+  target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32)
 endif()
 
 # zlib satisfies a dozen imports directly -- Bionic ships stock zlib, so every
@@ -117,8 +119,11 @@ if(ARC_LIFTED_DIR)
   add_executable(arc_boot tools/arc_boot.cpp ${ARC_LIFTED_SOURCES})
   target_include_directories(arc_boot PRIVATE runtime "${ARC_LIFTED_DIR}")
   target_link_libraries(arc_boot PRIVATE androidrecomp)
+  # ARC_BOOT_OPT (local, 2026-11-29): the optimisation flag for arc_boot's lifted code. /Od by default as
+  # upstream; an optimised build goes in its own build directory, e.g. -DARC_BOOT_OPT=/O2 in build-opt.
+  set(ARC_BOOT_OPT "/Od" CACHE STRING "optimisation flag for arc_boot (MSVC/clang-cl)")
   if(MSVC)
-    target_compile_options(arc_boot PRIVATE /Od /MP)
+    target_compile_options(arc_boot PRIVATE ${ARC_BOOT_OPT} /MP)
     # A map file, because a Release build has no PDB and the lifted functions
     # are not exported: without it a fault in this executable can only be
     # reported as an offset. /MAP costs a relink, not a rebuild.

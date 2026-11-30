@@ -1139,6 +1139,24 @@ void Handle(size_t index, Arm64Ctx* c) {
           static bool said = false;
           if (!said) { said = true; fprintf(stderr, "[jni] field %s overridden to %s\n", f->name, v); }
         }
+        // The surface size follows the window (local, 2026-11-30). On a phone these fields change with the
+        // surface; read from fixed environment values they kept the launch size after a resize. The first reads
+        // after each resize are logged, to show whether (and when) the game asks again.
+        const bool is_w = strcmp(f->name, "width") == 0, is_h = strcmp(f->name, "height") == 0;
+        if (is_w || is_h) {
+          int w = 0, h = 0;
+          long generation = 0;
+          arc::ShimScreenSize(&w, &h, &generation);
+          if (w > 0 && h > 0) c->x[0] = static_cast<uint64_t>(is_w ? w : h);
+          static thread_local long logged_gen = -1;
+          static thread_local int logged = 0;
+          if (generation != logged_gen) { logged_gen = generation; logged = 0; }
+          if (generation > 0 && logged < 4) {
+            ++logged;
+            fprintf(stderr, "[jni] field %s read -> %lld (size change %ld)\n", f->name,
+                    static_cast<long long>(c->x[0]), generation);
+          }
+        }
       }
       return;
     }

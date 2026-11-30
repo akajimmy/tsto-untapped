@@ -1619,6 +1619,14 @@ int main(int argc, char** argv) {
         (std::string(kBridge) + "OGLESRender").c_str());
     const uint64_t resize = g_image.Lookup(
         (std::string(kBridge) + "OGLESResize").c_str());
+    // ARC_RESIZE_REINIT=1 (local, 2026-11-30, experiment): on a resize, call OGLESInit(w, h) before
+    // OGLESResize, as Android does when the GL surface is recreated. OGLESInit (0x145f9d4) builds a new display
+    // object and hands it to every subsystem (0x14444c8); OGLESResize alone only stores the size.
+    const uint64_t reinit = g_image.Lookup((std::string(kBridge) + "OGLESInit").c_str());
+    static const bool resize_reinit = [] {
+      const char* e = getenv("ARC_RESIZE_REINIT");
+      return e && *e && *e != '0';
+    }();
     const uint64_t pressed = g_image.Lookup(
         (std::string(kBridge) + "pointerPressed").c_str());
     const uint64_t moved = g_image.Lookup(
@@ -1682,7 +1690,12 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
                 window.width(), window.height());
-        alive = call(resize, {static_cast<uint64_t>(window.width()),
+        arc::ShimSetScreenSize(window.width(), window.height());
+        if (resize_reinit && reinit) {
+          fprintf(stderr, "[window] OGLESInit %dx%d first (ARC_RESIZE_REINIT)\n", window.width(), window.height());
+          alive = call(reinit, {static_cast<uint64_t>(window.width()), static_cast<uint64_t>(window.height())});
+        }
+        if (alive) alive = call(resize, {static_cast<uint64_t>(window.width()),
                               static_cast<uint64_t>(window.height())});
         fprintf(stderr, "[window] OGLESResize returned after %lld ms%s\n",
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(

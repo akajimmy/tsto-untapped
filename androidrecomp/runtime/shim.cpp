@@ -643,6 +643,18 @@ void ShimNoteFrame(long frame) { g_frame_no.store(frame, std::memory_order_relax
 double ShimSecondsSinceLaunch() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_launch).count();
 }
+std::atomic<int> g_screen_w{0}, g_screen_h{0};
+std::atomic<long> g_screen_gen{0};
+void ShimSetScreenSize(int w, int h) {
+  g_screen_w.store(w);
+  g_screen_h.store(h);
+  g_screen_gen.fetch_add(1);
+}
+void ShimScreenSize(int* w, int* h, long* generation) {
+  *w = g_screen_w.load();
+  *h = g_screen_h.load();
+  *generation = g_screen_gen.load();
+}
 // ARC_STAGE_CONSOLE=1 (local, 2026-11-30): the same progress lines also go to the console window the game was
 // started from (CONOUT$), since stderr is redirected to the log. play-native.cmd sets it.
 void ShimConsoleLine(const char* fmt, ...) {

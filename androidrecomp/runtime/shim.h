@@ -97,6 +97,10 @@ void ShimNoteFrame(long frame);
 void ShimNoteStage(const char* to, const char* from);
 void ShimCurrentStage(char* out, size_t n);
 double ShimSecondsSinceLaunch();
+// The current GL surface size, set by the host on every resize and answered to the game's width/height Java
+// fields (jni_env.cpp). generation counts the changes; 0 means never set (launch values apply).
+void ShimSetScreenSize(int w, int h);
+void ShimScreenSize(int* w, int* h, long* generation);
 // One progress line to the launching console when ARC_STAGE_CONSOLE is set, prefixed with seconds since launch.
 void ShimConsoleLine(const char* fmt, ...);
 void ShimAudioReport(FILE* out);  // per-source gain / voice volume / state, for telemetry

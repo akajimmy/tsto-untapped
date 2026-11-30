@@ -1932,18 +1932,43 @@ int main(int argc, char** argv) {
         }
         fflush(stderr);
       }
+      // Wheel mode for the next frame's events (local, 2026-11-30): zoom (a two-finger pinch) when the town is
+      // what is on screen -- the MenuManager (global 0x1ae0128) shows only HUD-family menus -- otherwise scroll,
+      // which menus with lists need. Menu ids are slots at +0x80 + id*8; a menu's showing flag is +0xa5.
+      // ARC_WHEEL_ZOOM=0 keeps the wheel as a scroll everywhere.
+      {
+        static const bool zoom_allowed = [] {
+          const char* e = getenv("ARC_WHEEL_ZOOM");
+          return !(e && *e == '0');
+        }();
+        bool town = false;
+        uint64_t mgr = 0;
+        if (zoom_allowed) memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+        if (mgr) {
+          bool hud = false, other = false;
+          for (int id = 0; id <= 0x9a && !other; ++id) {
+            const uint64_t menu = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
+            if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
+            const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75;
+            (hud_family ? hud : other) = true;
+          }
+          town = hud && !other;
+        }
+        window.SetWheelZoom(town);
+      }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
         const uint64_t x = static_cast<uint32_t>(p.x);
         const uint64_t y = static_cast<uint32_t>(p.y);
         const uint64_t fx = static_cast<uint32_t>(p.from_x);
         const uint64_t fy = static_cast<uint32_t>(p.from_y);
+        const uint64_t id = static_cast<uint32_t>(p.id);  // finger index: 1 = second finger of a pinch
         if (p.kind == arc::Window::Pointer::Down)
-          alive = call(pressed, {x, y, 0});
+          alive = call(pressed, {x, y, id});
         else if (p.kind == arc::Window::Pointer::Move)
-          alive = call(moved, {x, y, fx, fy, 0});
+          alive = call(moved, {x, y, fx, fy, id});
         else
-          alive = call(released, {x, y, 0});
+          alive = call(released, {x, y, id});
       }
       // ARC_AUTO_CONTINUE=<frames> (local, 2026-11-30): one centre tap that many frames after the game enters
       // FrontEndState_TapToContinue, so a player is not left facing a title screen that may draw nothing.

@@ -21,7 +21,24 @@ namespace {
 // that a list does not feel like it is being winched.
 constexpr int kWheelNotch = 120;
 constexpr int kWheelStep = 30;
+// The pinch: fingers start this far either side of the cursor, each notch moves each finger this far, at most
+// this far per frame, and they never come closer than the minimum (local, 2026-11-30).
+constexpr int kPinchStart = 150;
+constexpr int kPinchNotch = 60;
+constexpr int kPinchStep = 15;
+constexpr int kPinchMinHalf = 40;
 }  // namespace
+
+void Window::EndPinch() {
+  if (!pinch_active_) return;
+  pinch_active_ = false;
+  pinch_pending_ = 0;
+  const int lx = pinch_cx_ - pinch_half_, rx = pinch_cx_ + pinch_half_;
+  Pointer up1{Pointer::Up, rx, pinch_cy_, rx, pinch_cy_};
+  up1.id = 1;
+  pointers_.push_back(up1);
+  pointers_.push_back({Pointer::Up, lx, pinch_cy_, lx, pinch_cy_});
+}
 
 Window::~Window() { Close(); }
 
@@ -169,6 +186,7 @@ bool Window::PumpEvents() {
             pointers_.push_back({Pointer::Up, wheel_x_, wheel_y_, last_x_,
                                  last_y_});
           }
+          EndPinch();  // the same for a pinch: both synthetic fingers up first
           last_x_ = e.button.x;
           last_y_ = e.button.y;
           down_ = true;
@@ -215,6 +233,12 @@ bool Window::PumpEvents() {
         // Never while a real button is held: the engine has one finger, and
         // the drag already in progress is the one the player is making.
         if (down_) break;
+        if (wheel_zoom_ && !wheel_active_) {
+          // Zoom: wheel away from the user spreads the fingers (zoom in), towards pinches them (zoom out).
+          if (!pinch_active_ && pinch_pending_ == 0) SDL_GetMouseState(&pinch_cx_, &pinch_cy_);
+          pinch_pending_ += e.wheel.y * kPinchNotch;
+          break;
+        }
         // Positive y is away from the user, which wants the content to move
         // the way a finger dragging downwards would move it.
         if (!wheel_active_ && wheel_pending_ == 0)
@@ -230,6 +254,35 @@ bool Window::PumpEvents() {
   // One step of the synthetic drag per pump, which is one per frame. Never
   // while a real button is held: the engine tracks a single finger, and a
   // second one appearing mid-drag is not something a mouse can mean.
+  // One step of the synthetic pinch per frame (local, 2026-11-30).
+  if (!down_ && (pinch_active_ || pinch_pending_ != 0)) {
+    if (!pinch_active_) {
+      pinch_active_ = true;
+      // Start wide when zooming out, so there is room to bring the fingers together.
+      pinch_half_ = pinch_pending_ < 0 ? kPinchStart * 2 : kPinchStart;
+      const int lx = pinch_cx_ - pinch_half_, rx = pinch_cx_ + pinch_half_;
+      pointers_.push_back({Pointer::Down, lx, pinch_cy_, lx, pinch_cy_});
+      Pointer down1{Pointer::Down, rx, pinch_cy_, rx, pinch_cy_};
+      down1.id = 1;
+      pointers_.push_back(down1);
+    } else if (pinch_pending_ != 0) {
+      int step = pinch_pending_;
+      if (step > kPinchStep) step = kPinchStep;
+      if (step < -kPinchStep) step = -kPinchStep;
+      int half = pinch_half_ + step;
+      if (half < kPinchMinHalf) half = kPinchMinHalf;
+      pinch_pending_ = half == kPinchMinHalf ? 0 : pinch_pending_ - step;
+      const int olx = pinch_cx_ - pinch_half_, orx = pinch_cx_ + pinch_half_;
+      const int lx = pinch_cx_ - half, rx = pinch_cx_ + half;
+      pinch_half_ = half;
+      pointers_.push_back({Pointer::Move, lx, pinch_cy_, olx, pinch_cy_});
+      Pointer move1{Pointer::Move, rx, pinch_cy_, orx, pinch_cy_};
+      move1.id = 1;
+      pointers_.push_back(move1);
+    } else {
+      EndPinch();
+    }
+  }
   if (!down_) {
     if (wheel_pending_ != 0 && !wheel_active_) {
       wheel_active_ = true;
@@ -295,6 +348,25 @@ bool Window::Apply(const std::string& action) {
   SDL_Window* const w = static_cast<SDL_Window*>(window_);
   if (!w) return false;
   int cw = 0, ch = 0;
+  int notches = 0, wx = 0, wy = 0;
+  // "wheel=N@XxY" (an x, not a comma: the script separates its steps with commas).
+  if (sscanf(action.c_str(), "wheel=%d@%dx%d", &notches, &wx, &wy) == 3) {
+    // Wheel notches at a point, as if the mouse were there (test runs; local 2026-11-30). Same path as a real
+    // wheel: a pinch in the town, a drag elsewhere.
+    SDL_Event ev{};
+    ev.type = SDL_MOUSEWHEEL;
+    ev.wheel.y = notches;
+    if (wheel_zoom_) {
+      if (!pinch_active_ && pinch_pending_ == 0) { pinch_cx_ = wx; pinch_cy_ = wy; }
+      pinch_pending_ += notches * kPinchNotch;
+    } else {
+      if (!wheel_active_ && wheel_pending_ == 0) { wheel_x_ = wx; wheel_y_ = wy; }
+      wheel_pending_ += notches * kWheelNotch;
+    }
+    fprintf(stderr, "[window] +%.1fs script: wheel %d at %d,%d (%s)\n", ShimSecondsSinceLaunch(), notches, wx, wy,
+            wheel_zoom_ ? "zoom" : "scroll");
+    return true;
+  }
   const char* hidden = getenv("ARC_HIDDEN_WINDOW");
   if ((action == "maximize" || action == "restore") && hidden && *hidden && *hidden != '0') {
     // Windows maximizes onto a real monitor, which would put a hidden test window on the user's screen.

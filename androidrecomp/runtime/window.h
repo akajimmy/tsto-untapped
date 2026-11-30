@@ -35,7 +35,12 @@ class Window {
     enum Kind { Down, Move, Up } kind;
     int x, y;        // where it is now
     int from_x, from_y;  // where it was, which `pointerMoved` also wants
+    int id = 0;      // finger index (local, 2026-11-30): 1 is the second finger of a wheel pinch
   };
+
+  // Wheel mode (local, 2026-11-30): true = a notch is a two-finger pinch (zoom), for the town view; false = a
+  // notch is a vertical drag (scroll), for menus with lists. The host sets it each frame from the open menus.
+  void SetWheelZoom(bool zoom) { wheel_zoom_ = zoom; }
 
   // Drains the event queue. Returns false once the user has asked to close,
   // which is the host's cue to call the engine's destroy path.
@@ -101,6 +106,16 @@ class Window {
   int wheel_pending_ = 0;  // signed pixels still to drag
   int wheel_x_ = 0, wheel_y_ = 0;
   bool wheel_active_ = false;  // a synthetic finger is currently down
+
+  // A wheel notch in the town, turned into a pinch (local, 2026-11-30). The game zooms with two fingers, and
+  // its touch queue keeps a finger index (App::PointerPressed 0x13c9a70 queues {kind, x, y, id}), so two
+  // synthetic fingers either side of the cursor are moved apart (wheel away: zoom in) or together (zoom out)
+  // across a few frames, then lifted -- spread out for the same reason as the drag above.
+  bool wheel_zoom_ = false;
+  int pinch_pending_ = 0;     // signed pixels of half-spread still to apply
+  bool pinch_active_ = false;
+  int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;
+  void EndPinch();
 };
 
 }  // namespace arc

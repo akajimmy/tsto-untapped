@@ -1,0 +1,88 @@
+# tstorecomp code map: what is where in libscorpio.so
+
+All addresses are image offsets in libscorpio.so (Tapped Out 4.69, the copy in work-springfield\lib\arm64-v8a). The lifted C for an address is in androidrecomp\generated, in the function named fn0_ADDRESS.
+
+Each entry says how it is known: **confirmed** (seen in a run: log, trace, watch or save) or **static** (read from the code only; a guess until a run shows it).
+
+## How to look things up
+
+Use tools\re.py (run it with the project's Python, .venv\Scripts\python.exe):
+
+- **fn ADDRESS**: the function containing ADDRESS, one instruction per line, annotated with imported function names (sscanf, difftime, alSourcePlay, ...), strings formed by adrp+add, data slots and what they point to, and names from tools\re_names.txt.
+- **callers ADDRESS**: every direct call or branch to it.
+- **refs ADDRESS**: every adrp+add/ldr that forms the address, and data slots pointing at it. A function with no callers but a data slot is a virtual method.
+- **class SLOT**: the C++ class and method number of a vtable slot (from the typeinfo name).
+- **find TEXT**: where a string is and the code using it. **str ADDRESS**: the text at an address. **slot ADDRESS**: what a data slot points to. **import NAME**: an import's PLT stub and its callers.
+
+Add every identified function to tools\re_names.txt (ADDRESS NAME) so it shows up by name everywhere. After re-lifting, delete tools\re_cache.json.
+
+Runtime tools (environment variables for arc_boot, set before run-tsto.bat or play-native.cmd):
+
+- **ARC_TRACE_FN=a,b,c**: a line each time one of those guest functions is entered.
+- **ARC_WATCH=ADDRESS**: arguments, return value and a guest backtrace of an indirectly called function (virtual methods, callbacks).
+- **ARC_TRACE_CALLS=name,name** with **ARC_TRACE_CALLS_BT=1**: libc and other imports as they are called, with backtraces.
+- **ARC_TRACE_DATES=1**: every date the game parses (sscanf) and every mktime call.
+- **ARC_MEM_STATS=1**: heap, address space, per-heap and GL counters every 10 to 30 s (on in play-native.cmd).
+- **ARC_TRACE_AUDIO=1**, **ARC_AUDIO_PEEK=1**: OpenAL calls; the sound categories' live state (on in play-native.cmd).
+- **ARC_TRACE_EXIT=1**: every guest function the exit pause runs.
+
+## Lifecycle (JNI entry points)
+
+- jni_pause 0x145edc8: App_Get 0x13c8e84, then App_OnPause 0x13c9954, which calls the game object's (+0x358) virtual 0x18 (fn 0x9d8a30, which calls Sound_OnPause_SuspendDevice 0x726e00) and sets the paused flag +0xedb. **Confirmed** by ARC_TRACE_EXIT. It does not save and does not touch the sound categories' mute flags.
+- jni_resume 0x145edec: App_OnResume 0x13c9990, the game object's virtual 0x20, clears +0xedb. **Static.** The port calls it once after load (arc_boot), currently switched off for the music diagnostic (ARC_NO_RESUME in play-native.cmd).
+
+## Fonts (confirmed)
+
+- FontChooser 0x9d965c: picks helveticaneue.ttf when byte +0x6e of the settings object at *0x1adea98 is 0, comiccrazyrevised.otf otherwise.
+- Config_ApplyCustomFontFlag 0x7a2988 sets that byte from the server key CustomFontEnabled (Config_GetBool 0xda9874; a missing key reads 0). When the flag changes it rebuilds the fonts: FontManager_Get 0x13c86c8, ClearFileCache 0x9d55cc, RegisterFonts 0x9d5738, then 0xe955ec and 0xa603bc.
+- The font manager caches open font files by name (+0x108). DLCTask remounts core/res-core (Packs_RemountCoreResCore 0xd7d82c, from 0x729674), which closes the pack under those files. Without a rebuild after the remount, the next new font size reads 0 bytes (Font_StreamRead 0x1427b54), FT_Open_Face 0x147b94c returns no face, and Font_SetCharSize 0x1427be4 reads through null. Fix: arc_boot runs the rebuild once after Load Completed (ARC_FONT_REBUILD_AFTER_LOAD).
+
+## Event and season dates (confirmed)
+
+- Date_Parse 0xe22348: sscanf "%d-%d-%d %d:%d:%d" into a struct tm, year minus 1900, month minus 1, then Date_TmToTime 0xe21e90 (the game's own timegm). A failed parse leaves zeros, which is year 0, far in the past.
+- Requirement_TimeWindow 0x73b54c reads startDate / endDate and asks Date_NowInWindow 0xe22488: start before or at now, now before end, 0 meaning no limit. It compares with **difftime**, which returns a double.
+- difftime was bound through the integer bridge, so its result never reached the guest's d0 and every event and season check was random: Breakout Bounty convicts, Thanksgiving quests deleted, spring butterflies, blizzards. Fixed in shim_math.cpp (difftime is a context native). Other difftime user: 0x172e374.
+- Any import that RETURNS a float or double needs a context native, even when its arguments are integers.
+- Dates come from the gamescripts: dates.xml and each EVENT_dates.xml, with placeholders __EVENT_GameConfig:Dates:NAME__ filled from the server's gameplayconfig first, then from EVENT_gameconfig.xml defaults. Project Springfield schedules its events by editing those defaults in its gamescripts revision (r3606561736): ColdTurkey (Thanksgiving) 2026-11-18 to 2026-12-02, XMAS2017 Dec 2025 to Jan 2026, seasons in dates.xml, and others.
+
+## Saving (confirmed)
+
+- The game uploads the town on a timer: Game_Init 0xdd66d0 reads ServerSaveInterval (client config) and passes it to the game object's virtual 0x410; missing or 0 means the game's own default, 10 seconds. LocalSaveInterval (10) is the local save to work\assets\save\.
+- At every launch the game downloads the server copy (GET protoland) and uses it, not the newer local save. The local server used to send 100 s; now 10.
+- The save worker: SaveWorker_Loop 0xdcaa34, SaveWorker_Step 0xdcaa9c (logs "Server save on thread!" and "Server save Done!").
+- On close arc_boot hides the window, mutes the sound, and keeps the game running until one more "Server save Done!" (at most 15 s), then calls jni_pause.
+
+## Audio
+
+- OpenAL: the game imports 33 OpenAL functions; the port implements them on XAudio2 (androidrecomp\runtime\shim_audio.cpp). Audio_OpenDevice 0x13f70bc calls alcOpenDevice. **Confirmed.**
+- Settings_ApplyAudioPrefs 0x12d2534 reads four Java preferences through static JNI calls: getBooleanPreference(String) play_music and play_sfx, getFloatPreference(String) slider_music and slider_sfx. No default is passed; the defaults live in the APK's Java. The port answers from work\assets\prefs.txt, then ARC_PREF_KEY (run-tsto.bat sets play_music, play_sfx true and both sliders 1.0). Float-returning JNI calls (CallFloatMethod and the rest) were not handled at all before; they now answer in v0. **Confirmed** (log lines [jni] getBooleanPreference and getFloatPreference).
+- Sound manager: singleton at *0x1adff68. +0x4c sfx volume, +0x50 music volume (Sound_SetSfxVolume 0x726ee0, Sound_SetMusicVolume 0x726f00), +0x54 "push to mixer" flag, +0x60 the mixer, +0x40 mute refcount, +0x44 pending releases.
+- Mixer: category pointers from +0x28 to +0x30. A category's gain (Category_EffectiveGain 0x13e6fec) is 0 if +0x41 (muted) or +0x42 (paused) is set, else volume +0x44 times every modifier in its set (+0x10, values at node +0x28) times the master pair. Category_Mute 0x13e7074 and Category_Unmute 0x13e70c0 set and clear +0x41 and push the gain to each sound (Sound_ApplyGain 0x13e75ac).
+- Muting music is refcounted: Sound_RequestMute 0x727010 mutes on the first request and adds 1 to +0x40; Sound_ReleaseMute 0x726e80 adds 1 to +0x44; Sound_Update 0x726f6c (each frame, from Game_UpdateFrame 0x9d4f70) subtracts +0x44 from +0x40 and unmutes when it reaches 0. **Static.**
+- Who requests and releases (static, class names from vtables): LoadingState enter 0x122a74c and exit 0x122bd84; GameState enter 0x1235a74 and method 8 0x123d824; FriendState enter 0x12325a0 and method 8 0x1234758; TriggerVideoAction start 0x11fc2f4 and end 0x11fc548; 0x105b2f0 (called from 0xe5e09c, 0xe5e694) and 0x105bfec.
+- Mute all / unmute all (Sound_MuteAll 0x727050, Sound_UnmuteAll 0x72706c) are only used by GameState_Scratch (0x8556cc / 0x856984) and GameState_Minigame (0x965aa0 / 0x965ef4).
+- The mute refcount balances in play (confirmed, ARC_TRACE_FN): each LoadingState mutes on enter and releases on exit; entering the town requests one more mute, released by GameState method 8 (0x123d824, every frame) once the game controller's state +0x88 reaches 4 (the end of the load fade, counted down in Game_UpdateFrame 0x9d4f70) and the GameState's "loading sequence pending" flag +0x173 is set. Categories then read muted 0. An early user session read muted 1 throughout; not explained, and not seen again.
+- **Music silence, FIXED 2026-11-30 (confirmed):** the music was muted-then-NaN, not muted. The port's OpenAL kept only gain, pitch, buffer and looping, and answered 0 for every other attribute. The game's sound controller BGStreamingOALSoundController (vtable 0x1a50a78 area) reads back what it set: its gain setter (method 16, 0x13ed310) applies a volume only if AL_SOURCE_RELATIVE (0x202) reads 1; its positional gain (0x13ed4bc) computes (d^2 - ref^2) / (max^2 - ref^2) from AL_REFERENCE_DISTANCE 0x1020, AL_MAX_DISTANCE 0x1023, AL_ROLLOFF 0x1021 and the position (0x1004). With all of them 0 the music gain was 0/0 = NaN, which XAudio2 plays as silence. Now every source attribute, position, direction and velocity, and the listener's, read back what the game set, with OpenAL's defaults when unset; NaN or negative gains are rejected like OpenAL does. Music fades in from 0 to 0.8 after load (snd2 run).
+- Telemetry: ARC_AUDIO_PEEK prints the manager, every category (muted, paused, volume, modifiers, master pair) and its instances, plus per source the game's gain, XAudio2's voice volume, state and queue (ShimAudioReport).
+- The port calls jni_resume once after Load Completed, as a phone does at startup (arc_boot; ARC_NO_RESUME=1 skips). Music works with or without it; kept for lifecycle parity.
+
+## Graphics (confirmed)
+
+- The game draws about 270 times a frame from client-side arrays. The GL shim tracks buffer bindings and attribute pointers itself (no glGet per draw) and must mirror GL's rules: deleting a buffer detaches it from attributes still reading it. Missing that crashed nvoglv64.dll on a Daily Challenges "Go to" (an attribute offset 0xc read as an address).
+- Every guest call runs on one long-lived thread. A thread per call made the NVIDIA driver keep per-thread memory (about 100 MB a minute) and capped the frame rate at about 10 fps.
+
+## Startup and load speed (confirmed 2026-11-30, hidden runs hash1 to hash4)
+
+- Timeline of a launch: title screen (FrontEndState) at about 9 s; the town load is LoadGameTaskList, from the tap to MainState > GameState. All loading runs inside single render frames, which is why the donut only moves between them: one frame can take several seconds.
+- Town load went from 41.6 s (prof1) to 16.2 s (hash4); launch to in-game from 54.6 s to 26.7 s. Three port costs fixed, all in androidrecomp:
+- Import calls: arc_dispatch_miss in runtime\arm64_runtime.c scanned the context-native table and then the native table linearly on every call out of the guest. Now two hash tables (arc_find_ctx, arc_find_native).
+- Indirect calls into lifted code (virtual calls) did a binary search over about 70k functions each time. arc_dispatch_lifted in generated\dispatch.c now has a per-thread target cache (t_dispatch_cache, 8192 slots). The same change is in tools\lifter.py, so a regenerated dispatch.c keeps it.
+- arc_frame_note (every lifted function entry, ARC_FRAMES build) now tests one flag unless a trace or census is asked for; the 16-entry crash ring is still recorded.
+- What the load itself does (the game's own work, not port cost): the XML attribute value getter 0xd9fa8c (decodes entities lazily with strncmp against quot, amp, apos, lt, gt) runs about 30M times in the first load frame; 0xda31e0 is the attribute lookup. 0xfc776c is a one-instruction virtual getter (returns 6) called 65M times in one frame; 0x10d5868 similar, 55M. Their callers are not identified yet.
+- Tools: ARC_SLOW_FRAME_MS=N logs frames over N ms as [slow]; with ARC_FN_CENSUS=1 each slow frame also gets a top list of guest functions (ARC_FN_CENSUS_TOP=N). [stage] lines come from the game's SetNextState log. ARC_STAGE_CONSOLE=1 echoes stage and slow-frame lines to the launching console (play-native.cmd sets it).
+
+## Other confirmed facts
+
+- Breakout Bounty convicts: character 248003 EscapedConvict; the special event 248000 (specialeventlist.xml) spawns one every 75 s while running (SpawnOverTime); tapping one spawns three more.
+- Java isThreadComplete (0x12d3328) gates the DLCTask remount of core/res-core.
+- The timezone data import is an 8-byte long (seconds west); the port had a 4-byte zero.

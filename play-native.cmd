@@ -1,0 +1,29 @@
+@echo off
+rem play-native.cmd -- play Tapped Out natively on Windows (the tstorecomp port), fully offline.
+rem Starts the local server (127.0.0.1:9000) if it is not already answering, then the game window at 1920x1080
+rem with no frame limit. Mouse clicks and drags are forwarded to the game as touches. Close the window to quit.
+rem The town is server\towns\nicktown: a COPY of the MuMu save pulled 2026-11-30. Progress here stays here; it
+rem is not written back to the emulator. _reset_town.ps1 puts the original copy back.
+rem Logs: _play.log (game), _server-play.err (server).
+setlocal
+set T=%~dp0
+powershell -NoProfile -Command "try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 3).StatusCode | Out-Null; exit 0 } catch { exit 1 }"
+if errorlevel 1 (
+  echo starting the local server...
+  start "" /b /d "%T%server" "%T%.venv-server\Scripts\python.exe" -u tsto_server.py > "%T%_server-play.log" 2> "%T%_server-play.err"
+  powershell -NoProfile -Command "Start-Sleep 4"
+)
+rem Local, 2026-11-30: light telemetry for play sessions -- a [memstats] line every 10 s (time, frame count, game
+rem memory) and a [vmwalk] memory-map summary every 30 s, so frame rate and memory can be checked afterwards.
+rem The previous session's log is kept as _play-prev.log. Set ARC_NO_PLAY_STATS=1 to turn the telemetry off.
+if not defined ARC_NO_PLAY_STATS set ARC_MEM_STATS=1
+rem Audio trace while sound is being fixed (2026-11-30): buffer formats, volumes, voices, play calls.
+if not defined ARC_NO_PLAY_STATS set ARC_TRACE_AUDIO=1
+if not defined ARC_NO_PLAY_STATS set ARC_AUDIO_PEEK=1
+rem Load progress in this window (2026-11-30): each loading stage and any frame that took over 1 s, with the time
+rem since launch. ARC_SLOW_FRAME_MS sets the threshold; ARC_STAGE_CONSOLE=0 turns the lines off.
+if not defined ARC_STAGE_CONSOLE set ARC_STAGE_CONSOLE=1
+if not defined ARC_SLOW_FRAME_MS set ARC_SLOW_FRAME_MS=1000
+if exist "%T%_play.log" move /y "%T%_play.log" "%T%_play-prev.log" > nul
+echo starting the game (log: _play.log)...
+call "%T%run-tsto.bat" > "%T%_play.log" 2>&1

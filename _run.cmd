@@ -1,0 +1,33 @@
+@echo off
+rem _run.cmd NAME FRAMES [TAP ...] -- one test run of run-tsto.bat: NAME.log beside this file, shots\NAME.ppm at the end.
+rem Each TAP is FRAME (a tap at the centre, 640,360) or FRAME-X-Y (a tap at X,Y in the 1280x720 window):
+rem press at that frame, release two frames later. run-tsto.bat's own tap at frame 70 comes before the front end
+rem once the full DLC set is installed, so later taps are needed to get past it.
+rem HERE is taken before any shift: shift moves %0 too, and %~dp0 after it points somewhere else.
+setlocal EnableDelayedExpansion
+set HERE=%~dp0
+set NAME=%1
+set FRAMES=%2
+if "%NAME%"=="" set NAME=run
+if "%FRAMES%"=="" set FRAMES=400
+set B=Java_com_bight_android_jni_BGCoreJNIBridge
+set TAPS=
+shift
+shift
+:taps
+if "%~1"=="" goto run
+set TF=
+set TX=640
+set TY=360
+for /f "tokens=1-3 delims=-" %%a in ("%~1") do (
+  set TF=%%a
+  if not "%%b"=="" set TX=%%b
+  if not "%%c"=="" set TY=%%c
+)
+set /a REL=TF+2
+set TAPS=!TAPS! --entry=%B%_pointerPressed --args=!TX!,!TY!,0 --entry-at=frame:!TF! --entry=%B%_pointerReleased --args=!TX!,!TY!,0 --entry-at=frame:!REL!
+shift
+goto taps
+:run
+call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%HERE%shots\%NAME%.ppm %TAPS% > "%HERE%_%NAME%.log" 2>&1
+echo === exit %ERRORLEVEL% >> "%HERE%_%NAME%.log"

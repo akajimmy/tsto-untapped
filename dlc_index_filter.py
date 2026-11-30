@@ -32,6 +32,11 @@ DLC = os.path.join(HERE, "server", "dlc")
 # sets to 4.69.0. Named rather than discovered: a wrong guess here edits an
 # index nothing reads, and the run then looks like the filter did nothing.
 INDEX = "DLCIndex-v4_69_UNTROUBLEDVASES_PATCH2-r497432-LYOXW1QI.zip"
+# The index downloaded on this PC (2026-11-29) has a newer revision; use whichever single 4.69 index is present.
+_found = [f for f in os.listdir(os.path.join(DLC, "dlc")) if f.startswith("DLCIndex-v4_69") and f.endswith(".zip")] \
+    if os.path.isdir(os.path.join(DLC, "dlc")) else []
+if len(_found) == 1:
+    INDEX = os.path.join("dlc", _found[0])
 
 PACKAGE = re.compile(r"[ \t]*<Package\b.*?</Package>\s*", re.S)
 FILENAME = re.compile(r'<FileName val="([^"]+)"')

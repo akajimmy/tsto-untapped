@@ -1,0 +1,17 @@
+@echo off
+rem _build_opt.cmd [OPT] [JOBS] -- optimised arc_boot.exe in androidrecomp\build-opt (build-lifted, the /Od build, is untouched).
+rem OPT defaults to /O2. Log: _build_opt.log, one ninja line per finished step so progress can be read while it runs.
+setlocal
+call "%~dp0_env.cmd"
+set OPT=%1
+if "%OPT%"=="" set OPT=/O2
+set J=%2
+if "%J%"=="" set J=6
+cd /d "%~dp0androidrecomp"
+(
+  echo === configure %OPT% %DATE% %TIME%
+  cmake -S . -B build-opt -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated -DARC_BOOT_OPT=%OPT% -DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN% -DVCPKG_TARGET_TRIPLET=x64-windows
+  echo === build %DATE% %TIME%
+  cmake --build build-opt --target arc_boot -j %J%
+  echo === exit %ERRORLEVEL% %DATE% %TIME%
+) > "%~dp0_build_opt.log" 2>&1

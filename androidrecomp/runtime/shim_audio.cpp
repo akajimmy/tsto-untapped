@@ -162,6 +162,17 @@ bool Start() {
     return false;
   }
   fprintf(stderr, "[audio] XAudio2 started\n");
+  // ARC_AUDIO_SILENT=1 (local, 2026-11-30): the whole audio path runs -- voices, streaming, XAudio2's thread --
+  // but the output volume is 0. Test runs use it, so they are silent without leaving audio out of what is tested
+  // (ARC_NO_AUDIO removes the path entirely).
+  {
+    const char* s = getenv("ARC_AUDIO_SILENT");
+    if (s && *s && *s != '0') {
+      g_muted = true;
+      g_master->SetVolume(0.0f);
+      fprintf(stderr, "[audio] silent: output volume 0 (ARC_AUDIO_SILENT)\n");
+    }
+  }
   // At process exit the static tables below (sources, buffers and the sample data they share) are destroyed,
   // while XAudio2's worker thread may still be reading that data for a playing voice: an access violation
   // after the last frame (seen 2026-11-30, exit 0xC0000005). Stop the engine first. atexit handlers registered

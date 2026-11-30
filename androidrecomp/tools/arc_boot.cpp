@@ -508,6 +508,117 @@ void ReportTrail() {
 // nothing is moving. ARC_STALL_SECONDS, 30 by default, 0 to switch it off.
 std::atomic<long> g_frames_done{0};
 
+// Per-thread records kept by the runtime (arm64_runtime.c, local 2026-11-30). Declared here rather than in
+// arm64_context.h, which every lifted unit includes: a change there rebuilds all 64 of them.
+extern "C" {
+void arc_report_threads(FILE* out);
+size_t arc_thread_count(void);
+uint64_t arc_thread_ms(size_t i);
+Arm64Ctx* arc_thread_ctx(size_t i, unsigned* number, unsigned* os_id, const char** in_call);
+}
+
+#if defined(_WIN32)
+// One live thread's host and guest stacks, copied while it is suspended (local, 2026-11-30). A guest thread
+// stuck inside a host call -- a driver, a lock, a sleep -- has its answer in the host stack, by module and
+// offset (x64 unwind data via RtlVirtualUnwind, no symbol files). The guest frame chain is copied in the same
+// suspension, so a running thread is not read while it moves. Every guest read is checked first: nothing in a
+// report may fault. Nothing that allocates or takes a lock runs while the thread is suspended -- it may hold
+// the heap lock -- so printing waits until it is resumed. False if the thread has exited.
+// The copying half of ReportThread, under a fault guard: a thread can change under the walk, and a report
+// must never be the thing that crashes the game. Plain C types only, so SEH is allowed here.
+void CopyStacks(HANDLE th, const Arm64Ctx* tc, uint64_t* host, int* nh_out, uint64_t* guest, int* ng_out) {
+  int nh = 0, ng = 0;
+  __try {
+    CONTEXT ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(th, &ctx)) {
+      for (; nh < 24 && ctx.Rip; ++nh) {
+        host[nh] = ctx.Rip;
+        DWORD64 image = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image, nullptr);
+        if (!fn) {  // a leaf function: the return address is at the stack pointer
+          if (!ReadableHere(reinterpret_cast<const void*>(ctx.Rsp), 8)) { ++nh; break; }
+          ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp);
+          ctx.Rsp += 8;
+        } else {
+          void* handler_data = nullptr;
+          DWORD64 frame = 0;
+          RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, fn, &ctx, &handler_data, &frame, nullptr);
+        }
+      }
+    }
+    if (tc && ReadableHere(tc, sizeof *tc)) {
+      if (tc->x[30]) guest[ng++] = tc->x[30];
+      uint64_t fp = tc->x[29];
+      while (ng < 32 && fp && !(fp & 15) && ReadableHere(reinterpret_cast<const void*>(fp), 16)) {
+        const uint64_t next = reinterpret_cast<const uint64_t*>(fp)[0];
+        const uint64_t ret = reinterpret_cast<const uint64_t*>(fp)[1];
+        if (!ret) break;
+        guest[ng++] = ret;
+        if (next <= fp) break;
+        fp = next;
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  *nh_out = nh;
+  *ng_out = ng;
+}
+
+bool ReportThread(unsigned number, unsigned os_id, const Arm64Ctx* tc, const char* in_call, uint64_t ms) {
+  HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, os_id);
+  if (!th) return false;
+  DWORD code = 0;
+  // A thread id is reused once its thread exits, by any process: the id of a guest thread that has gone can
+  // name some other program's thread. Only ever suspend a thread of this process.
+  if (GetProcessIdOfThread(th) != GetCurrentProcessId() || GetThreadId(th) == GetCurrentThreadId() ||
+      !GetExitCodeThread(th, &code) || code != STILL_ACTIVE || SuspendThread(th) == static_cast<DWORD>(-1)) {
+    CloseHandle(th);
+    return false;
+  }
+  uint64_t host[24], guest[32];
+  int nh = 0, ng = 0;
+  CopyStacks(th, tc, host, &nh, guest, &ng);
+  ResumeThread(th);
+  CloseHandle(th);
+  if (in_call)
+    printf("  thread t%u (os %u) in %s for %.1f s\n", number, os_id, in_call, ms / 1000.0);
+  else
+    printf("  thread t%u (os %u) in guest code, last call out %.1f s ago\n", number, os_id, ms / 1000.0);
+  for (int i = 0; i < nh; ++i) {
+    HMODULE mod = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(host[i]), &mod))
+      GetModuleFileNameA(mod, path, sizeof path);
+    const char* base = strrchr(path, '\\');
+    printf("      host %-20s +%#llx\n", base ? base + 1 : path,
+           static_cast<unsigned long long>(host[i] - reinterpret_cast<uint64_t>(mod)));
+  }
+  for (int i = 0; i < ng; ++i) PrintGuestAddress(i ? "from" : "in", guest[i]);
+  return true;
+}
+#endif
+
+// Every live guest thread: what it is in, its host stack and its guest frame chain. Threads that have exited
+// are counted, not read -- their saved context is gone. Used by the stall watch and by ARC_DUMP_REQUEST.
+void ReportAllThreads() {
+  size_t gone = 0;
+  for (size_t i = 0; i < arc_thread_count(); ++i) {
+    unsigned number = 0, os_id = 0;
+    const char* in_call = nullptr;
+    const Arm64Ctx* tc = arc_thread_ctx(i, &number, &os_id, &in_call);
+#if defined(_WIN32)
+    if (!ReportThread(number, os_id, tc, in_call, arc_thread_ms(i))) ++gone;
+#else
+    (void)tc;
+    printf("  thread t%u%s%s\n", number, in_call ? " in " : "", in_call ? in_call : "");
+#endif
+  }
+  printf("  (%zu more guest threads have exited)\n", gone);
+}
+
 void StartStallWatch(const Arm64Ctx* c) {
   const char* s = getenv("ARC_STALL_SECONDS");
   const long limit = s ? strtol(s, nullptr, 10) : 30;
@@ -515,8 +626,27 @@ void StartStallWatch(const Arm64Ctx* c) {
   std::thread([c, limit] {
     long seen = -1, still = 0;
     bool said = false;
+    // ARC_DUMP_REQUEST=path (local, 2026-11-30): when that file appears, report every thread to the log and
+    // delete the file. Lets a running session be inspected from outside without touching its window.
+    static const char* const dump_request = getenv("ARC_DUMP_REQUEST");
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
+#if defined(_WIN32)
+      const bool asked = dump_request && GetFileAttributesA(dump_request) != INVALID_FILE_ATTRIBUTES;
+      if (asked) DeleteFileA(dump_request);
+#else
+      const bool asked = false;
+#endif
+      if (asked) {
+        char stage[64];
+        arc::ShimCurrentStage(stage, sizeof stage);
+        printf("\n[dump] on request at +%.1fs, frame %ld, stage %s\n", arc::ShimSecondsSinceLaunch(),
+               g_frames_done.load(), stage);
+        ReportTrail();
+        ReportAllThreads();
+        printf("[dump] end\n");
+        fflush(stdout);
+      }
       const long now = g_frames_done.load();
       if (now != seen) { seen = now; still = 0; said = false; continue; }
       if (++still < limit || said) continue;
@@ -526,6 +656,7 @@ void StartStallWatch(const Arm64Ctx* c) {
       ReportFrames();
       ReportTrail();
       ReportRegisters(c);
+      ReportAllThreads();
       fflush(stdout);
     }
   }).detach();
@@ -1544,11 +1675,22 @@ int main(int argc, char** argv) {
     // succeeds, so keying purely off it would repeat a step every time the GL
     // context could not be taken.
     std::vector<char> issued(entries.size(), 0);
+    std::string pending_shot;  // set by an ARC_WINDOW_SCRIPT shot= step, saved after that frame is drawn
     StartStallWatch(&ctx);
     while (alive && window.PumpEvents()) {
-      if (window.TakeResized())
+      if (window.TakeResized()) {
+        const auto t0 = std::chrono::steady_clock::now();
+        fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
+                window.width(), window.height());
         alive = call(resize, {static_cast<uint64_t>(window.width()),
                               static_cast<uint64_t>(window.height())});
+        fprintf(stderr, "[window] OGLESResize returned after %lld ms%s\n",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - t0)
+                                           .count()),
+                alive ? "" : " (guest failed)");
+        fflush(stderr);
+      }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
         const uint64_t x = static_cast<uint32_t>(p.x);
@@ -1800,6 +1942,31 @@ int main(int argc, char** argv) {
           issued[i] = 1;
           if (!run_entry(entries[i])) return 1;
         }
+      // ARC_WINDOW_SCRIPT (local, 2026-11-30): scripted window actions for tests, "FRAME:ACTION,..." with
+      // ACTION one of maximize, restore, minimize, size=WxH, or shot=FILE.ppm (a screenshot of that frame).
+      // E.g. "1300:shot=a.ppm,1310:maximize,1400:shot=b.ppm,1410:restore,1500:shot=c.ppm".
+      {
+        struct WinStep { long frame; std::string action; };
+        static std::vector<WinStep> steps = [] {
+          std::vector<WinStep> out;
+          const char* s = getenv("ARC_WINDOW_SCRIPT");
+          for (const char* p = s; p && *p;) {
+            const char* comma = strchr(p, ',');
+            const std::string item(p, comma ? comma - p : strlen(p));
+            const size_t colon = item.find(':');
+            if (colon != std::string::npos)
+              out.push_back({strtol(item.c_str(), nullptr, 10), item.substr(colon + 1)});
+            p = comma ? comma + 1 : p + strlen(p);
+          }
+          return out;
+        }();
+        for (const WinStep& st : steps) {
+          if (st.frame != frames + 1) continue;
+          if (st.action.rfind("shot=", 0) == 0) pending_shot = st.action.substr(5);
+          else if (!window.Apply(st.action))
+            fprintf(stderr, "[window] script: unknown action '%s'\n", st.action.c_str());
+        }
+      }
       // Slow frames (local, 2026-11-30): every frame whose render call takes longer than ARC_SLOW_FRAME_MS
       // (default 250) is logged with the game stage it happened in -- the stalls that freeze the loading donut.
       static const long slow_ms = [] {
@@ -1924,6 +2091,12 @@ int main(int argc, char** argv) {
         }
         if (shot && frames == (frame_limit ? frame_limit : 1))
           SaveFrame(shot, window.width(), window.height());
+        if (!pending_shot.empty()) {
+          SaveFrame(pending_shot.c_str(), window.width(), window.height());
+          fprintf(stderr, "[window] frame %ld saved to %s (%dx%d)\n", frames, pending_shot.c_str(), window.width(),
+                  window.height());
+          pending_shot.clear();
+        }
         window.Present();
 #if defined(_WIN32)
         // ARC_GL_FINISH=1 (local, 2026-11-30): glFinish after each present, to test whether the driver's 1 GB

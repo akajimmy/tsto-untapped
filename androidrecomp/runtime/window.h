@@ -68,6 +68,10 @@ class Window {
   // to forward it to OGLESResize.
   bool TakeResized();
 
+  // One scripted window action, for tests that reproduce what a player does to the window (local,
+  // 2026-11-30): "maximize", "restore", "minimize", "size=WxH". False if the action is not known.
+  bool Apply(const std::string& action);
+
   // Human-readable description of the context we actually got.
   std::string Describe() const;
 

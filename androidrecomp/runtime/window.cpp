@@ -1,7 +1,13 @@
 #include "window.h"
+#include "shim.h"
+#include <cstdio>
 
 #if defined(ARC_HAVE_SDL2)
 #include <SDL.h>
+#include <SDL_syswm.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #endif
 
 namespace arc {
@@ -40,13 +46,42 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 
+  // ARC_HIDDEN_WINDOW=1 (local, 2026-11-30): a test run that never appears on the desktop. The window is
+  // created hidden, given no taskbar button and no activation, moved left of the whole virtual desktop, and
+  // only then shown -- shown, because a window that was never shown may not get its frames drawn, and the
+  // screenshots read them back. DWM composes it like any other window, so it renders normally.
+  static const bool hidden = [] {
+    const char* e = getenv("ARC_HIDDEN_WINDOW");
+    return e && *e && *e != '0';
+  }();
   SDL_Window* w = SDL_CreateWindow(
       title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
-      SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+      SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (hidden ? SDL_WINDOW_HIDDEN : 0));
   if (!w) {
     if (err) *err = SDL_GetError();
     return false;
   }
+#if defined(_WIN32)
+  if (hidden) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(w, &info)) {
+      if (err) *err = std::string("ARC_HIDDEN_WINDOW: no native handle: ") + SDL_GetError();
+      SDL_DestroyWindow(w);
+      return false;  // never fall back to a visible window
+    }
+    HWND hwnd = info.info.win.window;
+    LONG_PTR ex = GetWindowLongPtrA(hwnd, GWL_EXSTYLE);
+    ex = (ex & ~static_cast<LONG_PTR>(WS_EX_APPWINDOW)) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    SetWindowLongPtrA(hwnd, GWL_EXSTYLE, ex);
+    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN) - width - 4000;
+    const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    SetWindowPos(hwnd, HWND_BOTTOM, left, top, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    fprintf(stderr, "[window] hidden test window at %d,%d (off the desktop, no taskbar button)\n", left, top);
+  }
+#endif
 
   SDL_GLContext ctx = SDL_GL_CreateContext(w);
   if (!ctx) {
@@ -88,6 +123,29 @@ bool Window::PumpEvents() {
         open = false;
         break;
       case SDL_WINDOWEVENT:
+        // Local, 2026-11-30: every window state change goes to the log, so a crash or glitch after a maximize,
+        // minimize or focus change can be lined up with what the window did.
+        {
+          const char* what = nullptr;
+          switch (e.window.event) {
+            case SDL_WINDOWEVENT_SHOWN: what = "shown"; break;
+            case SDL_WINDOWEVENT_HIDDEN: what = "hidden"; break;
+            case SDL_WINDOWEVENT_MINIMIZED: what = "minimized"; break;
+            case SDL_WINDOWEVENT_MAXIMIZED: what = "maximized"; break;
+            case SDL_WINDOWEVENT_RESTORED: what = "restored"; break;
+            case SDL_WINDOWEVENT_FOCUS_GAINED: what = "focus gained"; break;
+            case SDL_WINDOWEVENT_FOCUS_LOST: what = "focus lost"; break;
+            case SDL_WINDOWEVENT_RESIZED: what = "resized"; break;
+            case SDL_WINDOWEVENT_SIZE_CHANGED: what = "size changed"; break;
+            case SDL_WINDOWEVENT_MOVED: what = "moved"; break;
+            default: break;
+          }
+          if (what) {
+            fprintf(stderr, "[window] +%.1fs %s %d %d\n", ShimSecondsSinceLaunch(), what, e.window.data1,
+                    e.window.data2);
+            fflush(stderr);
+          }
+        }
         if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
           SDL_GL_GetDrawableSize(static_cast<SDL_Window*>(window_), &width_,
                                  &height_);
@@ -233,6 +291,26 @@ bool Window::TakeResized() {
   return was;
 }
 
+bool Window::Apply(const std::string& action) {
+  SDL_Window* const w = static_cast<SDL_Window*>(window_);
+  if (!w) return false;
+  int cw = 0, ch = 0;
+  const char* hidden = getenv("ARC_HIDDEN_WINDOW");
+  if ((action == "maximize" || action == "restore") && hidden && *hidden && *hidden != '0') {
+    // Windows maximizes onto a real monitor, which would put a hidden test window on the user's screen.
+    fprintf(stderr, "[window] script: %s refused in a hidden run (use size=WxH)\n", action.c_str());
+    return true;
+  }
+  if (action == "maximize") SDL_MaximizeWindow(w);
+  else if (action == "restore") SDL_RestoreWindow(w);
+  else if (action == "minimize") SDL_MinimizeWindow(w);
+  else if (sscanf(action.c_str(), "size=%dx%d", &cw, &ch) == 2 && cw > 0 && ch > 0) SDL_SetWindowSize(w, cw, ch);
+  else return false;
+  fprintf(stderr, "[window] +%.1fs script: %s\n", ShimSecondsSinceLaunch(), action.c_str());
+  fflush(stderr);
+  return true;
+}
+
 std::string Window::Describe() const {
   if (!context_) return "no context";
   int major = 0, minor = 0, profile = 0;
@@ -263,6 +341,7 @@ bool Window::NextPointer(Pointer*) { return false; }
 void Window::Present() {}
 void Window::Close() {}
 bool Window::TakeResized() { return false; }
+bool Window::Apply(const std::string&) { return false; }
 std::string Window::Describe() const { return "built without SDL2"; }
 
 #endif

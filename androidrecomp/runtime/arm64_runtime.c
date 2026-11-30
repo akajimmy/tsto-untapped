@@ -816,6 +816,110 @@ const char* arc_native_near(uint64_t address, uint64_t* delta) {
   return best;
 }
 
+/* What each guest thread is doing right now (local, 2026-11-30).
+ *
+ * A stall report used to say only that frames stopped. The question it has to
+ * answer is which thread is stuck where: in guest code, or inside a host call
+ * (a GL driver call, a lock, a sleep) -- and for how long. Every call out of
+ * the guest marks its thread's record with the import's name and a tick, and
+ * clears it on return; the record also keeps the thread's context, so a
+ * report can walk that thread's guest frame chain. Two stores and a tick read
+ * per call; GetTickCount64 reads shared memory, it is not a system call. */
+#define ARC_MAX_THREADS 64
+typedef struct {
+  volatile uint32_t number;      /* the tN used by every trace */
+  volatile uint32_t os_id;
+  const char* volatile name;     /* import in progress, or NULL */
+  volatile uint64_t since_ms;
+  volatile uint64_t calls;
+  Arm64Ctx* volatile ctx;
+} ArcThreadNow;
+static ArcThreadNow g_threads[ARC_MAX_THREADS];
+static volatile long g_thread_slots;
+static ARC_THREAD_LOCAL ArcThreadNow* t_now;
+
+static uint64_t arc_now_ms(void) {
+#if defined(_WIN32)
+  return GetTickCount64();
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+static ArcThreadNow* arc_thread_now(void) {
+  if (!t_now) {
+#if defined(_WIN32)
+    const long slot = InterlockedIncrement(&g_thread_slots) - 1;
+#else
+    const long slot = __sync_fetch_and_add(&g_thread_slots, 1);
+#endif
+    static ArcThreadNow overflow;
+    t_now = slot < ARC_MAX_THREADS ? &g_threads[slot] : &overflow;
+    t_now->number = arc_trace_thread();
+#if defined(_WIN32)
+    t_now->os_id = GetCurrentThreadId();
+#endif
+  }
+  return t_now;
+}
+
+/* Nesting-safe: an import can call back into the guest (a comparator, a
+   thread start), which calls out again. The outer call's name comes back on
+   return; its start time does not, which a report can live with. */
+typedef struct { const char* name; Arm64Ctx* ctx; } ArcCallSaved;
+static ArcCallSaved arc_call_begin(Arm64Ctx* c, const char* name) {
+  ArcThreadNow* const t = arc_thread_now();
+  ArcCallSaved saved = {t->name, t->ctx};
+  t->ctx = c;
+  t->since_ms = arc_now_ms();
+  t->name = name;
+  ++t->calls;
+  return saved;
+}
+
+static void arc_call_end(ArcCallSaved saved) {
+  t_now->ctx = saved.ctx ? saved.ctx : t_now->ctx;
+  t_now->name = saved.name;
+}
+
+void arc_report_threads(FILE* out) {
+  const uint64_t now = arc_now_ms();
+  long n = g_thread_slots;
+  long i;
+  if (n > ARC_MAX_THREADS) n = ARC_MAX_THREADS;
+  fprintf(out, "  guest threads (%ld that have called out):\n", n);
+  for (i = 0; i < n; ++i) {
+    const ArcThreadNow* t = &g_threads[i];
+    const char* name = t->name;
+    if (name)
+      fprintf(out, "    t%-3u os %-6u in %-22s for %6.1f s  (%llu calls out)\n",
+              t->number, t->os_id, name, (now - t->since_ms) / 1000.0,
+              (unsigned long long)t->calls);
+    else
+      fprintf(out, "    t%-3u os %-6u in guest code, last call out %.1f s ago  (%llu calls out)\n",
+              t->number, t->os_id, (now - t->since_ms) / 1000.0,
+              (unsigned long long)t->calls);
+  }
+}
+
+/* Milliseconds the thread has been in its current call out (or since its last one returned). */
+uint64_t arc_thread_ms(size_t i) {
+  return i < ARC_MAX_THREADS ? arc_now_ms() - g_threads[i].since_ms : 0;
+}
+
+size_t arc_thread_count(void) {
+  return g_thread_slots < ARC_MAX_THREADS ? (size_t)g_thread_slots : ARC_MAX_THREADS;
+}
+Arm64Ctx* arc_thread_ctx(size_t i, unsigned* number, unsigned* os_id, const char** in_call) {
+  if (i >= arc_thread_count()) return NULL;
+  if (number) *number = g_threads[i].number;
+  if (os_id) *os_id = g_threads[i].os_id;
+  if (in_call) *in_call = g_threads[i].name;
+  return g_threads[i].ctx;
+}
+
 void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
   // Context-taking natives first: they are a strict superset of what the
   // thunk can express, so a name registered both ways wants this one.
@@ -823,7 +927,9 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
     const int k = arc_find_ctx(target);
     if (k >= 0) {
       arc_trace_note(g_ctx_natives[k].name);
+      const ArcCallSaved saved = arc_call_begin(c, g_ctx_natives[k].name);
       g_ctx_natives[k].fn(c);
+      arc_call_end(saved);
       return;
     }
   }
@@ -911,9 +1017,11 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
     if (slow_ms >= 0) QueryPerformanceCounter(&t0);
 #endif
     const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
+    const ArcCallSaved saved = arc_call_begin(c, g_natives[i].name);
     uint64_t r = fn(c->x[0], c->x[1], c->x[2], c->x[3],
                     c->x[4], c->x[5], c->x[6], c->x[7],
                     rest[0], rest[1], rest[2], rest[3]);
+    arc_call_end(saved);
 #if defined(_WIN32)
     if (slow_ms >= 0) {
       QueryPerformanceCounter(&t1);

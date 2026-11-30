@@ -508,6 +508,57 @@ void ReportTrail() {
 // nothing is moving. ARC_STALL_SECONDS, 30 by default, 0 to switch it off.
 std::atomic<long> g_frames_done{0};
 
+// Overrides of guest functions reached through pointers (arm64_runtime.c, local 2026-11-30).
+extern "C" {
+typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
+void arc_register_override(uint64_t address, ArcOverrideFn fn);
+void arc_call_original(Arm64Ctx* c, uint64_t target);
+}
+
+// The town clip after a resize (local, 2026-11-30; CODE-MAP "Window size"). Every render state copies the
+// default viewport when it is created (0x14445a8: globals 0x1b00a08..0x1b00a14) and uses that copy as its clip
+// every frame (0x1444dc0). The town's states are made at town entry, so after a resize they still clip roads,
+// ground and characters to the old size, while buildings, drawn through a state that follows, are not clipped.
+// The clip reaches the renderer through BGOGLES2Renderer's scissor method (0x1461558, a virtual: vtable slot
+// 0x1a55b38, no direct callers), which treats (0, 0, current size) as the whole screen. So a request for
+// (0, 0, any size the window has had before) is passed on as (0, 0, current size): what those states meant.
+// Every other rectangle is passed unchanged. ARC_SCISSOR_FIX=0 turns it off.
+std::vector<std::pair<int, int>> g_old_screen_sizes;  // sizes the surface had before the current one
+std::atomic<int> g_screen_w{0}, g_screen_h{0};
+
+void NoteScreenSize(int w, int h) {
+  const int ow = g_screen_w.load(), oh = g_screen_h.load();
+  if (ow > 0 && oh > 0 && !(ow == w && oh == h)) {
+    bool known = false;
+    for (const auto& s : g_old_screen_sizes) known |= s.first == ow && s.second == oh;
+    if (!known) g_old_screen_sizes.push_back({ow, oh});
+  }
+  g_screen_w.store(w);
+  g_screen_h.store(h);
+}
+
+void ScissorOverride(Arm64Ctx* c, uint64_t target) {
+  // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
+  const int x = static_cast<int>(c->x[1]), y = static_cast<int>(c->x[2]);
+  const int w = static_cast<int>(c->x[3]), h = static_cast<int>(c->x[4]);
+  const int cw = g_screen_w.load(), ch = g_screen_h.load();
+  if (x == 0 && y == 0 && cw > 0 && !(w == cw && h == ch)) {
+    for (const auto& s : g_old_screen_sizes)
+      if (s.first == w && s.second == h) {
+        c->x[3] = static_cast<uint64_t>(cw);
+        c->x[4] = static_cast<uint64_t>(ch);
+        static int said = 0;
+        if (said < 3) {
+          ++said;
+          fprintf(stderr, "[window] scissor (0,0,%dx%d) from before a resize passed on as the current %dx%d\n", w,
+                  h, cw, ch);
+        }
+        break;
+      }
+  }
+  arc_call_original(c, target);
+}
+
 // Per-thread records kept by the runtime (arm64_runtime.c, local 2026-11-30). Declared here rather than in
 // arm64_context.h, which every lifted unit includes: a change there rebuilds all 64 of them.
 extern "C" {
@@ -1809,6 +1860,11 @@ int main(int argc, char** argv) {
     // context could not be taken.
     std::vector<char> issued(entries.size(), 0);
     std::string pending_shot;  // set by an ARC_WINDOW_SCRIPT shot= step, saved after that frame is drawn
+    NoteScreenSize(window.width(), window.height());
+    {
+      const char* e = getenv("ARC_SCISSOR_FIX");
+      if (!(e && *e == '0')) arc_register_override(ctx.image_base + 0x1461558, ScissorOverride);
+    }
     StartStallWatch(&ctx);
     while (alive && window.PumpEvents()) {
       if (window.TakeResized()) {
@@ -1816,6 +1872,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
                 window.width(), window.height());
         arc::ShimSetScreenSize(window.width(), window.height());
+        NoteScreenSize(window.width(), window.height());
         if (resize_reinit && reinit) {
           fprintf(stderr, "[window] OGLESInit %dx%d first (ARC_RESIZE_REINIT)\n", window.width(), window.height());
           alive = call(reinit, {static_cast<uint64_t>(window.width()), static_cast<uint64_t>(window.height())});
@@ -1827,19 +1884,17 @@ int main(int argc, char** argv) {
                                            std::chrono::steady_clock::now() - t0)
                                            .count()),
                 alive ? "" : " (guest failed)");
-        // Relayout the menus on screen the game's own way (local, 2026-11-30; findings in CODE-MAP "Window
-        // size"). The renderer's resize already hands every menu the new size, but a menu that is showing only
-        // re-reads it when it is shown again. So each showing menu is hidden and shown again through the
-        // MenuManager: HideMenu(manager, menu, id) at 0x129439c, then ShowMenu(manager, id, provider, 0, 0, 0)
-        // at 0x1292e70 -- exactly what the game does to the HUD when a popup closes. The manager is the global
-        // at 0x1ae0128; its menus sit at +0x80 + id*8; a menu keeps its id at +0x80, its provider at +0x28,
-        // and its "showing" flag at +0xa5. EXPERIMENT, off by default: ARC_RESIZE_RELAYOUT=1 turns it on. In run
-        // rl5 it hid the HUD and popup but did not bring them back visibly, and the third resize faulted in the
-        // UI node walk (0x141cb08). The hide used here (MenuManager::HideMenu) is not the one the HUD handler uses
-        // when a popup opens; that one is still to be found (CODE-MAP "Window size").
+        // Relayout the HUD the game's own way (local, 2026-11-30; findings in CODE-MAP "UI menus"). The
+        // renderer's resize already hands every menu the new size, but a menu that is showing only re-reads it
+        // when it is shown again. With only the HUD up, the HUD handler's own pair re-lays it out: HideHUD
+        // (0x12552c4), then its re-show (method 20, vtable +0xa0) -- what the game does around a popup. With any
+        // other menu open, nothing is touched: the game re-shows the HUD, laid out for the new size, when that
+        // menu closes. The manager is the global at 0x1ae0128; its menus sit at +0x80 + id*8; a menu keeps its
+        // provider at +0x28 and its "showing" flag at +0xa5. On by default since run seam1 (three resizes,
+        // HUD at the new edges each time); ARC_RESIZE_RELAYOUT=0 turns it off.
         static const bool relayout = [] {
           const char* e = getenv("ARC_RESIZE_RELAYOUT");
-          return e && *e == '1';
+          return !(e && *e == '0');
         }();
         if (alive && relayout) {
           auto guest = [&](uint64_t off, std::initializer_list<uint64_t> args) -> bool {

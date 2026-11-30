@@ -743,10 +743,48 @@ void arc_guest_backtrace(const Arm64Ctx* c) {
   }
 }
 
+/* Overrides (local, 2026-11-30): a host function that replaces a guest function whenever it is reached through
+ * an indirect branch -- a virtual call, a function pointer. It can change the arguments in c and call the
+ * original with arc_call_original. Direct calls between lifted functions are plain C calls and never come
+ * here, so only functions the game calls through pointers can be overridden this way (re.py callers shows
+ * whether a function has direct callers). A handful at most: the table is searched linearly, and only when
+ * it is not empty. */
+typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
+#define ARC_MAX_OVERRIDES 16
+static uint64_t g_ovr_addr[ARC_MAX_OVERRIDES];
+static ArcOverrideFn g_ovr_fn[ARC_MAX_OVERRIDES];
+static volatile int g_ovr_n;
+
+void arc_register_override(uint64_t address, ArcOverrideFn fn) {
+  int i;
+  for (i = 0; i < g_ovr_n; ++i)
+    if (g_ovr_addr[i] == address) { g_ovr_fn[i] = fn; return; }
+  if (g_ovr_n >= ARC_MAX_OVERRIDES) { arc_full("override", "?"); return; }
+  g_ovr_addr[g_ovr_n] = address;
+  g_ovr_fn[g_ovr_n] = fn;
+  g_ovr_n = g_ovr_n + 1;
+}
+
+void arc_call_original(Arm64Ctx* c, uint64_t target) {
+  if (g_dispatch)
+    g_dispatch(c, target);
+  else
+    arc_dispatch_miss(c, target);
+}
+
 void arc_dispatch(Arm64Ctx* c, uint64_t target) {
   const int watch = arc_watched(target);
   const uint64_t sret = c->x[8];
   if (watch) arc_watch_report("call", c, target, sret);
+  if (g_ovr_n) {
+    int i;
+    for (i = 0; i < g_ovr_n; ++i)
+      if (g_ovr_addr[i] == target) {
+        g_ovr_fn[i](c, target);
+        if (watch) arc_watch_report("back", c, target, sret);
+        return;
+      }
+  }
   if (g_dispatch)
     g_dispatch(c, target);
   else

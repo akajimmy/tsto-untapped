@@ -105,3 +105,10 @@
 0x14444c8 Display_RegisterSubsystems
 0x71b8f0 Camera_CacheScreenDiagonal
 0x105d7e0 Camera_ScreenToWorld
+0x1461558 BGOGLES2Renderer_SetScissor
+0x1444dc0 RenderState_Apply
+0x14445a8 RenderState_ctor
+0x14453e8 RenderState_ResetClipToDefault
+0x144541c SetDefaultViewport
+0x145eea4 JNI_pointerPressed
+0x13c9a70 App_PointerPressed

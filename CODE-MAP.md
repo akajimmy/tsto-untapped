@@ -92,6 +92,16 @@ Debug and test tools added 2026-11-30 evening (all confirmed working in hidden r
 - What the load itself does (the game's own work, not port cost): the XML attribute value getter 0xd9fa8c (decodes entities lazily with strncmp against quot, amp, apos, lt, gt) runs about 30M times in the first load frame; 0xda31e0 is the attribute lookup. 0xfc776c is a one-instruction virtual getter (returns 6) called 65M times in one frame; 0x10d5868 similar, 55M. Their callers are not identified yet.
 - Tools: ARC_SLOW_FRAME_MS=N logs frames over N ms as [slow]; with ARC_FN_CENSUS=1 each slow frame also gets a top list of guest functions (ARC_FN_CENSUS_TOP=N). [stage] lines come from the game's SetNextState log. ARC_STAGE_CONSOLE=1 echoes stage and slow-frame lines to the launching console (play-native.cmd sets it).
 
+## Window size (confirmed 2026-11-30, hidden runs win3 and rs1)
+
+- OGLESResize (JNI, 0x145fa74, static reading): stores the size at App +0x60 and +0x70 (App_Get 0x13c8e84, then 0x13c994c), clears 32 bytes at 0x1b00d58, and calls virtual slot 0x38 of the object at 0x1b009f0 with 0. Returns at once (0 ms measured).
+- What a resize does in a run: the town camera follows the new size (more of the town shows; nothing is rescaled), but the HUD keeps its launch layout (1600x900: bottom and right HUD cut off; 2560x1377: HUD gone) and one full-screen layer still covers only the launch-size rectangle, leaving a visible seam. Back at the launch size everything is correct again.
+- The Java width and height fields (GetIntField) are read once at launch and never again after a resize (logged per size change). The port now answers them with the current size anyway (ShimSetScreenSize); it changes nothing visible.
+- OGLESInit (JNI, 0x145f9d4, static reading): stores the size at App +0x70, builds a 0x80-byte display object (constructor 0x1460b00), installs it as the current one at 0x1b009f0 (0x1444440: the old one hands its state over through virtual 0xd0 / 0xc8, then is destroyed), and 0x14444c8 passes it to about 25 subsystems in turn. Then 0x1444090 on the singleton at 0x1ae5ff8, and the display object's virtual 0x10.
+- Calling OGLESInit again before OGLESResize (ARC_RESIZE_REINIT=1, off by default) does not relayout anything: the seam and the HUD stay as they were (run ri1, confirmed).
+- UI screens are laid out for the size current when they are created: a popup opened after a resize was centred correctly at 1600x900 and at 2560x1377 (runs rs1, ri1). The HUD is built once at town load and is not rebuilt. While a popup is open the game hides the HUD; screenshots for HUD checks must be taken with no popup up.
+- Not reproduced off-screen: the stall after a real maximize and restore (16:23 session). Hidden runs cannot maximize (Windows would move the window onto a monitor).
+
 ## Other confirmed facts
 
 - Breakout Bounty convicts: character 248003 EscapedConvict; the special event 248000 (specialeventlist.xml) spawns one every 75 s while running (SpawnOverTime); tapping one spawns three more.

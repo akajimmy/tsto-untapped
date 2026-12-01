@@ -176,6 +176,8 @@ size_t ShimFileCount();
 
 // Sockets, dynamic linking, process and system.
 uint64_t ShimResolveSys(const char* name);
+// POSIX regcomp on std::regex (shim_sys.cpp); shim_varargs.cpp's RegcompCtx decides which callers get it.
+int ShimRegcomp(void* preg, const char* pattern, int cflags);
 size_t ShimSysCount();
 
 // Makes a loaded image visible to dlsym and dl_iterate_phdr. Call it for every

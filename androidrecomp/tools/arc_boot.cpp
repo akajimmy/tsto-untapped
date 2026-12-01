@@ -3235,16 +3235,56 @@ int main(int argc, char** argv) {
       // The game's keyboard (local, 2026-12-01; CODE-MAP "Text entry"): the JNI layer notes ScorpioJNI.showKeyboard;
       // the window then collects typing, and each change goes to the game the way Android's text field sends it,
       // through the native ScorpioJNI.setText(env, class, String). Only the length is logged (it may be an email).
+      //
+      // Live typing (Nick, 2026-12-01: the text vanished on a click, and only some keys stuck). One setText ends
+      // the edit in the game: the callback 0x12c8760 copies the text into the field recorded at 0x1afb648, and the
+      // field's next update (0x12c8668) takes it, turns editing off (its label shows again) and clears 0x1afb648, so
+      // a second setText went nowhere. A phone sends it once, when Android's own text box (which shows the typing)
+      // closes. The port has no such box, so it sends every change, each time first putting the same field back
+      // in 0x1afb648, as the game's open routine 0x12c86ec does: the field shows the text so far after every key.
+      // The field object is recorded when the game opens the keyboard. ARC_KEYBOARD_ONCE=1 sends the text only
+      // when typing ends (Enter, Escape or a click), the phone's way, and the field stays blank while typing.
       {
         static const uint64_t set_text = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_setText");
+        static const bool once = getenv("ARC_KEYBOARD_ONCE") != nullptr;
+        static uint64_t field = 0;
+        auto* const current_field = reinterpret_cast<volatile uint64_t*>(ctx.image_base + 0x1afb648);
+        static std::string pending;
+        static bool have_pending = false;
         std::string initial;
-        if (arc::ShimTakeKeyboardRequest(&initial)) window.StartTextEntry(initial);
+        if (arc::ShimTakeKeyboardRequest(&initial)) {
+          window.StartTextEntry(initial);
+          field = *current_field;
+          have_pending = false;
+          // Show the current text again at once (the game hid its label when it opened the keyboard).
+          if (!once && field && !initial.empty()) { pending = initial; have_pending = true; }
+        }
         std::string text;
-        if (alive && set_text && window.TakeTextChanged(&text)) {
+        if (window.TakeTextChanged(&text)) { pending = text; have_pending = true; }
+        const bool ended = window.TakeTextEnded();
+        if (alive && set_text && have_pending && (!once || ended)) {
+          if (field && *current_field == 0) {
+            // The game finished the last one: re-arm the way its open routine 0x12c86ec does, by recording the
+            // keyboard object again and calling 0x14276c0(keyboard, 1), the "editing began" step that tells the
+            // text widget to take text from it again.
+            *current_field = field;
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = field;
+            ctx.x[1] = 1;
+            EntryCall ec{};
+            call_guest(ctx.image_base + 0x14276c0, &ec);
+            if (ec.rc != 0) {
+              fprintf(stderr, "[keyboard] re-arming the field FAILED\n");
+              alive = false;
+            }
+          }
+          text = pending;
+          have_pending = false;
           alive = call(set_text, {arc_jni_string(text.c_str())});
           fprintf(stderr, "[keyboard] text handed to the game (%zu characters)%s\n", text.size(), alive ? "" : ": FAILED");
         }
-        window.TakeTextEnded();
+        if (ended) field = 0;
       }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {

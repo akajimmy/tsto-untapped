@@ -385,6 +385,27 @@ void AndroidLogPrintCtx(Arm64Ctx* c) {
   c->x[0] = static_cast<uint64_t>(n);
 }
 
+// regcomp, by caller (local, 2026-12-01). regcomp was a stub that always failed, and the game's code has only
+// ever run that way here. A real one (ShimRegcomp in shim_sys.cpp) fixes the Project Springfield login, whose
+// email check goes through the UI validation helper 0xe27100 (email, username, phone checks), but given to every
+// caller it also changes which asset files the game picks: the asset-name patterns ("-r[0-9]+" and others, about
+// 5,400 compiles in a town load) started matching and the town drew black (run townfix, 2026-12-01). So only calls
+// from inside 0xe27100 get the real one; everything else fails as before. ARC_REGEX_ALL=1 gives it to every
+// caller (an experiment, not for play).
+void RegcompCtx(Arm64Ctx* c) {
+  static const bool all = [] {
+    const char* e = getenv("ARC_REGEX_ALL");
+    return e && *e && *e != '0';
+  }();
+  const uint64_t from = c->x[30] - c->image_base;
+  if (all || (from >= 0xe27100 && from < 0xe271e8)) {
+    c->x[0] = static_cast<uint64_t>(static_cast<uint32_t>(ShimRegcomp(
+        reinterpret_cast<void*>(c->x[0]), reinterpret_cast<const char*>(c->x[1]), static_cast<int>(c->x[2]))));
+  } else {
+    c->x[0] = static_cast<uint64_t>(static_cast<uint32_t>(-1));
+  }
+}
+
 struct CtxEntry {
   const char* name;
   ArcCtxFn fn;
@@ -400,6 +421,7 @@ const CtxEntry kCtxTable[] = {
     {"__android_log_print", AndroidLogPrintCtx},
     {"sincosf", SincosfCtx},
     {"sincos", SincosCtx},
+    {"regcomp", RegcompCtx},
 };
 
 struct Entry {

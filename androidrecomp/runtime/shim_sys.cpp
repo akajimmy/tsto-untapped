@@ -26,7 +26,9 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <mutex>
+#include <regex>
 #include <thread>
 #include <vector>
 
@@ -1137,15 +1139,130 @@ int Setjmp(void*) { return 0; }
 void FdSetChk(int, void*, uint64_t) {}
 int FdIssetChk(int, const void*, uint64_t) { return 0; }
 
-// POSIX regex and fts. Nothing on a game's hot path uses these; they exist so
-// the engine's rarely-taken diagnostic paths link.
-int Regcomp(void*, const char*, int) { return -1; }
-int Regexec(const void*, const char*, uint64_t, void*, int) { return 1; }
-uint64_t Regerror(int, const void*, char* buf, uint64_t n) {
-  if (buf && n) buf[0] = '\0';
+// POSIX regex (local, 2026-12-01). These were stubs that always failed, and Tapped Out validates the Project
+// Springfield login email with regcomp/regexec (0xe27100, called from 0xe2728c): every address was rejected with
+// "Email contains invalid characters". Now a real implementation on std::regex, in bionic's layout:
+// regex_t is { int re_magic; size_t re_nsub; const char* re_endp; void* re_g } (32 bytes; re_g holds our
+// std::regex), regmatch_t is { int64 rm_so, rm_eo }. Flags as bionic: REG_EXTENDED 1, REG_ICASE 2, REG_NOSUB 4,
+// REG_NEWLINE 8; eflags REG_NOTBOL 1, REG_NOTEOL 2, REG_STARTEND 4; errors REG_NOMATCH 1, REG_BADPAT 2.
+// POSIX picks the leftmost match and, from there, the longest one; std::regex_search may stop shorter, so for
+// strings up to 4096 characters the longest match at the leftmost start is found explicitly.
+// ARC_REGEX_TRACE=1 logs each pattern compiled and each result.
+namespace {
+struct GuestRegex {
+  int32_t re_magic;
+  int32_t pad;
+  uint64_t re_nsub;
+  const char* re_endp;
+  std::regex* re_g;
+};
+struct GuestRegmatch {
+  int64_t rm_so;
+  int64_t rm_eo;
+};
+constexpr int32_t kRegexMagic = 0x52454758;  // "REGX"
+bool RegexTrace() {
+  static const bool on = [] {
+    const char* e = getenv("ARC_REGEX_TRACE");
+    return e && *e && *e != '0';
+  }();
+  return on;
+}
+}  // namespace
+
+int Regcomp(void* preg, const char* pattern, int cflags) {
+  auto* r = static_cast<GuestRegex*>(preg);
+  if (!r || !pattern) return 2;  // REG_BADPAT
+  auto flags = (cflags & 1) ? std::regex::extended : std::regex::basic;
+  if (cflags & 2) flags |= std::regex::icase;
+  if (cflags & 4) flags |= std::regex::nosubs;
+  try {
+    auto* re = new std::regex(pattern, flags);
+    r->re_magic = kRegexMagic;
+    r->re_nsub = re->mark_count();
+    r->re_endp = pattern + strlen(pattern);
+    r->re_g = re;
+    if (RegexTrace()) fprintf(stderr, "[regex] compiled /%s/ flags %#x\n", pattern, cflags);
+    return 0;
+  } catch (const std::exception& e) {
+    fprintf(stderr, "[regex] cannot compile /%s/ (flags %#x): %s\n", pattern, cflags, e.what());
+    r->re_magic = 0;
+    r->re_g = nullptr;
+    return 2;  // REG_BADPAT
+  }
+}
+
+int Regexec(const void* preg, const char* string, uint64_t nmatch, void* pmatch, int eflags) {
+  const auto* r = static_cast<const GuestRegex*>(preg);
+  // Not one of ours (its regcomp failed, or was never given the real one): "no match", what the old stub always
+  // answered. Some game code calls regexec without checking regcomp's result.
+  if (!r || r->re_magic != kRegexMagic || !r->re_g || !string) return 1;
+  const std::regex& re = *r->re_g;
+  const char* begin = string;
+  const char* end = string + strlen(string);
+  auto* out = static_cast<GuestRegmatch*>(pmatch);
+  if ((eflags & 4) && out) {  // REG_STARTEND: the range is pmatch[0]
+    begin = string + out[0].rm_so;
+    end = string + out[0].rm_eo;
+  }
+  auto mflags = std::regex_constants::match_default;
+  if (eflags & 1) mflags |= std::regex_constants::match_not_bol;
+  if (eflags & 2) mflags |= std::regex_constants::match_not_eol;
+  std::cmatch m;
+  bool found = false;
+  try {
+    found = std::regex_search(begin, end, m, re, mflags);
+    if (found && end - begin <= 4096) {
+      // Leftmost-longest: from the leftmost start, the longest end that still matches.
+      const char* start = m[0].first;
+      for (const char* e = end; e > m[0].second; --e) {
+        std::cmatch longer;
+        auto f = mflags;
+        if (start != begin) f |= std::regex_constants::match_prev_avail;
+        if (e != end) f |= std::regex_constants::match_not_eol;
+        if (std::regex_match(start, e, longer, re, f)) {
+          m = longer;
+          break;
+        }
+      }
+    }
+  } catch (const std::exception& e) {
+    fprintf(stderr, "[regex] match failed: %s\n", e.what());
+    return 1;  // REG_NOMATCH
+  }
+  if (RegexTrace()) fprintf(stderr, "[regex] exec on %zu characters: %s\n", static_cast<size_t>(end - begin),
+                            found ? "match" : "no match");
+  if (!found) return 1;  // REG_NOMATCH
+  if (out && nmatch && !(re.flags() & std::regex::nosubs)) {
+    for (uint64_t i = 0; i < nmatch; ++i) {
+      if (i < m.size() && m[i].matched) {
+        out[i].rm_so = m[i].first - string;
+        out[i].rm_eo = m[i].second - string;
+      } else {
+        out[i].rm_so = -1;
+        out[i].rm_eo = -1;
+      }
+    }
+  }
   return 0;
 }
-void Regfree(void*) {}
+
+uint64_t Regerror(int code, const void*, char* buf, uint64_t n) {
+  const char* msg = code == 1 ? "regexec() failed to match" : code == 2 ? "invalid regular expression" : "regex error";
+  if (buf && n) {
+    strncpy(buf, msg, n - 1);
+    buf[n - 1] = '\0';
+  }
+  return strlen(msg) + 1;
+}
+
+void Regfree(void* preg) {
+  auto* r = static_cast<GuestRegex*>(preg);
+  if (!r || r->re_magic != kRegexMagic) return;
+  delete r->re_g;
+  r->re_g = nullptr;
+  r->re_magic = 0;
+}
 void* FtsOpen(char* const*, int, void*) { return nullptr; }
 void* FtsRead(void*) { return nullptr; }
 int FtsClose(void*) { return 0; }
@@ -1287,6 +1404,9 @@ const Entry kTable[] = {
 #undef E
 
 }  // namespace
+
+// The real regcomp, for the caller-aware entry in shim_varargs.cpp (RegcompCtx), which decides who gets it.
+int ShimRegcomp(void* preg, const char* pattern, int cflags) { return Regcomp(preg, pattern, cflags); }
 
 uint64_t ShimGuestSymbol(const char* name) {
   std::lock_guard<std::mutex> g(g_images_lock);

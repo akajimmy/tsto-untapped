@@ -679,6 +679,88 @@ void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
   g_quit_requested = true;
 }
 
+// The game's own HTTPS traffic, summarised (local, 2026-12-01; ARC_TLS_TRACE=1). The town download and the other
+// Mayhem requests go through the game's lifted curl and OpenSSL, which Nimble's log never shows; the socket trace
+// only sees ciphertext. SSL_write (0x151c20c) and SSL_read (0x151bc94) are reached through pointers, so overrides
+// see every call. Printed: the request or status line (long id-like path segments shortened), each header's name,
+// and its value only for harmless headers; for a response that is not 2xx, the start of a text body.
+std::string RedactLongRuns(const std::string& s) {
+  std::string out;
+  size_t run = 0;
+  for (size_t i = 0; i <= s.size(); ++i) {
+    const char ch = i < s.size() ? s[i] : '\0';
+    const bool idlike = isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-' || ch == '%';
+    if (idlike) { ++run; continue; }
+    if (run) {
+      const std::string w = s.substr(i - run, run);
+      out += run > 20 ? "<" + std::to_string(run) + " chars>" : w;
+      run = 0;
+    }
+    if (i < s.size()) out += ch;
+  }
+  return out;
+}
+
+void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
+  static const char* const kMethods[] = {"GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "HTTP/"};
+  bool head = false;
+  for (const char* m : kMethods)
+    if (n >= static_cast<int64_t>(strlen(m)) && memcmp(p, m, strlen(m)) == 0) head = true;
+  if (!head) return;  // a body chunk
+  const std::string text(reinterpret_cast<const char*>(p), static_cast<size_t>(n));
+  const size_t end = text.find("\r\n\r\n");
+  const std::string headers = text.substr(0, end == std::string::npos ? text.size() : end);
+  static const char* const kShown[] = {"host", "content-type", "content-length", "content-encoding",
+                                       "transfer-encoding", "connection", "server", "date", "accept",
+                                       "user-agent", "location", "x-tsto-request-id", "retry-after"};
+  std::string out = std::string("[tls] ") + dir + " ";
+  size_t pos = 0;
+  bool first = true;
+  bool not_ok = false;
+  while (pos <= headers.size()) {
+    size_t eol = headers.find("\r\n", pos);
+    if (eol == std::string::npos) eol = headers.size();
+    const std::string line = headers.substr(pos, eol - pos);
+    if (first) {
+      out += RedactLongRuns(line) + "\n";
+      if (line.rfind("HTTP/", 0) == 0 && line.size() > 9 && line[9] != '2') not_ok = true;
+      first = false;
+    } else if (!line.empty()) {
+      const size_t colon = line.find(':');
+      std::string name = colon == std::string::npos ? line : line.substr(0, colon);
+      std::string lower = name;
+      for (char& ch : lower) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+      bool shown = false;
+      for (const char* k : kShown) if (lower == k) shown = true;
+      const std::string value = colon == std::string::npos ? "" : line.substr(colon + 1);
+      out += "        " + name + ":" + (shown ? RedactLongRuns(value) : " <" + std::to_string(value.size()) + " chars>") + "\n";
+    }
+    pos = eol + 2;
+  }
+  if (not_ok && end != std::string::npos && end + 4 < text.size()) {
+    std::string body = text.substr(end + 4, 300);
+    for (char& ch : body) if (!(ch >= 32 && ch < 127)) ch = '.';
+    out += "        body: " + RedactLongRuns(body) + "\n";
+  }
+  fputs(out.c_str(), stderr);
+}
+
+void SslWriteOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t buf = c->x[1];
+  const int64_t num = static_cast<int32_t>(c->x[2]);
+  if (buf && num > 0 && ReadableHere(reinterpret_cast<const void*>(buf), static_cast<size_t>(num)))
+    TlsSummary("send", reinterpret_cast<const uint8_t*>(buf), num);
+  arc_call_original(c, target);
+}
+
+void SslReadOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t buf = c->x[1];
+  arc_call_original(c, target);
+  const int64_t rc = static_cast<int32_t>(c->x[0]);
+  if (buf && rc > 0 && ReadableHere(reinterpret_cast<const void*>(buf), static_cast<size_t>(rc)))
+    TlsSummary("recv", reinterpret_cast<const uint8_t*>(buf), rc);
+}
+
 // The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
 // CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
 // button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
@@ -2708,6 +2790,10 @@ int main(int argc, char** argv) {
         for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
           arc_register_override(ctx.image_base + at, WeatherGridOverride);
       arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
+      if (const char* t = getenv("ARC_TLS_TRACE"); t && *t && *t != '0') {
+        arc_register_override(ctx.image_base + 0x151c20c, SslWriteOverride);
+        arc_register_override(ctx.image_base + 0x151bc94, SslReadOverride);
+      }
       arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
       arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
       arc_register_override(ctx.image_base + 0x125c32c, HudImageOverride);

@@ -655,6 +655,98 @@ void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
   g_quit_requested = true;
 }
 
+// Store sort key for one card (Nick's MuMu sort, 2026-11-29 spec; ported from make_zoom_patch.py KEYW). Game
+// routines are called through arc_call_original on a copy of the context (the override's own frame stays as it
+// is). Returns group << 48 | value; the list is then sorted ascending.
+//   price: cost getter 0x94c6f8(card) for card types up to 0xb: donuts at +8 (> 0 means a donut price), cash at +0xc
+//   lock (buildings, type 0 at card +0x90): the definition (card +0x98) requirement list at +0x160 / +0x168, walked
+//     with the game's own check (context create 0x10a6df0 with x8 = result, check 0xf69424(req, ctx) bit 0, free
+//     0x10a6ebc), as its walker 0xf88150 does. The first failing requirement decides: LevelRequirement (vtable
+//     0x1a27280) -> level group, value its level (+0x28); RequirementBranch (0x1a1c790) -> its condition list
+//     (+0x58) all met ? True list (+0x28) : False list (+0x40), first failing item there: level -> level group,
+//     anything else -> quest group; anything else -> quest group.
+//   groups, cheapest first (mode 2): 0 cash, 1 donuts, 2 level, 3 quest (quest value = donut << 32 | price);
+//   most expensive first (mode 1): 0 donuts, 1 cash, 2 level, 3 quest, values reversed inside each group.
+uint64_t StoreSortKey(Arm64Ctx* c, uint64_t card, int mode) {
+  const uint64_t base = c->image_base;
+  auto rd8 = [](uint64_t a) {
+    uint64_t v = 0;
+    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
+    return v;
+  };
+  auto rd4 = [](uint64_t a) {
+    int32_t v = 0;
+    if (a && ReadableHere(reinterpret_cast<const void*>(a), 4)) memcpy(&v, reinterpret_cast<const void*>(a), 4);
+    return v;
+  };
+  auto call = [&](uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x8) {
+    Arm64Ctx t = *c;
+    t.x[0] = x0;
+    t.x[1] = x1;
+    t.x[8] = x8;
+    arc_call_original(&t, base + fn);
+    return t.x[0];
+  };
+  uint64_t price = 0;
+  int donut = 0;
+  const int type = card ? rd4(card + 0x90) : -1;
+  if (card && type >= 0 && type <= 0xb) {
+    const uint64_t cost = call(0x94c6f8, card, 0, 0);
+    if (cost) {
+      const int d = rd4(cost + 8), cash = rd4(cost + 0xc);
+      if (d > 0) { price = static_cast<uint32_t>(d); donut = 1; }
+      else if (cash >= 0) price = static_cast<uint32_t>(cash);
+    }
+  }
+  int lock = 0;  // 0 none, 1 level, 2 quest
+  uint64_t level = 0;
+  if (card && type == 0) {
+    const uint64_t def = rd8(card + 0x98);
+    uint64_t b = def ? rd8(def + 0x160) : 0, e = def ? rd8(def + 0x168) : 0;
+    if (b && e > b && e - b < 0x10000) {
+      alignas(16) static thread_local uint8_t ctxbuf[0x40];
+      memset(ctxbuf, 0, sizeof ctxbuf);
+      const uint64_t ctxp = reinterpret_cast<uint64_t>(ctxbuf);
+      call(0x10a6df0, def + 0x160, 0, ctxp);
+      auto met = [&](uint64_t req) { return (call(0xf69424, req, ctxp, 0) & 1) != 0; };
+      for (uint64_t at = b; at < e; at += 8) {
+        const uint64_t req = rd8(at);
+        if (!req || met(req)) continue;
+        const uint64_t vt = rd8(req);
+        if (vt == base + 0x1a27280) {
+          lock = 1;
+          level = static_cast<uint32_t>(rd4(req + 0x28));
+        } else if (vt == base + 0x1a1c790) {
+          bool all = true;
+          for (uint64_t q = rd8(req + 0x58), qe = rd8(req + 0x60); q && q < qe; q += 8)
+            if (!met(rd8(q))) { all = false; break; }
+          const uint64_t lb = rd8(req + (all ? 0x28 : 0x40)), le = rd8(req + (all ? 0x30 : 0x48));
+          lock = 2;
+          for (uint64_t q = lb; q && q < le; q += 8) {
+            const uint64_t r = rd8(q);
+            if (!r || met(r)) continue;
+            if (rd8(r) == base + 0x1a27280) {
+              lock = 1;
+              level = static_cast<uint32_t>(rd4(r + 0x28));
+            }
+            break;
+          }
+        } else {
+          lock = 2;
+        }
+        break;
+      }
+      call(0x10a6ebc, ctxp, 0, 0);
+    }
+  }
+  uint64_t g, v;
+  if (lock == 1) { g = 2; v = level; }
+  else if (lock == 2) { g = 3; v = (static_cast<uint64_t>(donut) << 32) | price; }
+  else { g = mode == 1 ? (donut ? 0 : 1) : static_cast<uint64_t>(donut); v = price; }
+  if (mode == 1) v = 0xffffffffffffull - v;
+  return (g << 48) | (v & 0xffffffffffffull);
+}
+
 // The store's display-list builder (0x99d1b8, made overridable by tools\direct_hooks.txt; jumped to from 0x8fd698
 // in show_category). Pass-through for now; ARC_TRACE_STORE_BUILD=1 logs each call: its first arguments and the
 // current category's card count before and after (the store object is global 0x1ae47e0, its category +0x1a8,
@@ -671,6 +763,50 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
   const long before = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
   const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
   arc_call_original(c, target);
+  // Sort (Nick's MuMu sort): ARC_STORE_SORT = cheap (default: cash, donuts, level-locked, quest-locked, each low
+  // to high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
+  static const int sort_mode = [] {
+    const char* e = getenv("ARC_STORE_SORT");
+    if (!e) return 2;
+    if (strcmp(e, "expensive") == 0) return 1;
+    if (strcmp(e, "cheap") == 0) return 2;
+    return 0;
+  }();
+  // Filters (Nick's MuMu filters), off by default: ARC_STORE_HIDE_LOCKED=1 drops level- and quest-locked cards
+  // (sort groups 2 and 3), ARC_STORE_NO_DONUTS=1 drops cards priced in donuts. The list is shortened in place (its
+  // end pointer, +0x20, moved down; the storage is the game's and stays as it is).
+  static const bool hide_locked = getenv("ARC_STORE_HIDE_LOCKED") && *getenv("ARC_STORE_HIDE_LOCKED") == '1';
+  static const bool no_donuts = getenv("ARC_STORE_NO_DONUTS") && *getenv("ARC_STORE_NO_DONUTS") == '1';
+  if ((sort_mode || hide_locked || no_donuts) && a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x18), 0x60) &&
+      *reinterpret_cast<const int32_t*>(a0 + 0x70) != 0) {
+    const uint64_t b = rd(a0 + 0x18), e = rd(a0 + 0x20);
+    size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
+    if (n > 1) {
+      std::vector<std::pair<uint64_t, uint64_t>> cards;  // key, card
+      cards.reserve(n);
+      for (size_t i = 0; i < n; ++i) {
+        const uint64_t card = rd(b + i * 8);
+        const uint64_t key = StoreSortKey(c, card, 2);  // cheap-mode key: group 1 = donut price, 2 / 3 = locked
+        const uint64_t group = key >> 48;
+        if (hide_locked && group >= 2) continue;
+        if (no_donuts && group == 1) continue;
+        // sort off: keep the game's order (the position is the key)
+        cards.push_back({sort_mode == 2 ? key : sort_mode == 1 ? StoreSortKey(c, card, 1) : i, card});
+      }
+      std::stable_sort(cards.begin(), cards.end(),
+                       [](const auto& x, const auto& y) { return x.first < y.first; });
+      for (size_t i = 0; i < cards.size(); ++i) *reinterpret_cast<uint64_t*>(b + i * 8) = cards[i].second;
+      if (cards.size() < n) *reinterpret_cast<uint64_t*>(a0 + 0x20) = b + cards.size() * 8;
+      n = cards.size();
+      if (trace) {
+        fprintf(stderr, "[store] sorted %zu cards (%s):", n, sort_mode == 1 ? "expensive" : "cheap");
+        for (size_t i = 0; i < n && i < 40; ++i)
+          fprintf(stderr, " %llu:%llu", static_cast<unsigned long long>(cards[i].first >> 48),
+                  static_cast<unsigned long long>(cards[i].first & 0xffffffffull));
+        fprintf(stderr, "\n");
+      }
+    }
+  }
   // Open scrolled to the left (Nick's MuMu mod): the builder leaves its own default first card in the category's
   // focus index (+0x98) -- Buildings opened at card 31 -- and show_category then starts the page there. Unless the
   // host asked for a card itself (g_store_focus, set by store_show for the wheel and resizes), the page starts at

@@ -655,6 +655,50 @@ void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
   g_quit_requested = true;
 }
 
+// The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
+// CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
+// button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
+// ZoomMinButton / ZoomDefaultButton / ZoomMaxButton set the town zoom to ARC_ZOOM_MIN (0.3) / 0.75 / ARC_ZOOM_MAX
+// (1.5) through the game's zoom routine 0x71bc4c, as the wheel does. Every other press goes to the game.
+void HudPressOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t base = c->image_base;
+  const uint64_t button = c->x[1];
+  uint64_t id = 0;
+  if (button && ReadableHere(reinterpret_cast<const void*>(button + 0x90), 8))
+    memcpy(&id, reinterpret_cast<const void*>(button + 0x90), 8);
+  const char* name = nullptr;
+  if (id) {
+    static uint64_t idbox;
+    idbox = id;
+    Arm64Ctx t = *c;
+    t.x[0] = reinterpret_cast<uint64_t>(&idbox);
+    arc_call_original(&t, base + 0x13d38f0);
+    if (t.x[0] && ReadableHere(reinterpret_cast<const void*>(t.x[0]), 1)) name = reinterpret_cast<const char*>(t.x[0]);
+  }
+  float want = -1;
+  if (name) {
+    static const float zmin = getenv("ARC_ZOOM_MIN") ? static_cast<float>(atof(getenv("ARC_ZOOM_MIN"))) : 0.3f;
+    static const float zmax = getenv("ARC_ZOOM_MAX") ? static_cast<float>(atof(getenv("ARC_ZOOM_MAX"))) : 1.5f;
+    if (strcmp(name, "ZoomMinButton") == 0) want = zmin;
+    else if (strcmp(name, "ZoomDefaultButton") == 0) want = 0.75f;
+    else if (strcmp(name, "ZoomMaxButton") == 0) want = zmax;
+  }
+  if (want < 0) {
+    arc_call_original(c, target);
+    return;
+  }
+  uint64_t holder = 0, cam = 0;
+  if (ReadableHere(reinterpret_cast<const void*>(base + 0x1adfb90), 8)) memcpy(&holder, reinterpret_cast<const void*>(base + 0x1adfb90), 8);
+  if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8)) memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
+  if (cam && ReadableHere(reinterpret_cast<const void*>(cam + 0x84), 4)) {
+    *reinterpret_cast<float*>(cam + 0x84) = want;
+    Arm64Ctx t = *c;
+    arc_s_w(&t, 0, want);
+    arc_call_original(&t, base + 0x71bc4c);
+  }
+  fprintf(stderr, "[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
+}
+
 // Store sort key for one card (Nick's MuMu sort, 2026-11-29 spec; ported from make_zoom_patch.py KEYW). Game
 // routines are called through arc_call_original on a copy of the context (the override's own frame stays as it
 // is). Returns group << 48 | value; the list is then sorted ascending.
@@ -2307,6 +2351,7 @@ int main(int argc, char** argv) {
           arc_register_override(ctx.image_base + at, WeatherGridOverride);
       arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
       arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
+      arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
         const uint64_t vt = strtoull(tm, &end, 16);

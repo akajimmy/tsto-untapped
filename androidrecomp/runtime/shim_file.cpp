@@ -16,6 +16,7 @@
 // Descriptors are the host's own, because every call that consumes one routes
 // through this file.
 
+#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -153,9 +154,42 @@ void TraceFile(const char* what, const char* path, bool found) {
 // otherwise reaches the Windows CRT unchanged and names nothing. Added for the game's own curl/OpenSSL, whose
 // trust store is Android's /system/etc/security/cacerts (hashed PEM files); without it every https peer fails
 // verification. Returns the path to use: the mapped one in a thread-local buffer, or the original.
+// Asset overlay (local, 2026-11-30, for mods): ARC_ASSET_OVERLAY=DIR. A file the game opens under the asset root
+// (ShimAssetRoot, work\assets) that also exists at the same relative path under DIR is opened from DIR instead --
+// e.g. a modded copy of the scripts package (tools\mod_scripts.py) without touching the game's own files, so the
+// stable build, which shares work\assets, only sees it when its launch sets the variable. Existence is cached.
+const char* OverlayPath(const char* path) {
+  static const char* const overlay = getenv("ARC_ASSET_OVERLAY");
+  if (!overlay || !*overlay || !path) return path;
+  const char* root = ShimAssetRoot();
+  if (!root || !*root) return path;
+  auto same = [](char a, char b) {
+    if (a == '\\') a = '/';
+    if (b == '\\') b = '/';
+    return tolower(static_cast<unsigned char>(a)) == tolower(static_cast<unsigned char>(b));
+  };
+  size_t n = 0;
+  while (root[n] && path[n] && same(root[n], path[n])) ++n;
+  if (root[n] != 0 || (path[n] != '/' && path[n] != '\\')) return path;
+  static std::mutex mu;
+  static std::map<std::string, std::string> cache;  // asset path -> overlay path, or "" for none
+  std::lock_guard<std::mutex> held(mu);
+  auto it = cache.find(path);
+  if (it == cache.end()) {
+    std::string candidate = std::string(overlay) + (path + n);
+    struct stat st{};
+    // Regular files only: a folder that also exists in the overlay must not be redirected, or a listing of it
+    // would show only the overlay's files (run zb1 redirected dlc and dlc\Main).
+    const bool exists = ::stat(candidate.c_str(), &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
+    it = cache.emplace(path, exists ? candidate : std::string()).first;
+    if (exists) fprintf(stderr, "[file] overlay: %s\n", candidate.c_str());
+  }
+  return it->second.empty() ? path : it->second.c_str();
+}
+
 const char* MapGuestPath(const char* path) {
   static const char* const spec = getenv("ARC_PATH_MAP");
-  if (!spec || !path || path[0] != '/') return path;
+  if (!spec || !path || path[0] != '/') return OverlayPath(path);
   thread_local std::string mapped;
   for (const char* p = spec; *p;) {
     const char* end = strchr(p, ';');
@@ -166,13 +200,13 @@ const char* MapGuestPath(const char* path) {
       if (!from.empty() && strncmp(path, from.c_str(), from.size()) == 0 &&
           (path[from.size()] == 0 || path[from.size()] == '/')) {
         mapped = item.substr(eq + 1) + (path + from.size());
-        return mapped.c_str();
+        return OverlayPath(mapped.c_str());
       }
     }
     if (!end) break;
     p = end + 1;
   }
-  return path;
+  return OverlayPath(path);
 }
 
 // Which file a stream is, so that closing it can be traced by name.

@@ -41,6 +41,12 @@ class Window {
   // Wheel mode (local, 2026-11-30): true = a notch is a two-finger pinch (zoom), for the town view; false = a
   // notch is a vertical drag (scroll), for menus with lists. The host sets it each frame from the open menus.
   void SetWheelZoom(bool zoom) { wheel_zoom_ = zoom; }
+  // Where the town zoom stands (local, 2026-11-30): -1 at its zoom-out limit, +1 at its zoom-in limit, 0
+  // between. Wheel notches towards a limit the zoom is already at are dropped, and a pinch in progress stops
+  // there: past the limit the game would take the two fingers' moves as a pan.
+  void SetZoomLimit(int at) { zoom_limit_ = at; }
+  // Escape presses since the last call, each to be sent to the game as Android's Back key.
+  int TakeBackRequests() { const int n = back_requests_; back_requests_ = 0; return n; }
 
   // Drains the event queue. Returns false once the user has asked to close,
   // which is the host's cue to call the engine's destroy path.
@@ -112,6 +118,8 @@ class Window {
   // synthetic fingers either side of the cursor are moved apart (wheel away: zoom in) or together (zoom out)
   // across a few frames, then lifted -- spread out for the same reason as the drag above.
   bool wheel_zoom_ = false;
+  int zoom_limit_ = 0;
+  int back_requests_ = 0;
   int pinch_pending_ = 0;     // signed pixels of half-spread still to apply
   bool pinch_active_ = false;
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;

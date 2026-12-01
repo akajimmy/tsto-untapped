@@ -634,6 +634,10 @@ void TraceOverride(Arm64Ctx* c, uint64_t target) {
   arc_call_original(c, target);
 }
 
+// Set when the player answers YES in the game's own Quit Game dialog (see the Escape handling in the main loop);
+// ends the frame loop the same way closing the window does (pause, wait for any save in flight).
+std::atomic<bool> g_quit_requested{false};
+
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
   const int x = static_cast<int>(c->x[1]), y = static_cast<int>(c->x[2]);
@@ -1992,7 +1996,7 @@ int main(int argc, char** argv) {
       fprintf(stderr, "no OGLESRender to loop on\n");
       return 1;
     }
-    printf("\nrunning. close the window or press escape to stop.\n");
+    printf("\nrunning. close the window to stop (Escape is the Back key: closes menus, asks to quit in town).\n");
     // Arguments after the environment and the object, in the order the Java
     // declarations give them.
     auto call = [&](uint64_t fn, std::initializer_list<uint64_t> args) {
@@ -2365,6 +2369,40 @@ int main(int argc, char** argv) {
           town = hud && !other;
         }
         window.SetWheelZoom(town);
+        // Zoom limits (local, 2026-11-30; CODE-MAP "Zoom"). The town camera (global 0x1adfb90, object at +0xb8)
+        // keeps its zoom at +0x84 and its limits at +0x44 (zoom-out) and +0x48 (zoom-in): 0.6 and 1.4 from the
+        // camera init fallback, as on the phone. Set every frame to ARC_ZOOM_MIN / ARC_ZOOM_MAX (default 0.3 /
+        // 1.5, Nick's MuMu setting) -- the camera is rebuilt on every town entry. The weather sprite-grid fix
+        // (WeatherGridOverride) is what makes a deeper zoom-out safe. The window is told which limit the zoom
+        // is at, so wheel notches past it are dropped instead of turning into a pan.
+        {
+          static const float zmin = getenv("ARC_ZOOM_MIN") ? static_cast<float>(atof(getenv("ARC_ZOOM_MIN"))) : 0.3f;
+          static const float zmax = getenv("ARC_ZOOM_MAX") ? static_cast<float>(atof(getenv("ARC_ZOOM_MAX"))) : 1.5f;
+          int at = 0;
+          uint64_t holder = 0, cam = 0;
+          if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8))
+            memcpy(&holder, reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8);
+          if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8))
+            memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
+          if (cam && ReadableHere(reinterpret_cast<const void*>(cam + 0x44), 0x44)) {
+            float* lim = reinterpret_cast<float*>(cam + 0x44);
+            const float zoom = *reinterpret_cast<const float*>(cam + 0x84);
+            // Only a camera that looks initialised (sane limits) is touched.
+            if (lim[0] > 0.05f && lim[0] < 5.0f && lim[1] > lim[0] && lim[1] < 10.0f && zmin > 0 && zmax > zmin) {
+              if (lim[0] != zmin || lim[1] != zmax) {
+                static int said = 0;
+                if (said++ < 4)
+                  fprintf(stderr, "[zoom] camera %#llx limits %.2f..%.2f set to %.2f..%.2f (zoom %.3f)\n",
+                          static_cast<unsigned long long>(cam), lim[0], lim[1], zmin, zmax, zoom);
+                lim[0] = zmin;
+                lim[1] = zmax;
+              }
+              if (zoom <= zmin + 0.001f) at = -1;
+              else if (zoom >= zmax - 0.001f) at = 1;
+            }
+          }
+          window.SetZoomLimit(at);
+        }
       }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
@@ -2934,6 +2972,13 @@ int main(int argc, char** argv) {
             return true;
           }
 #endif
+          if (a.rfind("peek=", 0) == 0) {
+            // peek=CHAIN[:LEN]: the same as --peek (ReportPeek), at this frame. CHAIN is image-offset/offset/...,
+            // each "/" a pointer read; e.g. peek=1adfb90/b8/0:100 is the town camera object.
+            ReportPeek(ctx.image_base, a.substr(5));
+            fflush(stdout);
+            return true;
+          }
           if (a.rfind("menuinfo=", 0) == 0 && mgr) {
             // A menu's object and its provider (+0x28, the screen's logic: button handlers, data), each with its
             // vtable as an image offset (tools\vtnames.py names the class).
@@ -3171,6 +3216,56 @@ int main(int argc, char** argv) {
           else if (!game_action(st.action) && !window.Apply(st.action))
             fprintf(stderr, "[window] script: unknown action '%s'\n", st.action.c_str());
         }
+        // Escape = Android's Back key (local, 2026-11-30, Nick: Esc should drop out of menus and only then ask
+        // to quit). The game does both itself: Back closes the open screen or popup, and in town it shows its
+        // own "Quit Game -- Do you want to leave the game?" (eMenu_GenericConfirm, menu 14); YES leaves the
+        // way the game does on a phone. Only once the town has loaded, so Escape on the title or loading
+        // screens does nothing.
+        //
+        // On a phone the Java side closes the app after YES; nothing here does, so the host watches the dialog:
+        // Back sent while only the HUD is showing opens it (always, in every run so far), it shows as menu 14
+        // (eMenu_GenericConfirm), and YES is the game's ButtonID 1 (NO is 2; runs esc4 / esc5). When that
+        // dialog closes with ButtonID 1 as the last button pressed, the loop ends as if the window were closed.
+        {
+          uint64_t mgr = 0;
+          memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+          auto showing = [&](int id) {
+            if (!mgr) return false;
+            const uint64_t m = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
+            return m && *reinterpret_cast<const uint8_t*>(m + 0xa5) != 0;
+          };
+          auto only_hud = [&] {
+            bool hud = false;
+            for (int id = 0; id <= 0x9a; ++id) {
+              if (!showing(id)) continue;
+              if (id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75) hud = true;
+              else return false;
+            }
+            return hud;
+          };
+          static int quit_watch = 0;  // 1 = Back sent in town, waiting for the dialog; 2 = dialog showing
+          static long quit_since = 0, button_seq0 = 0;
+          for (int n = window.TakeBackRequests(); n > 0 && alive; --n) {
+            if (!arc::ShimLoadCompleted()) continue;
+            if (mgr && only_hud()) {
+              int id = 0;
+              button_seq0 = arc::ShimLastButton(&id);
+              quit_watch = 1;
+              quit_since = frames;
+            }
+            game_action("back");
+          }
+          if (quit_watch == 1 && showing(14)) quit_watch = 2;
+          else if (quit_watch == 1 && frames - quit_since > 120) quit_watch = 0;  // no dialog came up
+          else if (quit_watch == 2 && !showing(14)) {
+            int id = 0;
+            const long seq = arc::ShimLastButton(&id);
+            fprintf(stderr, "[quit] Quit Game dialog closed with button %d%s\n", seq != button_seq0 ? id : 0,
+                    seq != button_seq0 && id == 1 ? ": YES, leaving" : "");
+            if (seq != button_seq0 && id == 1) g_quit_requested = true;
+            quit_watch = 0;
+          }
+        }
       }
       // Slow frames (local, 2026-11-30): every frame whose render call takes longer than ARC_SLOW_FRAME_MS
       // (default 250) is logged with the game stage it happened in -- the stalls that freeze the loading donut.
@@ -3319,6 +3414,10 @@ int main(int argc, char** argv) {
         window.ReleaseCurrent();
       }
       if (frame_limit && frames >= frame_limit) break;
+      if (g_quit_requested) {
+        printf("\nquit chosen in the game's Quit Game dialog\n");
+        break;
+      }
     }
     // Why the loop ended. Three things end it and they mean entirely
     // different problems: the window went away, the guest faulted on a call

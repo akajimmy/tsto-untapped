@@ -1477,6 +1477,8 @@ void Handle(size_t index, Arm64Ctx* c) {
             arc::ShimNoteLoadCompleted();
           if (strstr(reinterpret_cast<const char*>(arg), "SetNextState <FrontEndState_TapToContinue>"))
             arc::ShimNoteTapToContinue();
+          // "Button Selected: ButtonID:N" lines, for the host's Quit Game dialog handling (local, 2026-11-30).
+          arc::ShimNoteLogText(reinterpret_cast<const char*>(arg));
           any = true;
         }
         if (any) fputc('\n', stderr);

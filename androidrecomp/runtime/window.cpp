@@ -172,7 +172,17 @@ bool Window::PumpEvents() {
         }
         break;
       case SDL_KEYDOWN:
-        if (e.key.keysym.sym == SDLK_ESCAPE) open = false;
+        // Escape is Android's Back key (local, 2026-11-30): the host sends it to the game, which closes the
+        // open screen or popup and, in town, asks "Do you want to leave the game?" itself. ARC_ESC_QUITS=1
+        // keeps the old behaviour (Escape closes the window at once).
+        if (e.key.keysym.sym == SDLK_ESCAPE && !e.key.repeat) {
+          static const bool esc_quits = [] {
+            const char* q = getenv("ARC_ESC_QUITS");
+            return q && *q == '1';
+          }();
+          if (esc_quits) open = false;
+          else ++back_requests_;
+        }
         break;
       case SDL_MOUSEBUTTONDOWN:
         if (e.button.button == SDL_BUTTON_LEFT) {
@@ -235,6 +245,8 @@ bool Window::PumpEvents() {
         if (down_) break;
         if (wheel_zoom_ && !wheel_active_) {
           // Zoom: wheel away from the user spreads the fingers (zoom in), towards pinches them (zoom out).
+          // Nothing towards a limit the zoom is already at.
+          if ((e.wheel.y > 0 && zoom_limit_ > 0) || (e.wheel.y < 0 && zoom_limit_ < 0)) break;
           if (!pinch_active_ && pinch_pending_ == 0) SDL_GetMouseState(&pinch_cx_, &pinch_cy_);
           pinch_pending_ += e.wheel.y * kPinchNotch;
           break;
@@ -255,6 +267,8 @@ bool Window::PumpEvents() {
   // while a real button is held: the engine tracks a single finger, and a
   // second one appearing mid-drag is not something a mouse can mean.
   // One step of the synthetic pinch per frame (local, 2026-11-30).
+  // A pinch still under way when the zoom reaches the limit in its direction stops there.
+  if ((pinch_pending_ > 0 && zoom_limit_ > 0) || (pinch_pending_ < 0 && zoom_limit_ < 0)) pinch_pending_ = 0;
   if (!down_ && (pinch_active_ || pinch_pending_ != 0)) {
     if (!pinch_active_) {
       pinch_active_ = true;
@@ -349,6 +363,11 @@ bool Window::Apply(const std::string& action) {
   if (!w) return false;
   int cw = 0, ch = 0;
   int notches = 0, wx = 0, wy = 0;
+  if (action == "esc") {  // an Escape press, the same path as the real key (test runs)
+    ++back_requests_;
+    fprintf(stderr, "[window] +%.1fs script: escape\n", ShimSecondsSinceLaunch());
+    return true;
+  }
   // "wheel=N@XxY" (an x, not a comma: the script separates its steps with commas).
   if (sscanf(action.c_str(), "wheel=%d@%dx%d", &notches, &wx, &wy) == 3) {
     // Wheel notches at a point, as if the mouse were there (test runs; local 2026-11-30). Same path as a real
@@ -357,6 +376,11 @@ bool Window::Apply(const std::string& action) {
     ev.type = SDL_MOUSEWHEEL;
     ev.wheel.y = notches;
     if (wheel_zoom_) {
+      if ((notches > 0 && zoom_limit_ > 0) || (notches < 0 && zoom_limit_ < 0)) {
+        fprintf(stderr, "[window] +%.1fs script: wheel %d dropped, the zoom is at its %s limit\n",
+                ShimSecondsSinceLaunch(), notches, notches > 0 ? "zoom-in" : "zoom-out");
+        return true;
+      }
       if (!pinch_active_ && pinch_pending_ == 0) { pinch_cx_ = wx; pinch_cy_ = wy; }
       pinch_pending_ += notches * kPinchNotch;
     } else {

@@ -76,6 +76,8 @@ bool ShimLoadCompleted();
 // host can wait for the save that pause() starts (on close) before the process ends.
 void ShimNoteLogText(const char* text);
 long ShimSavesDone();
+// The last "Button Selected: ButtonID:N" the game logged: N in *id, and a count of such lines so far.
+long ShimLastButton(int* id);
 // posix_memalign bookkeeping and heap accounting (ARC_MEM_STATS), local 2026-11-30.
 void ShimNoteAligned(void* p, size_t size);
 bool ShimTakeAligned(void* p);

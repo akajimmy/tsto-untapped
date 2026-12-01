@@ -761,10 +761,20 @@ void ShimMemReport(FILE* out) {
 
 std::atomic<long> g_saves_done{0};
 std::atomic<long> g_saves_started{0};
+std::atomic<long> g_button_seq{0};
+std::atomic<int> g_button_id{0};
 void ShimNoteLogText(const char* text) {
   if (!text) return;
   if (strstr(text, "Server save Done")) g_saves_done.fetch_add(1);
   else if (strstr(text, "Server save on thread")) g_saves_started.fetch_add(1);
+  else if (const char* b = strstr(text, "Button Selected: ButtonID:")) {
+    g_button_id.store(atoi(b + 26));
+    g_button_seq.fetch_add(1);
+  }
+}
+long ShimLastButton(int* id) {
+  *id = g_button_id.load();
+  return g_button_seq.load();
 }
 long ShimSavesDone() { return g_saves_done.load(); }
 long ShimSavesStarted() { return g_saves_started.load(); }

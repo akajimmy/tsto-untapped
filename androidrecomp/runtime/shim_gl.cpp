@@ -816,8 +816,91 @@ void BindBuffer(GLenum target, GLuint id) {
   if (auto f = RealBindBuffer()) f(target, id);
 }
 
+// Client-memory draw check (local, 2026-12-01; ARC_GL_CHECK_CLIENT=0 turns it off): before a draw from client
+// memory, find the highest vertex the indices use and check that every enabled client attribute is readable up
+// to it. A draw that would read past readable memory (a fault inside nvoglv64.dll) is logged and skipped.
+// Found once rand() gave real numbers: batched sprites flushed by 0x143c6c8 (textures 42 / 43 in runs rngC,
+// rngD) whose colour attribute (ubyte x4, stride 16, separate from the stride-20 position / UV array) runs
+// 2 to 5 KB past its allocation into a no-access page. Not yet known: who queues them, and whether the game reads
+// past the same allocation on Android (unconfirmed guess: yes, into readable heap).
+bool ClientDrawOverreads(GLsizei count, GLenum type, const void* indices) {
+  static const bool on = [] {
+    const char* e = getenv("ARC_GL_CHECK_CLIENT");
+    return !(e && *e == '0');
+  }();
+  if (!on || g_bound_element != 0 || !indices || count <= 0) return false;
+  bool any = false;
+  for (const ClientAttrib& a : g_attr) any |= a.enabled && a.client && a.ptr;
+  if (!any) return false;
+  unsigned max_index = 0;
+  if (type == 0x1401) {
+    const auto* p = static_cast<const uint8_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else if (type == 0x1403) {
+    const auto* p = static_cast<const uint16_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else if (type == 0x1405) {
+    const auto* p = static_cast<const uint32_t*>(indices);
+    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
+  } else {
+    return false;
+  }
+  for (GLuint i = 0; i < 16; ++i) {
+    const ClientAttrib& a = g_attr[i];
+    if (!(a.enabled && a.client && a.ptr)) continue;
+    const size_t elem = static_cast<size_t>(a.size) * TypeBytes(a.type);
+    const size_t step = a.stride ? static_cast<size_t>(a.stride) : elem;
+    const uintptr_t first = reinterpret_cast<uintptr_t>(a.ptr);
+    const uintptr_t last = first + step * max_index + elem - 1;
+    bool ok = true;
+#if defined(_WIN32)
+    for (uintptr_t page = first & ~uintptr_t{0xfff}; ok && page <= last; page += 0x1000) {
+      MEMORY_BASIC_INFORMATION mbi{};
+      if (!VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+          (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect)
+        ok = false;
+    }
+#endif
+    if (ok) continue;
+    static int said = 0;
+    if (said++ < 20) {
+      unsigned tex = 0;
+      static auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+      if (get_int) get_int(0x8069 /* TEXTURE_BINDING_2D */, reinterpret_cast<GLint*>(&tex));
+      fprintf(stderr,
+              "[gl] skipped a draw reading past readable memory: attribute %u at %p, stride %d, size %d type %#x, "
+              "%d indices (type %#x) up to vertex %u, last byte %#llx, texture %u\n",
+              i, a.ptr, a.stride, a.size, a.type, count, type, max_index, static_cast<unsigned long long>(last), tex);
+    }
+    if (said <= 2) {
+      for (GLuint k = 0; k < 16; ++k)
+        if (g_attr[k].enabled)
+          fprintf(stderr, "[gl]   attribute %u: %p stride %d size %d type %#x %s\n", k, g_attr[k].ptr,
+                  g_attr[k].stride, g_attr[k].size, g_attr[k].type, g_attr[k].client ? "client" : "buffer");
+      fprintf(stderr, "[gl]   indices at %p\n", indices);
+#if defined(_WIN32)
+      void* frames[48];
+      const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+      const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+      fprintf(stderr, "[gl] call chain of that draw:\n");
+      for (USHORT f = 0; f < got; ++f) {
+        const uint64_t pc = reinterpret_cast<uint64_t>(frames[f]);
+        if (pc >= exe && pc < exe + 0x10000000)
+          fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+      }
+#endif
+      const size_t nf = arc_frame_count();
+      for (size_t f = 0; f < nf && f < 12; ++f)
+        fprintf(stderr, "[gl]   guest frame %#llx\n", static_cast<unsigned long long>(arc_frame_at(f)));
+    }
+    return true;
+  }
+  return false;
+}
+
 void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
   if (IndicesAreUnusable(indices)) return;
+  if (ClientDrawOverreads(count, type, indices)) return;
   // Local, 2026-11-30: the bound texture is a glGet, needed only by the diagnostics; the GL entry points are
   // looked up once; errors are checked for the first 3000 draws only (each check is two glGetError calls).
   if (GlDiagnostics()) {

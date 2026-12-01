@@ -1147,8 +1147,67 @@ void* FtsRead(void*) { return nullptr; }
 int FtsClose(void*) { return 0; }
 int Fnmatch(const char*, const char*, int) { return 1; }
 
-long Random() { return rand(); }
-void Srand48(long seed) { srand(static_cast<unsigned>(seed)); }
+// rand / srand / random / srandom as bionic has them (local, 2026-12-01). Bionic's rand() is random(): the BSD
+// additive generator (31 words, separation 3, seeded by Park-Miller and 310 discarded draws), RAND_MAX 2^31 - 1,
+// one state for the whole process. These names used to reach the Windows CRT, whose rand() stops at 32767 and
+// keeps a state per thread: the game scales rand() by 2^-31 (0xe30318, the scratcher roll 0xff9c48), so every
+// roll came out 0 -- every Scratch-R ticket hit the jackpot, every "pick one of N" took the first, every chance
+// roll below 100% failed. srand48 seeds the 48-bit family, which the game never draws from, so it does nothing.
+namespace {
+std::mutex g_rand_mu;
+uint32_t g_rand_state[31];
+int g_rand_f = 3, g_rand_r = 0;
+bool g_rand_seeded = false;
+
+int32_t ParkMiller(int32_t x) {
+  if (x == 0) x = 123459876;
+  const int32_t hi = x / 127773, lo = x % 127773;
+  x = 16807 * lo - 2836 * hi;
+  if (x < 0) x += 0x7fffffff;
+  return x;
+}
+uint32_t RandomLocked() {
+  g_rand_state[g_rand_f] += g_rand_state[g_rand_r];
+  const uint32_t out = (g_rand_state[g_rand_f] >> 1) & 0x7fffffff;
+  if (++g_rand_f >= 31) {
+    g_rand_f = 0;
+    ++g_rand_r;
+  } else if (++g_rand_r >= 31) {
+    g_rand_r = 0;
+  }
+  return out;
+}
+void SrandomLocked(uint32_t seed) {
+  g_rand_state[0] = seed;
+  for (int i = 1; i < 31; ++i) g_rand_state[i] = static_cast<uint32_t>(ParkMiller(static_cast<int32_t>(g_rand_state[i - 1])));
+  g_rand_f = 3;
+  g_rand_r = 0;
+  for (int i = 0; i < 310; ++i) RandomLocked();
+  g_rand_seeded = true;
+}
+}  // namespace
+
+// ARC_HOST_RAND=1 goes back to the Windows CRT's rand / srand, for comparing runs.
+bool HostRand() {
+  static const bool on = [] {
+    const char* e = getenv("ARC_HOST_RAND");
+    return e && *e == '1';
+  }();
+  return on;
+}
+long Random() {
+  if (HostRand()) return rand();
+  std::lock_guard<std::mutex> held(g_rand_mu);
+  if (!g_rand_seeded) SrandomLocked(1);
+  return static_cast<long>(RandomLocked());
+}
+long Rand() { return Random(); }
+void Srandom(unsigned seed) {
+  if (HostRand()) return srand(seed);
+  std::lock_guard<std::mutex> held(g_rand_mu);
+  SrandomLocked(seed);
+}
+void Srand48(long) {}
 
 // --- libjnigraphics --------------------------------------------------------
 // A bitmap on the Java side. Nothing hands us one on desktop, so these fail
@@ -1214,6 +1273,8 @@ const Entry kTable[] = {
     E("fts_open", FtsOpen),         E("fts_read", FtsRead),
     E("fts_close", FtsClose),       E("fnmatch", Fnmatch),
     E("random", Random),            E("srand48", Srand48),
+    E("rand", Rand),                E("srand", Srandom),
+    E("srandom", Srandom),
 
     E("AndroidBitmap_getInfo", AndroidBitmapGetInfo),
     E("AndroidBitmap_lockPixels", AndroidBitmapLockPixels),

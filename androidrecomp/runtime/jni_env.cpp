@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -494,6 +495,98 @@ uint64_t FirstOwnedArg(Arm64Ctx* c) {
     if (v && arc_jni_owns(v)) return v;
   }
   return 0;
+}
+
+// --- the player id map (local, 2026-12-01) ---------------------------------
+//
+// Nimble keeps the account ids a login produces (key "NUCLEUS" and others, value the id) in Java:
+// ApplicationEnvironment.setPlayerId(key, value) stores one, getPlayerIdMap() hands back a java.util.Map that the
+// C++ bridge (0x1813a28) walks with entrySet / iterator / hasNext / next / getKey / getValue. Those calls were
+// answered with nothing, so the map was always empty, and after a Project Springfield login RequestMayhemIDTask
+// (0x7ac644) found no Nucleus user id (NUID) and stopped with "Error Blank Mayhem Id". This keeps the store and
+// models the map, its entry set, an iterator and its entries as handles of ours. Each getPlayerIdMap takes a
+// snapshot, as Java's copy would be. ARC_TRACE_PLAYERID=1 logs keys and value lengths (never the ids).
+struct PlayerIdObject {
+  enum Kind { kMap, kEntries, kIterator, kEntry } kind;
+  std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> items;
+  size_t index;  // iterator: the next entry; entry: which one
+};
+std::mutex g_player_id_lock;
+std::map<std::string, std::string> g_player_ids;
+std::map<uint64_t, PlayerIdObject> g_player_id_objects;
+
+bool TracePlayerIds() {
+  static const bool on = getenv("ARC_TRACE_PLAYERID") != nullptr;
+  return on;
+}
+
+uint64_t NewPlayerIdObject(const PlayerIdObject& o) {
+  const uint64_t h = Allocate();
+  if (h) {
+    std::lock_guard<std::mutex> held(g_player_id_lock);
+    g_player_id_objects[h] = o;  // a recycled arena block simply replaces the old record
+  }
+  return h;
+}
+
+void SetPlayerId(const char* key, const char* value) {
+  std::lock_guard<std::mutex> held(g_player_id_lock);
+  g_player_ids[key ? key : ""] = value ? value : "";
+  if (TracePlayerIds())
+    fprintf(stderr, "[playerid] set %s (%zu characters)\n", key ? key : "", value ? strlen(value) : 0);
+}
+
+// An object-returning call on one of these handles (or getPlayerIdMap itself). True if answered.
+bool PlayerIdObjectCall(const char* name, uint64_t self, uint64_t* out) {
+  if (strcmp(name, "getPlayerIdMap") == 0) {
+    auto items = std::make_shared<std::vector<std::pair<std::string, std::string>>>();
+    {
+      std::lock_guard<std::mutex> held(g_player_id_lock);
+      items->assign(g_player_ids.begin(), g_player_ids.end());
+    }
+    if (TracePlayerIds()) fprintf(stderr, "[playerid] getPlayerIdMap: %zu entries\n", items->size());
+    *out = NewPlayerIdObject({PlayerIdObject::kMap, items, 0});
+    return true;
+  }
+  PlayerIdObject o;
+  {
+    std::lock_guard<std::mutex> held(g_player_id_lock);
+    auto it = g_player_id_objects.find(self);
+    if (it == g_player_id_objects.end()) return false;
+    o = it->second;
+  }
+  if (o.kind == PlayerIdObject::kMap && strcmp(name, "entrySet") == 0) {
+    *out = NewPlayerIdObject({PlayerIdObject::kEntries, o.items, 0});
+    return true;
+  }
+  if (o.kind == PlayerIdObject::kEntries && strcmp(name, "iterator") == 0) {
+    *out = NewPlayerIdObject({PlayerIdObject::kIterator, o.items, 0});
+    return true;
+  }
+  if (o.kind == PlayerIdObject::kIterator && strcmp(name, "next") == 0) {
+    size_t at;
+    {
+      std::lock_guard<std::mutex> held(g_player_id_lock);
+      at = g_player_id_objects[self].index++;
+    }
+    *out = at < o.items->size() ? NewPlayerIdObject({PlayerIdObject::kEntry, o.items, at}) : 0;
+    return true;
+  }
+  if (o.kind == PlayerIdObject::kEntry && (strcmp(name, "getKey") == 0 || strcmp(name, "getValue") == 0)) {
+    const auto& item = (*o.items)[o.index];
+    *out = AllocateText(name[3] == 'K' ? item.first.c_str() : item.second.c_str());
+    return true;
+  }
+  return false;
+}
+
+// hasNext on our iterator. True if answered.
+bool PlayerIdHasNext(uint64_t self, bool* answer) {
+  std::lock_guard<std::mutex> held(g_player_id_lock);
+  auto it = g_player_id_objects.find(self);
+  if (it == g_player_id_objects.end() || it->second.kind != PlayerIdObject::kIterator) return false;
+  *answer = it->second.index < it->second.items->size();
+  return true;
 }
 
 // What a method returning an integer should answer with. Zero is the default
@@ -1291,6 +1384,15 @@ void Handle(size_t index, Arm64Ctx* c) {
       // way instead, and answering it with a blank handle made every path the
       // engine asked for come back empty.
       const char* name = MethodName(c->x[2]);
+      // The player id map and its entry set, iterator and entries (see PlayerIdObject).
+      if (name) {
+        uint64_t answer = 0;
+        if (PlayerIdObjectCall(name, c->x[1], &answer)) {
+          NoteCalled(name);
+          c->x[0] = answer;
+          return;
+        }
+      }
       // getComponentId is the same question in a different vocabulary: the
       // Nimble bridge hands Java an object per registered component and asks
       // it back which component that was. A handle we made carries its own
@@ -1415,6 +1517,15 @@ void Handle(size_t index, Arm64Ctx* c) {
       // Only the va_list forms carry arguments we can walk; the varargs forms
       // spread theirs across registers we were not handed.
       const bool va = index == 62 || index == 142;
+      // Nimble storing an account id for getPlayerIdMap (see PlayerIdObject). Key and value are both strings.
+      if (name && va && strcmp(name, "setPlayerId") == 0) {
+        const std::vector<uint64_t> args = OwnedArgs(c);
+        if (!args.empty())
+          SetPlayerId(reinterpret_cast<const char*>(args[0]),
+                      args.size() > 1 ? reinterpret_cast<const char*>(args[1]) : "");
+        c->x[0] = 0;
+        return;
+      }
       // The write half of the preference store. Both arguments are handles we
       // made, so "the first two of ours, in order" is the key and the value.
       if (name && va &&
@@ -1548,6 +1659,14 @@ void Handle(size_t index, Arm64Ctx* c) {
       // "true" left every one of those opens failing, and a download loop
       // repeating forever with the server returning 200 each time.
       const char* name = MethodName(c->x[2]);
+      if (name && strcmp(name, "hasNext") == 0) {
+        bool more = false;
+        if (PlayerIdHasNext(c->x[1], &more)) {
+          NoteCalled(name);
+          c->x[0] = more ? 1 : 0;
+          return;
+        }
+      }
       if (name && strcmp(name, "mkdir") == 0) {
         NoteCalled(name);
         if (const uint64_t path = FirstOwnedArg(c)) {

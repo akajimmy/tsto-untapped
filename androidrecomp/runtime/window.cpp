@@ -183,6 +183,17 @@ bool Window::PumpEvents() {
           if (esc_quits) open = false;
           else ++back_requests_;
         }
+        // F11 toggles borderless fullscreen (local, 2026-12-01, Nick): SDL's FULLSCREEN_DESKTOP covers the monitor
+        // at its own resolution without a mode change; the size change that follows reaches the game the same way
+        // as a window resize (SDL_WINDOWEVENT_SIZE_CHANGED below), and F11 again puts the window back as it was.
+        if (e.key.keysym.sym == SDLK_F11 && !e.key.repeat) {
+          SDL_Window* w = static_cast<SDL_Window*>(window_);
+          const bool full = (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
+          const int rc = SDL_SetWindowFullscreen(w, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+          fprintf(stderr, "[window] +%.1fs F11: %s%s\n", ShimSecondsSinceLaunch(),
+                  full ? "windowed" : "borderless fullscreen", rc == 0 ? "" : " (SDL refused)");
+          fflush(stderr);
+        }
         break;
       case SDL_MOUSEBUTTONDOWN:
         if (e.button.button == SDL_BUTTON_LEFT) {

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <unordered_map>
 #include <functional>
 #include <set>
 #include <ctime>
@@ -697,6 +698,117 @@ void HudPressOverride(Arm64Ctx* c, uint64_t target) {
     arc_call_original(&t, base + 0x71bc4c);
   }
   fprintf(stderr, "[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
+}
+
+// Indicators follow the zoom (local, 2026-12-01, Nick: "keep the size of floating collect things relative to the
+// buildings"). The floating icons over buildings and characters (money ready, quest bubbles, job done) are
+// IndicatorItems (vtable 0x1a425d0, subclasses 0x1a426a0, 0x1a42770): UI containers (BGMenuContainer) children of a
+// BGMenuController, placed each frame in screen pixels, so they keep their screen size at any zoom. Found with run
+// ind3 (hardware watch on an item's x): IndicatorManager's update 0x12a9f08 calls 0x12a10f4 per item, which
+// projects the item's world anchor (0x105d7fc), takes the item's width (+0xb8) and height (+0xbc) and writes the
+// matrix translation directly (x at +0x14, y at +0x24): x = anchor x - w/2 (type +0x164 == 0) or - w/4 (other
+// types), y = anchor y - h; types 1, 28 and 44 are not offset. The game never sets their scale.
+// The manager is [game + 0x20] (Game_UpdateFrame_dt 0x9d4f70's x0); its items are the values (node +0x28) of a
+// std::map whose header is manager +0x28 and first node manager +0x30.
+// After the game's frame update, each item's matrix gets the scale s = zoom / reference (only below 1: zoomed in
+// they stay the game's size), and its translation moves so the anchor point stays where the game put it. The
+// matrix is row-major from +0x8 (m00 +0x8, m11 +0x1c); children are drawn through it, so the whole bubble scales.
+// ARC_INDICATOR_SCALE=0 turns this off; ARC_INDICATOR_ZOOM_REF (default 0.75, the game's starting zoom) is the zoom
+// at which they have the game's size.
+struct IndicatorFix {
+  float x, y, s;  // what was written last frame, so a frame the game skips is not offset twice
+};
+std::unordered_map<uint64_t, IndicatorFix> g_indicator_fix;
+
+void ScaleIndicators(uint64_t base, uint64_t game) {
+  static const float ref = [] {
+    const char* e = getenv("ARC_INDICATOR_ZOOM_REF");
+    const float v = e ? static_cast<float>(atof(e)) : 0.75f;
+    return v > 0.05f ? v : 0.75f;
+  }();
+  auto rd = [](uint64_t a) {
+    uint64_t v = 0;
+    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
+    return v;
+  };
+  const uint64_t cam_holder = rd(base + 0x1adfb90);
+  const uint64_t cam = rd(cam_holder ? cam_holder + 0xb8 : 0);
+  if (!cam || !ReadableHere(reinterpret_cast<const void*>(cam + 0x84), 4)) return;
+  float zoom = 0;
+  memcpy(&zoom, reinterpret_cast<const void*>(cam + 0x84), 4);
+  if (!(zoom > 0.01f && zoom < 10.f)) return;
+  const float s = zoom < ref ? zoom / ref : 1.f;
+  const uint64_t mgr = rd(game ? game + 0x20 : 0);
+  if (!mgr || !ReadableHere(reinterpret_cast<const void*>(mgr), 0x38)) return;
+  const uint64_t header = mgr + 0x28;
+  uint64_t node = rd(mgr + 0x30);
+  for (int guard = 0; node && node != header && guard < 4096; ++guard) {
+    const uint64_t item = rd(node + 0x28);
+    const uint64_t vt = rd(item);
+    if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) {
+      if (ReadableHere(reinterpret_cast<const void*>(item), 0x180)) {
+        float* m = reinterpret_cast<float*>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
+        const int32_t type = *reinterpret_cast<const int32_t*>(item + 0x164);
+        const int32_t w = *reinterpret_cast<const int32_t*>(item + 0xb8);
+        const int32_t h = *reinterpret_cast<const int32_t*>(item + 0xbc);
+        // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
+        // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
+        // area. They are left as the game has them.
+        if (w == 0 && h == 0) {
+          g_indicator_fix.erase(item);
+          goto next;
+        }
+        const bool unshifted = type == 1 || type == 28 || type == 44;
+        const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
+        const float offy = unshifted ? 0.f : static_cast<float>(h);
+        float sx = *reinterpret_cast<const float*>(item + 0x70), sy = *reinterpret_cast<const float*>(item + 0x74);
+        if (!(sx > 0.f)) sx = 1.f;
+        if (!(sy > 0.f)) sy = 1.f;
+        auto it = g_indicator_fix.find(item);
+        float gx = m[3], gy = m[7];  // the game's placement this frame
+        if (it != g_indicator_fix.end() && m[3] == it->second.x && m[7] == it->second.y) {
+          // Not moved by the game since our last write: undo our own shift first.
+          gx = m[3] - (1.f - it->second.s) * offx;
+          gy = m[7] - (1.f - it->second.s) * offy;
+        }
+        // At full size with nothing of ours to undo, the game's matrix is left as it is.
+        if (s != 1.f || it != g_indicator_fix.end()) {
+          m[0] = s * sx;
+          m[5] = s * sy;
+          m[3] = gx + (1.f - s) * offx;
+          m[7] = gy + (1.f - s) * offy;
+          g_indicator_fix[item] = {m[3], m[7], s};
+        }
+      }
+    }
+  next:
+    // The next node, as the game's own step 0x1456dc4 takes it: right child at +0, left at +8, parent at +0x10,
+    // the header (manager +0x28) as the end. (Run ind4 hung with a libc++-style walk: wrong layout.)
+    uint64_t x = node;
+    if (uint64_t r = rd(x)) {
+      x = r;
+      for (int g = 0; g < 4096; ++g) {
+        const uint64_t l = rd(x + 8);
+        if (!l) break;
+        x = l;
+      }
+    } else {
+      uint64_t y = rd(x + 0x10);
+      for (int g = 0; y && x == rd(y) && g < 4096; ++g) {
+        x = y;
+        y = rd(y + 0x10);
+      }
+      if (rd(x) != y) x = y;
+    }
+    node = x;
+  }
+  if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
+}
+
+void GameUpdateOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t game = c->x[0];
+  arc_call_original(c, target);
+  ScaleIndicators(c->image_base, game);
 }
 
 // The HUD's image provider (0x125c32c, reached through four vtables; returns the .rgb file name for a layer whose
@@ -2478,6 +2590,10 @@ int main(int argc, char** argv) {
       arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
       arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
       arc_register_override(ctx.image_base + 0x125c32c, HudImageOverride);
+      {
+        const char* is = getenv("ARC_INDICATOR_SCALE");
+        if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
+      }
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
         const uint64_t vt = strtoull(tm, &end, 16);
@@ -3526,6 +3642,83 @@ int main(int argc, char** argv) {
           }
 #endif
 #if defined(_WIN32)
+          if (a.rfind("vtfind=", 0) == 0) {
+            // vtfind=VTABLE[!watch] (local, 2026-12-01): live objects of a class (heap blocks whose first word is
+            // image base + VTABLE), each with the menu-element fields: translation +0x14 / +0x24, scale +0x70 /
+            // +0x74, drawable +0xd1, parent +0x80 and the parent's vtable. "!watch" also arms a hardware watch on
+            // the first object's x (+0x14, 4 bytes), whose writer is then reported with its call chain.
+            // "!watchnew" watches the first object that the previous vtfind did not list.
+            const bool watch_new = a.find("!watchnew") != std::string::npos;
+            const bool watch = !watch_new && a.find("!watch") != std::string::npos;
+            const uint64_t vt = strtoull(a.c_str() + 7, nullptr, 16);
+            uint64_t objs[64];
+            const int n = FindObjects(ctx.image_base + vt, objs, 64);
+            static std::set<uint64_t> seen_before;
+            if (watch_new) {
+              for (int i = 0; i < n; ++i)
+                if (!seen_before.count(objs[i])) {
+                  uint64_t at[1] = {objs[i] + 0x14};
+                  int len[1] = {4};
+                  fprintf(stderr, "[script] vtfind watch on new object %#llx x: %s\n",
+                          static_cast<unsigned long long>(objs[i]), ArmHwWatch(at, len, 1) ? "armed" : "FAILED");
+                  break;
+                }
+            }
+            seen_before.clear();
+            for (int i = 0; i < n; ++i) seen_before.insert(objs[i]);
+            for (int i = 0; i < n; ++i) {
+              const uint64_t o = objs[i];
+              float x = 0, y = 0, sx = 0, sy = 0;
+              uint64_t parent = 0, pvt = 0;
+              uint8_t draw = 0;
+              memcpy(&x, reinterpret_cast<const void*>(o + 0x14), 4);
+              memcpy(&y, reinterpret_cast<const void*>(o + 0x24), 4);
+              memcpy(&sx, reinterpret_cast<const void*>(o + 0x70), 4);
+              memcpy(&sy, reinterpret_cast<const void*>(o + 0x74), 4);
+              memcpy(&draw, reinterpret_cast<const void*>(o + 0xd1), 1);
+              memcpy(&parent, reinterpret_cast<const void*>(o + 0x80), 8);
+              if (parent && ReadableHere(reinterpret_cast<const void*>(parent), 8))
+                memcpy(&pvt, reinterpret_cast<const void*>(parent), 8);
+              float m00 = 0, m11 = 0;
+              int32_t type = 0, w = 0, h = 0;
+              memcpy(&m00, reinterpret_cast<const void*>(o + 0x8), 4);
+              memcpy(&m11, reinterpret_cast<const void*>(o + 0x1c), 4);
+              if (ReadableHere(reinterpret_cast<const void*>(o + 0x164), 4)) memcpy(&type, reinterpret_cast<const void*>(o + 0x164), 4);
+              memcpy(&w, reinterpret_cast<const void*>(o + 0xb8), 4);
+              memcpy(&h, reinterpret_cast<const void*>(o + 0xbc), 4);
+              fprintf(stderr, "[script] vtfind %#llx: %#llx pos %.1f,%.1f scale %.3f,%.3f matrix %.3f,%.3f size %dx%d "
+                      "type %d draw %u parent %#llx vt +%#llx\n",
+                      static_cast<unsigned long long>(vt), static_cast<unsigned long long>(o), x, y, sx, sy, m00, m11,
+                      w, h, type, draw, static_cast<unsigned long long>(parent),
+                      static_cast<unsigned long long>(pvt ? pvt - ctx.image_base : 0));
+              // Its children (element +0xe0 -> begin, end, as the UI dump reads them), one level.
+              uint64_t list = 0, cb = 0, ce = 0;
+              memcpy(&list, reinterpret_cast<const void*>(o + 0xe0), 8);
+              if (list && ReadableHere(reinterpret_cast<const void*>(list), 16)) {
+                memcpy(&cb, reinterpret_cast<const void*>(list), 8);
+                memcpy(&ce, reinterpret_cast<const void*>(list + 8), 8);
+              }
+              for (uint64_t at = cb; cb && at < ce && at < cb + 8 * 16; at += 8) {
+                uint64_t ch = 0, cvt = 0;
+                memcpy(&ch, reinterpret_cast<const void*>(at), 8);
+                if (!ch || !ReadableHere(reinterpret_cast<const void*>(ch), 0x80)) continue;
+                memcpy(&cvt, reinterpret_cast<const void*>(ch), 8);
+                const float* cm = reinterpret_cast<const float*>(ch + 8);
+                fprintf(stderr, "[script]     child %#llx vt +%#llx pos %.1f,%.1f matrix %.3f,%.3f scale %.3f,%.3f flags %#x\n",
+                        static_cast<unsigned long long>(ch), static_cast<unsigned long long>(cvt - ctx.image_base),
+                        cm[3], cm[7], cm[0], cm[5], *reinterpret_cast<const float*>(ch + 0x70),
+                        *reinterpret_cast<const float*>(ch + 0x74), *reinterpret_cast<const uint32_t*>(ch + 0xb0));
+              }
+            }
+            fprintf(stderr, "[script] vtfind %#llx: %d objects\n", static_cast<unsigned long long>(vt), n);
+            if (watch && n) {
+              uint64_t at[1] = {objs[0] + 0x14};
+              int len[1] = {4};
+              fprintf(stderr, "[script] vtfind watch on %#llx: %s\n", static_cast<unsigned long long>(at[0]),
+                      ArmHwWatch(at, len, 1) ? "armed" : "FAILED");
+            }
+            return true;
+          }
           if (a.rfind("arenawatch=", 0) == 0 && mgr) {
             // Hardware watch on a menu's element-block cursor (pool entry +8): whatever builds elements into
             // the menu (a store page switch, say) shows up with its call chain.

@@ -805,6 +805,14 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
   if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
 }
 
+// GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
+// vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (local, 2026-12-01).
+std::atomic<uint64_t> g_building_state{0};
+void BuildingStateUpdateOverride(Arm64Ctx* c, uint64_t target) {
+  g_building_state.store(c->x[0]);
+  arc_call_original(c, target);
+}
+
 void GameUpdateOverride(Arm64Ctx* c, uint64_t target) {
   const uint64_t game = c->x[0];
   arc_call_original(c, target);
@@ -2593,6 +2601,7 @@ int main(int argc, char** argv) {
       {
         const char* is = getenv("ARC_INDICATOR_SCALE");
         if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
+        arc_register_override(ctx.image_base + 0x805a04, BuildingStateUpdateOverride);
       }
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
@@ -2698,10 +2707,43 @@ int main(int argc, char** argv) {
             }
             return out;
           }();
+          // The building panel (menu 19, eMenu_Status: a building's name, job and timer, shown while a building is
+          // selected) sits beside the HUD instead of hiding it, so the game never re-lays the HUD out when it closes
+          // (Nick, 2026-12-01: maximize or F11 with it up left the panel without its middle, the task list empty
+          // and the HUD off the edges until the next resize). The game shows it as ShowMenu(manager, 19, provider,
+          // 0, 0, 0) (GameState_BuildingSelected 0x801f30) and keeps the building's data in the menu itself
+          // (0xc28c50: +0x4c0, +0x4c8), so it is hidden here, the HUD re-laid out, and it is shown again the same
+          // way with the provider it had: built afresh at the new size. ARC_PANEL_RESHOW=0 goes back to deferring.
+          static const bool panel_reshow = [] {
+            const char* e = getenv("ARC_PANEL_RESHOW");
+            return !(e && *e == '0');
+          }();
+          uint64_t panel_provider = 0;
+          bool panel_open = false;
           for (const Shown& s : shown) {
             if (s.id == 2) handler = s.provider;
             if (hud_family(s.id)) any_hud = true;
-            else if (std::find(ignore_ids.begin(), ignore_ids.end(), s.id) == ignore_ids.end()) other = s.id;
+            else if (panel_reshow && s.id == 19) {
+              panel_open = true;
+              panel_provider = s.provider;
+            } else if (std::find(ignore_ids.begin(), ignore_ids.end(), s.id) == ignore_ids.end()) other = s.id;
+          }
+          // Run rz4: hiding and re-showing menu 19 from here crashed the next frame -- the state keeps a list of the
+          // panel's rows (+0x228 / +0x230) that the hide freed. The game has its own refresh for this: when the
+          // state's byte +0x2d5 is set, its update (method 7, 0x805a04) closes any popup (0xbc31a0) and calls the
+          // panel builder 0x801f30(state, mode +0x2b4), which hides menu 19, rebuilds the rows and shows it again.
+          // So the byte is set here and the game rebuilds the panel at the new size on the next frame.
+          bool panel_hidden = false;
+          if (other < 0 && panel_open && any_hud && handler) {
+            const uint64_t st = g_building_state.load();
+            uint64_t svt = 0;
+            if (st && ReadableHere(reinterpret_cast<const void*>(st), 0x2d8)) memcpy(&svt, reinterpret_cast<const void*>(st), 8);
+            if (svt == ctx.image_base + 0x19ed378) {
+              *reinterpret_cast<uint8_t*>(st + 0x2d5) = 1;
+              panel_hidden = true;
+            }
+            fprintf(stderr, "[window] building panel (menu 19): %s\n",
+                    panel_hidden ? "refresh requested from GameState_BuildingSelected (+0x2d5)" : "state not found, left as is");
           }
           // With any other menu up (a popup, the store, a dialog) nothing is touched: the HUD handler keeps the
           // HUD hidden while it is open and re-shows it, freshly laid out, when it closes (run pp1). Hiding and
@@ -2848,6 +2890,7 @@ int main(int argc, char** argv) {
             rd8(base + 0x1ae0128, &mgr);
             for (const Shown& s : shown) {
               if (hud_family(s.id)) continue;  // the HUD is re-laid out by the game (above, or when menus close)
+              if (panel_hidden && s.id == 19) continue;  // the game rebuilds the building panel next frame
               // The store (CustomStoreMenus, vtable 0x1a08098) draws its card pages from code, which this rule
               // cannot move (the strip spilled out of the frame). The game re-lays the whole store out on every
               // tab switch with its page-open routine 0xc00400(store, page id +0x2e0, page data +0x2f8): close
@@ -3602,11 +3645,86 @@ int main(int argc, char** argv) {
             }
             return true;
           }
+          if (a.rfind("move=", 0) == 0) {
+            // move=XxY (local, 2026-12-01): the finger, held by an earlier press=, moves there (a drag pans the town).
+            int tx = 0, ty = 0;
+            sscanf(a.c_str() + 5, "%dx%d", &tx, &ty);
+            const bool ok = call(moved, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty), 0});
+            if (!ok) alive = false;
+            return true;
+          }
           if (a.rfind("press=", 0) == 0 || a.rfind("release=", 0) == 0) {
             const bool down = a[0] == 'p';
             int tx = 0, ty = 0;
             sscanf(a.c_str() + (down ? 6 : 8), "%dx%d", &tx, &ty);
             const bool ok = call(down ? pressed : released, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty), 0});
+            if (!ok) alive = false;
+            return true;
+          }
+          if (a.rfind("selectbuilding=", 0) == 0) {
+            // selectbuilding=N (local, 2026-12-01): select the Nth live BuildingInstance (heap order, vtable
+            // 0x1a3afb0) the game's own way: GotoBuildingSelectedCallback's method 2 (0xfe94d8), which reads only
+            // its building at +0x28, fetches GameState_BuildingSelected, fills its building and skin and switches
+            // state. A stand-in callback object carries the building. Taps on a building were unreliable (money
+            // or dropped rewards on it get collected instead).
+            // selectbuilding=NAME picks by name instead: the building's virtual method +0x48 returns the name the
+            // game logs ("Building Selected: %s" in SetSelectedBuilding 0x80e4c8).
+            const std::string arg = a.substr(15);
+            const bool by_name = !arg.empty() && !isdigit(static_cast<unsigned char>(arg[0]));
+            int want = by_name ? -1 : atoi(arg.c_str());
+            static uint64_t objs[4096];
+            const int n = FindObjects(ctx.image_base + 0x1a3afb0, objs, 4096);
+            for (int i = 0; by_name && i < n && want < 0; ++i) {
+              uint64_t vt = 0, fn = 0;
+              memcpy(&vt, reinterpret_cast<const void*>(objs[i]), 8);
+              if (vt) memcpy(&fn, reinterpret_cast<const void*>(vt + 0x48), 8);
+              if (!fn) continue;
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = objs[i];
+              EntryCall nc{};
+              call_guest(fn, &nc);
+              const char* nm = reinterpret_cast<const char*>(ctx.x[0]);
+              if (nc.rc == 0 && nm && ReadableHere(nm, 1) && arg == nm) want = i;
+            }
+            if (want < 0 || want >= n) {
+              fprintf(stderr, "[script] selectbuilding %d: only %d buildings found\n", want, n);
+              return true;
+            }
+            static uint64_t stand_in[8];
+            memset(stand_in, 0, sizeof(stand_in));
+            stand_in[0] = ctx.image_base + 0x1a21b70;  // GotoBuildingSelectedCallback's vtable, for anyone who looks
+            stand_in[5] = objs[want];                  // +0x28: the building
+            // A plain guest call (x0 = the object), not the JNI-style call above (that one puts the JNI env and
+            // object in x0 / x1).
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = reinterpret_cast<uint64_t>(stand_in);
+            EntryCall sc{};
+            call_guest(ctx.image_base + 0xfe94d8, &sc);
+            const bool ok = sc.rc == 0;
+            fprintf(stderr, "[script] selectbuilding %d of %d (%#llx): %s\n", want, n,
+                    static_cast<unsigned long long>(objs[want]), ok ? "done" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
+          if (a == "backifmenu") {
+            // backifmenu (local, 2026-12-01): Back only while a screen other than the HUD family (2, 3, 24, 25, 71,
+            // 75) and the event hub (99) is showing, so a run can clear whatever popups it starts with (they vary:
+            // daily reminders, quest panels) without opening Quit Game in town. Repeat it a few times.
+            int open = -1;
+            for (int id = 0; mgr && id <= 0x9a && open < 0; ++id) {
+              if (id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 || id == 99) continue;
+              uint64_t m = 0;
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+              if (m && *reinterpret_cast<const uint8_t*>(m + 0xa5)) open = id;
+            }
+            if (open < 0) {
+              fprintf(stderr, "[script] backifmenu: only the HUD is showing, nothing sent\n");
+              return true;
+            }
+            const bool ok = key_pressed && key_released && call(key_pressed, {4}) && call(key_released, {4});
+            fprintf(stderr, "[script] backifmenu: menu %d open, Back %s\n", open, ok ? "sent" : "FAILED");
             if (!ok) alive = false;
             return true;
           }
@@ -3712,8 +3830,11 @@ int main(int argc, char** argv) {
             }
             fprintf(stderr, "[script] vtfind %#llx: %d objects\n", static_cast<unsigned long long>(vt), n);
             if (watch && n) {
-              uint64_t at[1] = {objs[0] + 0x14};
-              int len[1] = {4};
+              // "!watch@OFF" (hex) watches 8 bytes at that offset instead of x.
+              const size_t atpos = a.find("!watch@");
+              const uint64_t off = atpos != std::string::npos ? strtoull(a.c_str() + atpos + 7, nullptr, 16) : 0x14;
+              uint64_t at[1] = {objs[0] + off};
+              int len[1] = {atpos != std::string::npos ? 8 : 4};
               fprintf(stderr, "[script] vtfind watch on %#llx: %s\n", static_cast<unsigned long long>(at[0]),
                       ArmHwWatch(at, len, 1) ? "armed" : "FAILED");
             }

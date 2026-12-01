@@ -3210,6 +3210,20 @@ int main(int argc, char** argv) {
           window.SetZoomLimit(at);
         }
       }
+      // The game's keyboard (local, 2026-12-01; CODE-MAP "Text entry"): the JNI layer notes ScorpioJNI.showKeyboard;
+      // the window then collects typing, and each change goes to the game the way Android's text field sends it,
+      // through the native ScorpioJNI.setText(env, class, String). Only the length is logged (it may be an email).
+      {
+        static const uint64_t set_text = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_setText");
+        std::string initial;
+        if (arc::ShimTakeKeyboardRequest(&initial)) window.StartTextEntry(initial);
+        std::string text;
+        if (alive && set_text && window.TakeTextChanged(&text)) {
+          alive = call(set_text, {arc_jni_string(text.c_str())});
+          fprintf(stderr, "[keyboard] text handed to the game (%zu characters)%s\n", text.size(), alive ? "" : ": FAILED");
+        }
+        window.TakeTextEnded();
+      }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
         const uint64_t x = static_cast<uint32_t>(p.x);
@@ -3833,6 +3847,16 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[script] selectbuilding %d of %d (%#llx): %s\n", want, n,
                     static_cast<unsigned long long>(objs[want]), ok ? "done" : "FAILED");
             if (!ok) alive = false;
+            return true;
+          }
+          if (a.rfind("type=", 0) == 0 || a == "typeenter") {
+            // type=TEXT / typeenter (local, 2026-12-01): text and Enter into the window's text entry, as if typed
+            // (only while the game's keyboard is up). Commas cannot appear in TEXT (they separate steps).
+            const bool active = window.TextEntryActive();
+            if (a == "typeenter") window.TypeEnter();
+            else window.TypeText(a.substr(5));
+            fprintf(stderr, "[script] %s: %s\n", a == "typeenter" ? "typeenter" : "type",
+                    active ? "done" : "no text entry open");
             return true;
           }
           if (a.rfind("gotostate=", 0) == 0) {

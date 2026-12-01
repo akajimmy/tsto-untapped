@@ -1461,6 +1461,28 @@ void Handle(size_t index, Arm64Ctx* c) {
         c->x[0] = 0;
         return;
       }
+      // The game's on-screen keyboard (local, 2026-12-01): ScorpioJNI.showKeyboard(int, int, int, String, String,
+      // String, int, int). On Android Java opens a text field and hands every change back through the native
+      // ScorpioJNI.setText; here the host opens text entry in the window and does the same (arc_boot). The first
+      // string argument is the field's current text.
+      if (name && strcmp(name, "showKeyboard") == 0) {
+        const char* initial = "";
+        if (va) {
+          const std::vector<uint64_t> args = OwnedArgs(c);
+          // The strings are the label ("Email"), one empty on the login screen, and the field's current text
+          // (run kb10: reopening the field after typing passed the typed text third).
+          if (args.size() > 2) initial = reinterpret_cast<const char*>(args[2]);
+          // ARC_KEYBOARD_TRACE=1 (tests only: a field may hold personal text) prints every string argument.
+          if (getenv("ARC_KEYBOARD_TRACE"))
+            for (size_t i = 0; i < args.size(); ++i)
+              fprintf(stderr, "[keyboard]   string %zu: \"%.60s\"\n", i, reinterpret_cast<const char*>(args[i]));
+        }
+        arc::ShimNoteKeyboardRequest(initial);
+        fprintf(stderr, "[keyboard] the game asked for its keyboard (%s form, field holds %zu characters)\n",
+                va ? "va_list" : "varargs", strlen(initial));
+        c->x[0] = 0;
+        return;
+      }
       if (name && va && IsLogMethod(name)) {
         // Every string argument, not just the first. A logger that takes a
         // title and a message puts the title first, so printing one argument

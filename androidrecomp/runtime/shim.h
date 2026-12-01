@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 namespace arc {
 
@@ -87,6 +88,12 @@ long ShimSavesStarted();  // "Server save on thread!" -- a save in flight when s
 // The same, for the title screen's FrontEndState_TapToContinue (ARC_AUTO_CONTINUE in arc_boot).
 void ShimNoteTapToContinue();
 bool ShimTapToContinueSeen();
+// Text entry (local, 2026-12-01): the game asked Java for its on-screen keyboard (static ScorpioJNI.showKeyboard,
+// signature (IIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;II)V; the first string is the field's current
+// text). Noted by the JNI layer; the host takes it and opens text entry in the window, then hands each change back
+// through the game's native ScorpioJNI.setText, as Android's text field does.
+void ShimNoteKeyboardRequest(const char* initial);
+bool ShimTakeKeyboardRequest(std::string* initial);
 
 // The float-taking and float-returning imports, bound as context-taking
 // natives because the integer bridge cannot pass or return an FP register.

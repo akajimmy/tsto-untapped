@@ -845,6 +845,22 @@ void ShimCurrentStage(char* out, size_t n) {
 }
 std::atomic<bool> g_tap_to_continue{false};
 void ShimNoteTapToContinue() { g_tap_to_continue.store(true); }
+// The game's keyboard request (local, 2026-12-01), from the JNI layer to the host's frame loop.
+std::mutex g_keyboard_mu;
+bool g_keyboard_requested = false;
+std::string g_keyboard_initial;
+void ShimNoteKeyboardRequest(const char* initial) {
+  std::lock_guard<std::mutex> held(g_keyboard_mu);
+  g_keyboard_requested = true;
+  g_keyboard_initial = initial ? initial : "";
+}
+bool ShimTakeKeyboardRequest(std::string* initial) {
+  std::lock_guard<std::mutex> held(g_keyboard_mu);
+  if (!g_keyboard_requested) return false;
+  g_keyboard_requested = false;
+  if (initial) *initial = g_keyboard_initial;
+  return true;
+}
 bool ShimTapToContinueSeen() { return g_tap_to_continue.load(); }
 
 void ShimStopLeaking() {

@@ -29,6 +29,26 @@ constexpr int kPinchStep = 15;
 constexpr int kPinchMinHalf = 40;
 }  // namespace
 
+void Window::StartTextEntry(const std::string& initial) {
+  text_ = initial;
+  text_active_ = true;
+  text_changed_ = false;
+  text_ended_ = false;
+  SDL_StartTextInput();
+  fprintf(stderr, "[keyboard] +%.1fs text entry on (type, Backspace, Ctrl+V; Enter or Escape ends it)\n",
+          ShimSecondsSinceLaunch());
+  fflush(stderr);
+}
+
+void Window::EndTextEntry() {
+  if (!text_active_) return;
+  text_active_ = false;
+  text_ended_ = true;
+  SDL_StopTextInput();
+  fprintf(stderr, "[keyboard] +%.1fs text entry off (%zu characters)\n", ShimSecondsSinceLaunch(), text_.size());
+  fflush(stderr);
+}
+
 void Window::EndPinch() {
   if (!pinch_active_) return;
   pinch_active_ = false;
@@ -171,7 +191,35 @@ bool Window::PumpEvents() {
           open = false;
         }
         break;
+      case SDL_TEXTINPUT:
+        // Typed text while the game's keyboard is up (local, 2026-12-01), UTF-8.
+        if (text_active_) {
+          text_ += e.text.text;
+          text_changed_ = true;
+        }
+        break;
       case SDL_KEYDOWN:
+        // While the game's keyboard is up: Backspace deletes a character (a whole UTF-8 sequence), Ctrl+V pastes,
+        // Enter ends entry, Escape ends it too and is not sent as Back.
+        if (text_active_) {
+          const SDL_Keycode k = e.key.keysym.sym;
+          if (k == SDLK_BACKSPACE && !text_.empty()) {
+            size_t n = text_.size() - 1;
+            while (n > 0 && (static_cast<unsigned char>(text_[n]) & 0xC0) == 0x80) --n;
+            text_.erase(n);
+            text_changed_ = true;
+          } else if (k == SDLK_v && (e.key.keysym.mod & KMOD_CTRL)) {
+            if (char* clip = SDL_GetClipboardText()) {
+              for (const char* p = clip; *p; ++p)
+                if (*p != '\r' && *p != '\n') text_ += *p;
+              SDL_free(clip);
+              text_changed_ = true;
+            }
+          } else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_ESCAPE) && !e.key.repeat) {
+            EndTextEntry();
+          }
+          if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE || k == SDLK_RETURN || k == SDLK_KP_ENTER) break;
+        }
         // Escape is Android's Back key (local, 2026-11-30): the host sends it to the game, which closes the
         // open screen or popup and, in town, asks "Do you want to leave the game?" itself. ARC_ESC_QUITS=1
         // keeps the old behaviour (Escape closes the window at once).
@@ -196,6 +244,9 @@ bool Window::PumpEvents() {
         }
         break;
       case SDL_MOUSEBUTTONDOWN:
+        // A click ends text entry, as a tap away from the field hides Android's keyboard; the text already went
+        // to the game. A tap on a field makes the game ask for the keyboard again.
+        if (text_active_) EndTextEntry();
         if (e.button.button == SDL_BUTTON_LEFT) {
           // A real press arriving mid-wheel-drag has to end that drag first.
           // The engine tracks one finger: two presses with no release between

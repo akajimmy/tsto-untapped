@@ -53,6 +53,26 @@ class Window {
   void SetWheelStore(bool store) { wheel_store_ = store; }
   int TakeStoreNotches() { const int n = store_notches_; store_notches_ = 0; return n; }
 
+  // Text entry (local, 2026-12-01): the game asked for its keyboard. Typed characters, Backspace and Ctrl+V go into
+  // the text; Enter ends entry, Escape ends it too (and is not sent as Back while typing). The host reads the text
+  // after each change and hands it to the game.
+  void StartTextEntry(const std::string& initial);
+  bool TextEntryActive() const { return text_active_; }
+  bool TakeTextChanged(std::string* text) {
+    if (!text_changed_) return false;
+    text_changed_ = false;
+    *text = text_;
+    return true;
+  }
+  bool TakeTextEnded() { const bool e = text_ended_; text_ended_ = false; return e; }
+  // For test scripts: text arriving as if typed, and Enter.
+  void TypeText(const std::string& s) {
+    if (!text_active_) return;
+    text_ += s;
+    text_changed_ = true;
+  }
+  void TypeEnter() { EndTextEntry(); }
+
   // Drains the event queue. Returns false once the user has asked to close,
   // which is the host's cue to call the engine's destroy path.
   bool PumpEvents();
@@ -132,6 +152,9 @@ class Window {
   bool pinch_active_ = false;
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;
   void EndPinch();
+  bool text_active_ = false, text_changed_ = false, text_ended_ = false;
+  std::string text_;
+  void EndTextEntry();
 };
 
 }  // namespace arc

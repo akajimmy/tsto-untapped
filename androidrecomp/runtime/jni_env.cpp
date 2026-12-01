@@ -1489,9 +1489,16 @@ void Handle(size_t index, Arm64Ctx* c) {
         // prints the category and throws the line away -- which is how the
         // Nimble SDK's entire diagnostic stream arrived as the word
         // "NexusService", repeated.
+        // Each argument is cut at 400 characters, which keeps the log readable but drops the body of every
+        // HTTP response Nimble dumps. ARC_GAME_LOG_FULL=1 prints them whole (local, 2026-12-01: needed to see
+        // Project Springfield's tokeninfo reply; the log then holds tokens, so it stays on this machine).
+        static const int limit = [] {
+          const char* e = getenv("ARC_GAME_LOG_FULL");
+          return e && *e && *e != '0' ? 1 << 20 : 400;
+        }();
         bool any = false;
         for (uint64_t arg : OwnedArgs(c)) {
-          fprintf(stderr, any ? "  %.400s" : "[game] %.400s",
+          fprintf(stderr, any ? "  %.*s" : "[game] %.*s", limit,
                   reinterpret_cast<const char*>(arg));
           // The game's own "town is loaded" line (SetNextState <GameState> ... Load Completed), which is
           // what ARC_LEAK_AFTER_LOAD keys off (local, 2026-11-30).

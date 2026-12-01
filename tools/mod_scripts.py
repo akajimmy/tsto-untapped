@@ -240,10 +240,15 @@ def write_package(src, out_root, changed, added):
 
 
 def main():
-    if len(sys.argv) != 2:
+    # mod_scripts.py OVERLAY [--store-settings]: the store sort / filter cards only with --store-settings, so the
+    # overlay that play-native.cmd uses (mods\overlay) stays matched to the stable build until a build that reads
+    # the variables is promoted; tests use mods\overlay-test with the flag.
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    store_settings = "--store-settings" in sys.argv
+    if len(args) != 1:
         print(__doc__)
         return 2
-    out_root = sys.argv[1]
+    out_root = args[0]
     scripts = glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*"))
     menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
     assert len(scripts) == 1 and len(menu) == 1, (scripts, menu)
@@ -257,6 +262,9 @@ def main():
     changed = {"mainhud.mnt": hud}
     # Store sort / filter cards in the store's Settings category (see STORE_SETTINGS).
     rd = lambda n: zin.read(n).decode("utf-8")
+    if not store_settings:
+        write_package(scripts[0], out_root, changed, {"mod_zoombar.rgb": png_to_rgb(art)})
+        return 0
     changed["miscscripts.xml"] = mod_miscscripts(rd("miscscripts.xml")).encode("utf-8")
     changed["specialevents.xml"] = mod_specialevents(rd("specialevents.xml")).encode("utf-8")
     base = "storemenu_perm_settings.xml"

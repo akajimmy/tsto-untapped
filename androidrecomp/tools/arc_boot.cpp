@@ -822,6 +822,26 @@ uint64_t StoreSortKey(Arm64Ctx* c, uint64_t card, int mode) {
   return (g << 48) | (v & 0xffffffffffffull);
 }
 
+// A game script variable's value (2026-12-01), read the way the game's own setVariable action computes a value:
+// the expression evaluator 0xe2e820(evaluator = global 0x1ae04f8, expression string, context 0) returns a double in
+// d0. The string is the game's small string object (SetVariableAction's fields, constructor 0xfb0e34): a char
+// pointer at +0, a flag byte at +8, an inline buffer from +9; the pointer here goes straight to the name. A variable
+// that was never set evaluates to 0. Returns fallback when the evaluator is not there yet.
+double GameVar(Arm64Ctx* c, const char* name, double fallback) {
+  const uint64_t base = c->image_base;
+  uint64_t ev = 0;
+  if (ReadableHere(reinterpret_cast<const void*>(base + 0x1ae04f8), 8)) memcpy(&ev, reinterpret_cast<const void*>(base + 0x1ae04f8), 8);
+  if (!ev) return fallback;
+  struct { uint64_t ptr; uint8_t flag; char buf[15]; } s{};
+  s.ptr = reinterpret_cast<uint64_t>(name);
+  Arm64Ctx t = *c;
+  t.x[0] = ev;
+  t.x[1] = reinterpret_cast<uint64_t>(&s);
+  t.x[2] = 0;
+  arc_call_original(&t, base + 0xe2e820);
+  return t.q[0].f64[0];
+}
+
 // The store's display-list builder (0x99d1b8, made overridable by tools\direct_hooks.txt; jumped to from 0x8fd698
 // in show_category). Pass-through for now; ARC_TRACE_STORE_BUILD=1 logs each call: its first arguments and the
 // current category's card count before and after (the store object is global 0x1ae47e0, its category +0x1a8,
@@ -840,13 +860,36 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
   arc_call_original(c, target);
   // Sort (Nick's MuMu sort): ARC_STORE_SORT = cheap (default: cash, donuts, level-locked, quest-locked, each low
   // to high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
-  static const int sort_mode = [] {
+  static const int env_sort_mode = [] {
     const char* e = getenv("ARC_STORE_SORT");
     if (!e) return 2;
     if (strcmp(e, "expensive") == 0) return 1;
     if (strcmp(e, "cheap") == 0) return 2;
     return 0;
   }();
+  // The store's Settings page (placeholder controls, 2026-12-01): cards added by tools\mod_scripts.py flip the game
+  // script variables MOD_StoreSortOff, MOD_StoreSortExpensive, MOD_StoreHideLocked and MOD_StoreHideDonuts with the
+  // game's own setVariable action; they are read here with GameVar on every category page (not the front page).
+  // A variable that is 0 (or was never set) leaves the ARC_STORE_* setting as it is.
+  const bool page = a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x70), 4) && *reinterpret_cast<const int32_t*>(a0 + 0x70) != 0;
+  int sort_mode = env_sort_mode;
+  bool var_hide_locked = false, var_no_donuts = false;
+  if (page) {
+    const bool off = GameVar(c, "MOD_StoreSortOff", 0) != 0;
+    const bool expensive = GameVar(c, "MOD_StoreSortExpensive", 0) != 0;
+    var_hide_locked = GameVar(c, "MOD_StoreHideLocked", 0) != 0;
+    var_no_donuts = GameVar(c, "MOD_StoreHideDonuts", 0) != 0;
+    if (off) sort_mode = 0;
+    else if (expensive) sort_mode = 1;
+    static int last = -1;
+    const int now = sort_mode | (var_hide_locked ? 4 : 0) | (var_no_donuts ? 8 : 0);
+    if (now != last) {
+      fprintf(stderr, "[store] settings: sort %s, hide locked %s, hide donut items %s\n",
+              sort_mode == 0 ? "off" : sort_mode == 1 ? "expensive" : "cheap", var_hide_locked ? "on" : "off",
+              var_no_donuts ? "on" : "off");
+      last = now;
+    }
+  }
   // An explicit target (a quest's "Do It", 2026-12-01 crash): the builder's second argument is the store's pending
   // request; when it names this category (request +0x40 == category), the builder's 0x99f3a8 finds the requested
   // item and sets the focus to its position, and the defaults are skipped (0x99eb50 .. 0x99ec10). Measured (runs rq1,
@@ -864,8 +907,10 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
   // Filters (Nick's MuMu filters), off by default: ARC_STORE_HIDE_LOCKED=1 drops level- and quest-locked cards
   // (sort groups 2 and 3), ARC_STORE_NO_DONUTS=1 drops cards priced in donuts. The list is shortened in place (its
   // end pointer, +0x20, moved down; the storage is the game's and stays as it is).
-  static const bool hide_locked = getenv("ARC_STORE_HIDE_LOCKED") && *getenv("ARC_STORE_HIDE_LOCKED") == '1';
-  static const bool no_donuts = getenv("ARC_STORE_NO_DONUTS") && *getenv("ARC_STORE_NO_DONUTS") == '1';
+  static const bool env_hide_locked = getenv("ARC_STORE_HIDE_LOCKED") && *getenv("ARC_STORE_HIDE_LOCKED") == '1';
+  static const bool env_no_donuts = getenv("ARC_STORE_NO_DONUTS") && *getenv("ARC_STORE_NO_DONUTS") == '1';
+  const bool hide_locked = env_hide_locked || var_hide_locked;
+  const bool no_donuts = env_no_donuts || var_no_donuts;
   if ((sort_mode || hide_locked || no_donuts) && a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x18), 0x60) &&
       *reinterpret_cast<const int32_t*>(a0 + 0x70) != 0) {
     const uint64_t b = rd(a0 + 0x18), e = rd(a0 + 0x20);
@@ -3404,6 +3449,29 @@ int main(int argc, char** argv) {
           memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
           if (a.rfind("mark=", 0) == 0) {
             fprintf(stderr, "[mark] frame %ld %s\n", frames + 1, a.c_str() + 5);
+            return true;
+          }
+          if (a == "storeelems" && mgr) {
+            // storeelems (test tooling, 2026-12-01): the store menu's (91) main-page elements by name-list index
+            // (StoreMenusNameList.txt, "Objects: 146"): table [menu +0x1f8] + 8 x index. Prints the element,
+            // its vtable (image offset), screen x / y (+0x14 / +0x24), drawable byte +0xd1, type flags +0xb0, id +0x90.
+            uint64_t m = 0, tab = 0, page = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+            if (m && ReadableHere(reinterpret_cast<const void*>(m + 0x1f8), 8)) memcpy(&tab, reinterpret_cast<const void*>(m + 0x1f8), 8);
+            page = tab;  // element i at [menu +0x1f8] + 8 x i (the builder stores index 30 at +0xf0)
+            fprintf(stderr, "[storeelems] menu %#llx table %#llx page %#llx\n", (unsigned long long)m, (unsigned long long)tab, (unsigned long long)page);
+            for (int i = 0; page && i < 146; ++i) {
+              uint64_t e = 0, vt = 0, id = 0;
+              if (!ReadableHere(reinterpret_cast<const void*>(page + 8 * i), 8)) break;
+              memcpy(&e, reinterpret_cast<const void*>(page + 8 * i), 8);
+              if (!e || !ReadableHere(reinterpret_cast<const void*>(e), 0xe0)) { fprintf(stderr, "[storeelems] %3d -\n", i); continue; }
+              memcpy(&vt, reinterpret_cast<const void*>(e), 8);
+              memcpy(&id, reinterpret_cast<const void*>(e + 0x90), 8);
+              fprintf(stderr, "[storeelems] %3d %#llx vt %#llx x %.0f y %.0f draw %u flags %#x id %#llx\n", i,
+                      (unsigned long long)e, (unsigned long long)(vt - ctx.image_base), *reinterpret_cast<const float*>(e + 0x14),
+                      *reinterpret_cast<const float*>(e + 0x24), *reinterpret_cast<const uint8_t*>(e + 0xd1),
+                      *reinterpret_cast<const uint32_t*>(e + 0xb0), (unsigned long long)id);
+            }
             return true;
           }
           if (a.rfind("press=", 0) == 0 || a.rfind("release=", 0) == 0) {

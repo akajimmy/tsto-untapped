@@ -3148,8 +3148,18 @@ int main(int argc, char** argv) {
             const char* comma = strchr(p, ',');
             const std::string item(p, comma ? comma - p : strlen(p));
             const size_t colon = item.find(':');
-            if (colon != std::string::npos)
-              out.push_back({strtol(item.c_str(), nullptr, 10), item.substr(colon + 1)});
+            if (colon != std::string::npos) {
+              const long f = strtol(item.c_str(), nullptr, 10);
+              const std::string act = item.substr(colon + 1);
+              // tap=XxY (test tooling, 2026-12-01): press at X,Y (window pixels) on this frame, release two
+              // frames later, like _run.cmd's taps but without its command-line length limit (long soaks).
+              if (act.rfind("tap=", 0) == 0) {
+                out.push_back({f, "press=" + act.substr(4)});
+                out.push_back({f + 2, "release=" + act.substr(4)});
+              } else {
+                out.push_back({f, act});
+              }
+            }
             p = comma ? comma + 1 : p + strlen(p);
           }
           return out;
@@ -3394,6 +3404,14 @@ int main(int argc, char** argv) {
           memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
           if (a.rfind("mark=", 0) == 0) {
             fprintf(stderr, "[mark] frame %ld %s\n", frames + 1, a.c_str() + 5);
+            return true;
+          }
+          if (a.rfind("press=", 0) == 0 || a.rfind("release=", 0) == 0) {
+            const bool down = a[0] == 'p';
+            int tx = 0, ty = 0;
+            sscanf(a.c_str() + (down ? 6 : 8), "%dx%d", &tx, &ty);
+            const bool ok = call(down ? pressed : released, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty), 0});
+            if (!ok) alive = false;
             return true;
           }
           if (a == "back" || a.rfind("key=", 0) == 0) {

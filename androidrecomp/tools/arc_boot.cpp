@@ -3645,11 +3645,17 @@ int main(int argc, char** argv) {
             }
             return true;
           }
+          // Where the scripted finger is, for move= (the game's touch move takes x, y, from x, from y, finger id,
+          // as the window's own pointer path passes them).
+          static int finger_x = 0, finger_y = 0;
           if (a.rfind("move=", 0) == 0) {
             // move=XxY (local, 2026-12-01): the finger, held by an earlier press=, moves there (a drag pans the town).
             int tx = 0, ty = 0;
             sscanf(a.c_str() + 5, "%dx%d", &tx, &ty);
-            const bool ok = call(moved, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty), 0});
+            const bool ok = call(moved, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty),
+                                         static_cast<uint64_t>(finger_x), static_cast<uint64_t>(finger_y), 0});
+            finger_x = tx;
+            finger_y = ty;
             if (!ok) alive = false;
             return true;
           }
@@ -3657,6 +3663,8 @@ int main(int argc, char** argv) {
             const bool down = a[0] == 'p';
             int tx = 0, ty = 0;
             sscanf(a.c_str() + (down ? 6 : 8), "%dx%d", &tx, &ty);
+            finger_x = tx;
+            finger_y = ty;
             const bool ok = call(down ? pressed : released, {static_cast<uint64_t>(tx), static_cast<uint64_t>(ty), 0});
             if (!ok) alive = false;
             return true;
@@ -3751,6 +3759,13 @@ int main(int argc, char** argv) {
               fprintf(stderr, "[script] sprite node %#llx: %lld positions, capacity %lld (storage %#llx)\n",
                       static_cast<unsigned long long>(nodes[i]), static_cast<long long>((v[1] - v[0]) / 12),
                       static_cast<long long>((v[2] - v[0]) / 12), static_cast<unsigned long long>(v[0]));
+              // The first three positions (x, y, z floats) and the node's matrix translation (+0x14 / +0x24 /
+              // +0x34 if it is laid out like the UI elements), to tell world-fixed sprites from screen-fixed ones.
+              for (int k = 0; k < 3 && v[0] && v[0] + 12 * (k + 1) <= v[1]; ++k) {
+                float p[3];
+                memcpy(p, reinterpret_cast<const void*>(v[0] + 12 * k), 12);
+                fprintf(stderr, "[script]   position %d: %.1f, %.1f, %.1f\n", k, p[0], p[1], p[2]);
+              }
               if (a == "spritearm" && v[2] > v[0] && armed < 4) at[armed++] = v[2];
             }
             if (armed) fprintf(stderr, "[script] spritearm: %d write watches past capacity %s\n", armed,

@@ -634,9 +634,19 @@ void TraceOverride(Arm64Ctx* c, uint64_t target) {
   arc_call_original(c, target);
 }
 
-// Set when the player answers YES in the game's own Quit Game dialog (see the Escape handling in the main loop);
-// ends the frame loop the same way closing the window does (pause, wait for any save in flight).
+// Set when the player answers YES in the game's own Quit Game dialog; ends the frame loop the same way closing
+// the window does (pause, wait for any save in flight).
 std::atomic<bool> g_quit_requested{false};
+
+// The Quit Game dialog's YES callback (0x9dc3fc; NO is 0x9dc39c; built by 0x9dc24c and stored in PopupManager
+// +0xc0 / +0xc8, called through a pointer by PopupManager's press routine 0xbc3518 -- CODE-MAP "UI input").
+// It records the answer with 0x9dc5d0(app, 1) for Android's Java side, which closes the app on a phone. Here the
+// override runs it as usual and then asks the host to close.
+void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
+  arc_call_original(c, target);
+  fprintf(stderr, "[quit] YES in the Quit Game dialog (0x9dc3fc): leaving\n");
+  g_quit_requested = true;
+}
 
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
@@ -2103,6 +2113,7 @@ int main(int argc, char** argv) {
       if (!(w && *w == '0'))
         for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
           arc_register_override(ctx.image_base + at, WeatherGridOverride);
+      arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
         const uint64_t vt = strtoull(tm, &end, 16);
@@ -3158,6 +3169,34 @@ int main(int argc, char** argv) {
             return true;
           }
 #endif
+          if (a == "listeners") {
+            // Button handlers (CODE-MAP "UI input"): every press goes through 0x127e3c0, which looks the button's
+            // menu id up in a std::map whose root is at 0x1afa360 (0x1afa350 is its "not found" sentinel) -- node key +0x20,
+            // handler +0x28 -- and falls back to the default handler in global 0x1afa340; it then calls the
+            // handler's method +0x18 (handler, button, flag). Prints each handler with its vtable offset.
+            auto rd = [](uint64_t at) {
+              uint64_t v = 0;
+              if (at && ReadableHere(reinterpret_cast<const void*>(at), 8)) memcpy(&v, reinterpret_cast<const void*>(at), 8);
+              return v;
+            };
+            const uint64_t b = ctx.image_base;
+            const uint64_t def = rd(b + 0x1afa340);
+            fprintf(stderr, "[script] listeners: default handler %#llx vt +%#llx\n", static_cast<unsigned long long>(def),
+                    static_cast<unsigned long long>(rd(def) ? rd(def) - b : 0));
+            int visited = 0;  // a bounded walk: a wrong root once printed 288 MB of empty nodes
+            std::function<void(uint64_t, int)> walk = [&](uint64_t n, int depth) {
+              if (!n || depth > 32 || ++visited > 200) return;
+              walk(rd(n), depth + 1);
+              uint32_t key = 0;
+              if (ReadableHere(reinterpret_cast<const void*>(n + 0x20), 4)) memcpy(&key, reinterpret_cast<const void*>(n + 0x20), 4);
+              const uint64_t h = rd(n + 0x28);
+              fprintf(stderr, "[script] listeners: menu %u -> handler %#llx vt +%#llx\n", key,
+                      static_cast<unsigned long long>(h), static_cast<unsigned long long>(rd(h) ? rd(h) - b : 0));
+              walk(rd(n + 8), depth + 1);
+            };
+            walk(rd(b + 0x1afa360), 0);  // the root, as 0x127e3c0 reads it ([0x1afa350 + 0x10])
+            return true;
+          }
           if (a.rfind("peek=", 0) == 0) {
             // peek=CHAIN[:LEN]: the same as --peek (ReportPeek), at this frame. CHAIN is image-offset/offset/...,
             // each "/" a pointer read; e.g. peek=1adfb90/b8/0:100 is the town camera object.
@@ -3406,52 +3445,9 @@ int main(int argc, char** argv) {
         // to quit). The game does both itself: Back closes the open screen or popup, and in town it shows its
         // own "Quit Game -- Do you want to leave the game?" (eMenu_GenericConfirm, menu 14); YES leaves the
         // way the game does on a phone. Only once the town has loaded, so Escape on the title or loading
-        // screens does nothing.
-        //
-        // On a phone the Java side closes the app after YES; nothing here does, so the host watches the dialog:
-        // Back sent while only the HUD is showing opens it (always, in every run so far), it shows as menu 14
-        // (eMenu_GenericConfirm), and YES is the game's ButtonID 1 (NO is 2; runs esc4 / esc5). When that
-        // dialog closes with ButtonID 1 as the last button pressed, the loop ends as if the window were closed.
-        {
-          uint64_t mgr = 0;
-          memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
-          auto showing = [&](int id) {
-            if (!mgr) return false;
-            const uint64_t m = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
-            return m && *reinterpret_cast<const uint8_t*>(m + 0xa5) != 0;
-          };
-          auto only_hud = [&] {
-            bool hud = false;
-            for (int id = 0; id <= 0x9a; ++id) {
-              if (!showing(id)) continue;
-              if (id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75) hud = true;
-              else return false;
-            }
-            return hud;
-          };
-          static int quit_watch = 0;  // 1 = Back sent in town, waiting for the dialog; 2 = dialog showing
-          static long quit_since = 0, button_seq0 = 0;
-          for (int n = window.TakeBackRequests(); n > 0 && alive; --n) {
-            if (!arc::ShimLoadCompleted()) continue;
-            if (mgr && only_hud()) {
-              int id = 0;
-              button_seq0 = arc::ShimLastButton(&id);
-              quit_watch = 1;
-              quit_since = frames;
-            }
-            game_action("back");
-          }
-          if (quit_watch == 1 && showing(14)) quit_watch = 2;
-          else if (quit_watch == 1 && frames - quit_since > 120) quit_watch = 0;  // no dialog came up
-          else if (quit_watch == 2 && !showing(14)) {
-            int id = 0;
-            const long seq = arc::ShimLastButton(&id);
-            fprintf(stderr, "[quit] Quit Game dialog closed with button %d%s\n", seq != button_seq0 ? id : 0,
-                    seq != button_seq0 && id == 1 ? ": YES, leaving" : "");
-            if (seq != button_seq0 && id == 1) g_quit_requested = true;
-            quit_watch = 0;
-          }
-        }
+        // screens does nothing. YES itself is caught by QuitYesOverride (the dialog's own YES callback).
+        for (int n = window.TakeBackRequests(); n > 0 && alive; --n)
+          if (arc::ShimLoadCompleted()) game_action("back");
       }
       // Slow frames (local, 2026-11-30): every frame whose render call takes longer than ARC_SLOW_FRAME_MS
       // (default 250) is logged with the game stage it happened in -- the stalls that freeze the loading donut.

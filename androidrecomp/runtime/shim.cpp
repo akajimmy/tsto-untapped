@@ -688,6 +688,16 @@ const Alias kAliases[] = {
     // off_t is 64-bit on Android, which is what _fseeki64 takes.
     {"fseeko", "_fseeki64"},
     {"ftello", "_ftelli64"},
+    // long is 64-bit on Android and 32-bit here (local, 2026-12-01). The CRT's own long versions return 32 bits
+    // in eax, so a negative result reached the guest zero-extended (strtol("-1") read as 4294967295 in x0) and
+    // anything past 2^31 was clamped. These are the same functions at 64 bits.
+    {"atol", "_atoi64"},
+    {"strtol", "_strtoi64"},
+    {"strtoul", "_strtoui64"},
+    {"ftell", "_ftelli64"},
+    {"fseek", "_fseeki64"},
+    {"wcstol", "_wcstoi64"},
+    {"wcstoul", "_wcstoui64"},
 #endif
 };
 

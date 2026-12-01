@@ -484,6 +484,29 @@ int Rmdir(const char* path) {
   return ::rmdir(path);
 #endif
 }
+// rename and remove as POSIX has them (local, 2026-12-01). The CRT's rename fails when the target exists;
+// POSIX replaces it in one step, which is what a "write a temp file, rename it over the old one" save relies on.
+// POSIX remove deletes an empty directory as well as a file; the CRT's only does files.
+int Rename(const char* from, const char* to) {
+  if (!from || !to) return -1;
+#if defined(_WIN32)
+  if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
+  errno = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+  return -1;
+#else
+  return ::rename(from, to);
+#endif
+}
+int Remove(const char* path) {
+  if (!path) return -1;
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec)) return Rmdir(path);
+#if defined(_WIN32)
+  return _unlink(path);
+#else
+  return ::unlink(path);
+#endif
+}
 int Chdir(const char* path) {
 #if defined(_WIN32)
   return _chdir(path);
@@ -771,6 +794,7 @@ const Entry kTable[] = {
     E("stat", Stat),          E("lstat", Lstat),
     E("fstat", Fstat),        E("access", Access),
     E("mkdir", Mkdir),        E("rmdir", Rmdir),
+    E("rename", Rename),      E("remove", Remove),
     E("chdir", Chdir),        E("getcwd", Getcwd),
     E("ftruncate", Ftruncate), E("truncate", Truncate),
     E("dup2", Dup2),          E("fsync", Fsync),

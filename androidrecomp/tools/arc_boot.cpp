@@ -1964,6 +1964,18 @@ int main(int argc, char** argv) {
       }
       arc_register_native(i.bound_to, i.name.c_str());
       ++natives;
+      // ARC_LIST_IMPORTS=1 (local, 2026-12-01): each host-bound import and the module that answers it, so the
+      // ones that reach the Windows C runtime directly (and keep its semantics, e.g. rand's 32767) can be listed.
+      static const bool list = getenv("ARC_LIST_IMPORTS") && *getenv("ARC_LIST_IMPORTS") == '1';
+      if (list) {
+        char mod[MAX_PATH] = "?";
+        HMODULE h = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(i.bound_to), &h))
+          GetModuleFileNameA(h, mod, sizeof(mod));
+        const char* base = strrchr(mod, '\\');
+        fprintf(stderr, "[import] %s %s\n", i.name.c_str(), base ? base + 1 : mod);
+      }
     }
   };
   for (const auto& d : g_deps) register_imports(*d);

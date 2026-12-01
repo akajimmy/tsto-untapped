@@ -144,10 +144,21 @@ int FormatInto(Sink& sink, const char* fmt, GuestVaList* ap) {
               ? snprintf(piece, sizeof(piece), spec, star_values[0], s)
               : snprintf(piece, sizeof(piece), spec, s);
     } else if (conv == 'n') {
-      auto* target = reinterpret_cast<int*>(NextInt(ap));
-      if (target) *target = static_cast<int>(sink.used);
+      void* target = reinterpret_cast<void*>(NextInt(ap));
+      const bool wide = len >= 2 && (spec[len - 2] == 'l' || spec[len - 2] == 'z' || spec[len - 2] == 'j' ||
+                                     spec[len - 2] == 't');
+      if (target && wide) *static_cast<int64_t*>(target) = static_cast<int64_t>(sink.used);
+      else if (target) *static_cast<int*>(target) = static_cast<int>(sink.used);
       continue;
     } else {
+      // "%ld" is 64-bit on Android and 32-bit in this CRT (local, 2026-12-01): a single l before an integer
+      // conversion becomes ll, or a value past 2^32 would print as its low half.
+      if (conv != 'c' && conv != 'p' && len >= 2 && spec[len - 2] == 'l' && (len < 3 || spec[len - 3] != 'l') &&
+          len + 1 < sizeof(spec)) {
+        spec[len] = spec[len - 1];
+        spec[len - 1] = 'l';
+        spec[++len] = '\0';
+      }
       const uint64_t v = NextInt(ap);
       n = stars == 2 ? snprintf(piece, sizeof(piece), spec, star_values[0],
                                 star_values[1], v)

@@ -37,6 +37,7 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 #include <chrono>
 #include <thread>
@@ -324,8 +325,36 @@ bool TracingDates() {
   static const bool on = getenv("ARC_TRACE_DATES") != nullptr;
   return on;
 }
+// The guest's format with each single l before an integer conversion (d i o u x X n) made ll (local,
+// 2026-12-01): long is 64-bit on Android, so "%ld" must store 8 bytes; this CRT's "%ld" stores 4 and leaves the
+// upper half of the guest's long as it was. Formats without one are returned unchanged.
+const char* Lp64ScanFormat(const char* fmt, std::string& keep) {
+  if (!fmt || !strchr(fmt, '%')) return fmt;
+  bool changed = false;
+  keep.clear();
+  for (const char* p = fmt; *p; ++p) {
+    keep += *p;
+    if (*p != '%') continue;
+    if (p[1] == '%') {
+      keep += *++p;
+      continue;
+    }
+    const char* q = p + 1;
+    if (*q == '*') ++q;
+    while (*q >= '0' && *q <= '9') ++q;
+    if (q[0] == 'l' && q[1] && q[1] != 'l' && strchr("dioxXun", q[1])) {
+      keep.append(p + 1, q);  // suppression and width
+      keep += "ll";
+      p = q;                  // the loop adds the conversion next
+      changed = true;
+    }
+  }
+  return changed ? keep.c_str() : fmt;
+}
 int SscanfTraced(const char* s, const char* fmt, void* a, void* b, void* c, void* d, void* e, void* f, void* g,
                  void* h, void* i, void* j) {
+  thread_local std::string lp64;
+  fmt = Lp64ScanFormat(fmt, lp64);
   const int n = sscanf(s, fmt, a, b, c, d, e, f, g, h, i, j);
   if (TracingDates() && fmt && strstr(fmt, "%d-%d")) {
     static std::atomic<int> left{20000};

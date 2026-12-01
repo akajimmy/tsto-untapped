@@ -599,6 +599,29 @@ void WeatherGridOverride(Arm64Ctx* c, uint64_t target) {
 // runs for an action (a tab switch in the store). Only calls through the vtable are seen.
 std::map<uint64_t, int> g_trace_method;  // target -> method index
 long g_trace_from = 0;
+// ARC_WHO_CALLS=ADDR (tool, local 2026-12-01): an override on that guest function prints the host call chain of its
+// first 3 calls (lifted functions are host functions; tools\logsum.py LOG --stacks names them), then runs it.
+void WhoCallsOverride(Arm64Ctx* c, uint64_t target) {
+  static int shown = 0;
+  if (shown < 3) {
+    ++shown;
+    fprintf(stderr, "[whocalls] +%#llx at frame %ld, x0 %#llx\n",
+            static_cast<unsigned long long>(target - c->image_base), arc::ShimFrameNumber(),
+            static_cast<unsigned long long>(c->x[0]));
+#if defined(_WIN32)
+    void* frames[48];
+    const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    for (USHORT i = 0; i < got; ++i) {
+      const uint64_t pc = reinterpret_cast<uint64_t>(frames[i]);
+      if (pc >= exe && pc < exe + 0x10000000)
+        fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+    }
+#endif
+  }
+  arc_call_original(c, target);
+}
+
 void TraceOverride(Arm64Ctx* c, uint64_t target) {
   static int lines = 0;
   const long f = arc::ShimFrameNumber();
@@ -754,7 +777,10 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
         // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
         // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
         // area. They are left as the game has them.
-        if (w == 0 && h == 0) {
+        // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
+        // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
+        // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
+        if ((w == 0 && h == 0) || type == 11) {
           g_indicator_fix.erase(item);
           goto next;
         }
@@ -2058,6 +2084,71 @@ int main(int argc, char** argv) {
                 reinterpret_cast<uint64_t>(g_image.base()), g_image.span(),
                 &g_image);
 
+  // ARC_CONTENT_URL (local, 2026-12-01; server profiles): where the game downloads its content (DLC) from. The
+  // library carries that address as one fixed-length string, its port zero-padded so it can be rewritten in
+  // place -- "https://cdn.projectspringfield.com:" + zeros + "443/static/" in the Project Springfield build. The
+  // local setup used to patch it in the file (work\lib\...\libscorpio.so, "http://127.0.0.1:" ... "9000/
+  // gameassets/"); now the file stays as shipped and the profile's address is written into the loaded copy here.
+  // The string is found by its shape (scheme://host: then at least ten zeros, then a port and a path ending in
+  // '/'), not by an offset. The new address gets the same zero padding; it must fit in the same length.
+  if (const char* want = getenv("ARC_CONTENT_URL"); want && *want) {
+    uint8_t* const img = static_cast<uint8_t*>(g_image.base());
+    const size_t span = static_cast<size_t>(g_image.span());
+    int found = 0;
+    for (size_t i = 0; i + 16 < span && found < 4; ++i) {
+      if ((i & 0xfff) == 0 && !ReadableHere(img + i, 0x1000)) {  // gaps between segments are not mapped
+        i += 0xfff;
+        continue;
+      }
+      if (img[i] != ':') continue;
+      if ((i & 0xfff) > 0xff0 && !ReadableHere(img + i, 16)) continue;  // near the end of a mapped page
+      if (memcmp(img + i, "://", 3) != 0) continue;
+      size_t s = i;  // back to the scheme's start
+      while (s > 0 && isalpha(img[s - 1])) --s;
+      if (i - s < 4 || i - s > 5) continue;  // http / https
+      size_t p = i + 3;
+      while (p < span && img[p] && img[p] != ':' && img[p] != '/') ++p;
+      if (p >= span || img[p] != ':') continue;
+      size_t z = p + 1, zeros = 0;
+      while (z < span && img[z] == '0') { ++z; ++zeros; }
+      if (zeros < 10) continue;
+      size_t e = z;
+      while (e < span && img[e]) ++e;
+      if (e - s > 200 || img[e - 1] != '/') continue;
+      const std::string old(reinterpret_cast<const char*>(img + s), e - s);
+      // The new address as scheme://host: + zeros + port + path, padded to the old length.
+      const std::string w(want);
+      const size_t sch = w.find("://");
+      const size_t hp = sch == std::string::npos ? std::string::npos : w.find_first_of(":/", sch + 3);
+      std::string host_part, port = "80", path = "/";
+      if (hp != std::string::npos) {
+        host_part = w.substr(0, hp + (w[hp] == ':' ? 1 : 0));
+        if (w[hp] != ':') host_part += ':';
+        const size_t slash = w.find('/', hp + (w[hp] == ':' ? 1 : 0));
+        if (w[hp] == ':') port = w.substr(hp + 1, slash == std::string::npos ? std::string::npos : slash - hp - 1);
+        else if (w.compare(0, 5, "https") == 0) port = "443";
+        path = slash == std::string::npos ? "/" : w.substr(slash);
+        if (path.back() != '/') path += '/';
+      }
+      const long pad = static_cast<long>(old.size()) - static_cast<long>(host_part.size() + port.size() + path.size());
+      if (host_part.empty() || pad < 1) {
+        fprintf(stderr, "[net] ARC_CONTENT_URL %s does not fit the library's content address (%zu characters): "
+                "left as %s\n", want, old.size(), old.c_str());
+        found = 99;
+        break;
+      }
+      const std::string neu = host_part + std::string(static_cast<size_t>(pad), '0') + port + path;
+      DWORD prot = 0;
+      VirtualProtect(img + s, neu.size(), PAGE_READWRITE, &prot);
+      memcpy(img + s, neu.data(), neu.size());
+      VirtualProtect(img + s, neu.size(), prot, &prot);
+      fprintf(stderr, "[net] content address %s -> %s (library offset %#zx)\n", old.c_str(), neu.c_str(), s);
+      ++found;
+      i = e;
+    }
+    if (!found) fprintf(stderr, "[net] ARC_CONTENT_URL set, but no content address of the expected shape was found\n");
+  }
+
   // Every import the shim satisfied is a host address the guest will reach by
   // branching through its GOT. The dispatcher has to be able to tell those
   // from lifted functions.
@@ -2603,23 +2694,47 @@ int main(int argc, char** argv) {
         if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
         arc_register_override(ctx.image_base + 0x805a04, BuildingStateUpdateOverride);
       }
+      if (const char* wc = getenv("ARC_WHO_CALLS"))
+        arc_register_override(ctx.image_base + strtoull(wc, nullptr, 16), WhoCallsOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
+        // Several vtables may be given, joined with '+' (local, 2026-12-01): a class's secondary vtables (its
+        // interfaces) are where event and touch callbacks arrive.
+        std::vector<uint64_t> vts;
+        const char* p = tm;
         char* end = nullptr;
-        const uint64_t vt = strtoull(tm, &end, 16);
+        for (;;) {
+          vts.push_back(strtoull(p, &end, 16));
+          if (end && *end == '+') { p = end + 1; continue; }
+          break;
+        }
         if (end && *end == ',') g_trace_from = strtol(end + 1, nullptr, 10);
         int n = 0;
+        for (const uint64_t vt : vts)
         for (int i = 0; i < 80; ++i) {
           uint64_t fn = 0;
           if (!ReadableHere(reinterpret_cast<const void*>(ctx.image_base + vt + i * 8), 8)) break;
           memcpy(&fn, reinterpret_cast<const void*>(ctx.image_base + vt + i * 8), 8);
           if (fn < ctx.image_base || fn >= ctx.image_base + 0x1a00000) break;  // past the methods
           if (g_trace_method.count(fn)) continue;
+          // ARC_TRACE_SKIP=N,N (local, 2026-12-01): method numbers not to trace -- one shared by many classes
+          // (GameState_PlaceLand's method 23, a base no-op) fills the 400-line budget in a few frames.
+          if (const char* sk = getenv("ARC_TRACE_SKIP"); sk && vt == vts[0]) {
+            bool skip = false;
+            for (const char* p = sk; *p;) {
+              char* e2 = nullptr;
+              const long v = strtol(p, &e2, 10);
+              if (e2 == p) break;
+              if (v == i) skip = true;
+              p = *e2 ? e2 + 1 : e2;
+            }
+            if (skip) continue;
+          }
           g_trace_method[fn] = i;
           arc_register_override(fn, TraceOverride);
           ++n;
         }
         fprintf(stderr, "[trace] %d methods of vtable +%#llx traced from frame %ld\n", n,
-                static_cast<unsigned long long>(vt), g_trace_from);
+                static_cast<unsigned long long>(vts[0]), g_trace_from);
       }
     }
     StartStallWatch(&ctx);
@@ -2961,7 +3076,11 @@ int main(int argc, char** argv) {
           for (int id = 0; id <= 0x9a && !other; ++id) {
             const uint64_t menu = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
             if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
-            const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75;
+            // Also the town's own panels (local, 2026-12-01, Nick: in move mode the wheel panned instead of
+            // zooming): 19, eMenu_Status (a selected building's or character's panel), and 7, eMenu_PlaceLand
+            // (placing a land expansion). The town is still what is on screen with these up.
+            const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 ||
+                                    id == 19 || id == 7;
             (hud_family ? hud : other) = true;
           }
           town = hud && !other;
@@ -3714,6 +3833,34 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[script] selectbuilding %d of %d (%#llx): %s\n", want, n,
                     static_cast<unsigned long long>(objs[want]), ok ? "done" : "FAILED");
             if (!ok) alive = false;
+            return true;
+          }
+          if (a.rfind("gotostate=", 0) == 0) {
+            // gotostate=VTABLE (local, 2026-12-01): switch the game to the state object with that vtable (image
+            // offset, e.g. 19f8318 GameState_PlaceLand), the way the game's callbacks do: the state machine from
+            // 0x123dbe4, then SetNextState 0x708d78(machine, state, 0, 0).
+            const uint64_t vt = strtoull(a.c_str() + 10, nullptr, 16);
+            uint64_t st[4];
+            const int n = FindObjects(ctx.image_base + vt, st, 4);
+            bool ok = false;
+            if (n > 0) {
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              EntryCall mc{};
+              call_guest(ctx.image_base + 0x123dbe4, &mc);
+              const uint64_t machine = mc.rc == 0 ? ctx.x[0] : 0;
+              if (machine) {
+                ctx.sp = stack_top;
+                memset(ctx.x, 0, sizeof(ctx.x));
+                ctx.x[0] = machine;
+                ctx.x[1] = st[0];
+                EntryCall sc{};
+                call_guest(ctx.image_base + 0x708d78, &sc);
+                ok = sc.rc == 0;
+              }
+            }
+            fprintf(stderr, "[script] gotostate %#llx: %d objects, %s\n", static_cast<unsigned long long>(vt), n,
+                    ok ? "switched" : "FAILED");
             return true;
           }
           if (a == "backifmenu") {

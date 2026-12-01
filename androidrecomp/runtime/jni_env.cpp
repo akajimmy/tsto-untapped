@@ -1059,6 +1059,25 @@ const char* TextForMethod(uint64_t id) {
       if (const char* v = getenv(var)) return v;
     }
   }
+  // getUUID (local, 2026-12-01): Java's UUID.randomUUID().toString(), a fresh random one per call. The table
+  // holds a fixed text. ARC_RANDOM_UUID=1 answers the real way; unset, the fixed text is kept (the local server does not check).
+  if (strcmp(name, "getUUID") == 0) {
+    static const bool random = [] {
+      const char* e = getenv("ARC_RANDOM_UUID");
+      return e && *e && *e != '0';
+    }();
+    if (random) {
+      thread_local char out[40];
+      unsigned char b[16];
+      arc::ShimFillRandom(b, sizeof b);
+      b[6] = static_cast<unsigned char>((b[6] & 0x0f) | 0x40);  // version 4
+      b[8] = static_cast<unsigned char>((b[8] & 0x3f) | 0x80);  // variant 10
+      snprintf(out, sizeof out,
+               "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3],
+               b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+      return out;
+    }
+  }
   if (const char* v = LocaleOverride(name)) return v;
   if (const char* v = IdentityOverride(name)) return v;
   if (const char* v = VersionOverride(name)) return v;
@@ -1213,6 +1232,13 @@ void Handle(size_t index, Arm64Ctx* c) {
           return;
         }
         if (const char* v = LocaleOverride(f->name)) {
+          c->x[0] = AllocateText(v);
+          return;
+        }
+        // ARC_FIELD_<name>=TEXT for text fields too (local, 2026-12-01), as for int and float fields below.
+        char key[96];
+        snprintf(key, sizeof key, "ARC_FIELD_%s", f->name);
+        if (const char* v = getenv(key)) {
           c->x[0] = AllocateText(v);
           return;
         }

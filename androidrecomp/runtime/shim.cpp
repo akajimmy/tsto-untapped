@@ -775,6 +775,28 @@ std::atomic<long> g_button_seq{0};
 std::atomic<int> g_button_id{0};
 void ShimNoteLogText(const char* text) {
   if (!text) return;
+#if defined(_WIN32)
+  // ARC_STACK_ON=TEXT (local, 2026-12-01): when a game log line contains TEXT, print the call chain that logged
+  // it (lifted functions are host functions, so the host stack is the guest call chain; tools\logsum.py LOG
+  // --stacks names the frames). At most 8 times a run. Made to find who restarts the Project Springfield
+  // town load ("SetNextState <LoadingState> from <MainState>").
+  static const char* const stack_on = [] {
+    const char* e = getenv("ARC_STACK_ON");
+    return e && *e ? e : nullptr;
+  }();
+  static std::atomic<int> stacks_printed{0};
+  if (stack_on && strstr(text, stack_on) && stacks_printed.fetch_add(1) < 8) {
+    void* frames[62];
+    const USHORT got = RtlCaptureStackBackTrace(0, 62, frames, nullptr);
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    fprintf(stderr, "[stack] call chain of the log line containing \"%s\":\n", stack_on);
+    for (USHORT i = 0; i < got; ++i) {
+      const uint64_t pc = reinterpret_cast<uint64_t>(frames[i]);
+      if (pc >= exe && pc < exe + 0x10000000)
+        fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+    }
+  }
+#endif
   if (strstr(text, "Server save Done")) g_saves_done.fetch_add(1);
   else if (strstr(text, "Server save on thread")) g_saves_started.fetch_add(1);
   else if (const char* b = strstr(text, "Button Selected: ButtonID:")) {

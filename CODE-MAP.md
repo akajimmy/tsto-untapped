@@ -63,6 +63,17 @@ Debug and test tools added 2026-11-30 evening (all confirmed working in hidden r
 - Requirement_TimeWindow 0x73b54c reads startDate / endDate and asks Date_NowInWindow 0xe22488: start before or at now, now before end, 0 meaning no limit. It compares with **difftime**, which returns a double.
 - difftime was bound through the integer bridge, so its result never reached the guest's d0 and every event and season check was random: Breakout Bounty convicts, Thanksgiving quests deleted, spring butterflies, blizzards. Fixed in shim_math.cpp (difftime is a context native). Other difftime user: 0x172e374.
 - Any import that RETURNS a float or double needs a context native, even when its arguments are integers.
+
+## Random numbers (static reading plus a reference check, 2026-12-01)
+
+- The game imports rand, srand, random and srand48 (no lrand48 or drand48). On Android rand is random: the BSD additive generator, RAND_MAX 2^31 - 1, one state per process.
+- rand and srand used to reach the Windows CRT (ucrtbase), whose rand stops at 32767 and keeps a state per thread. The game scales rand by 2^-31, so every roll came out 0.
+- The game's helpers: 0xe30318 random int below N, 0xe30380 sum of N rolls, 0xe30420 percent chance (true when 100 - p is below the roll, so with roll 0 every chance under 100 failed).
+- Scratch-R: the prize roll is at 0xff9c48 (also 0xffa758), rand times 2^-31 times the total weight (+0x250), then the first entry of the table at +0x208 whose cumulative weight (entry +0x10) covers it; the chosen index goes to +0x254. The table is the Reward list of the Scratcher consumable in consumables.xml, jackpot first (Axe Axe Axe, 10,000 coins, weight 100 of 10,000, 1 in 100). With roll 0 every ticket was the jackpot. Shuffle of the prize list and a reseed (srand) at 0x84db80 to 0x84dc1c; decoration icon roll at 0x859894.
+- The game seeds rand itself in 26 places, e.g. 0xbbc02c seeds it from its arguments, so the generator must be bionic's, not just a wider one.
+- Real rolls exposed a crash that rolls of 0 never reached (runs rng1, rngA: fault in nvoglv64.dll+0x948b50 after a zoom-out or a building select; rngB, the same steps with ARC_HOST_RAND=1, ran clean). Batched sprites flushed by 0x143c6c8 (textures 42 and 43) have a colour attribute (4 bytes, stride 16, its own array apart from the stride-20 position and UV array) that runs 2 to 5 KB past its allocation into a no-access page (runs rngC, rngD). shim_gl.cpp now checks each client-memory draw and skips one that would read past readable memory (ARC_GL_CHECK_CLIENT=0 turns that off). Who queues those sprites is not known yet.
+- ARC_HOST_RAND=1 goes back to the Windows rand, for comparing runs.
+- Fix: shim_sys.cpp binds rand, srand, random, srandom to a copy of the BSD generator (seed 1 gives 1804289383, 846930886, 1681692777, the reference values) under one lock; srand48 does nothing, as on Android it seeds a family the game never draws from.
 - Dates come from the gamescripts: dates.xml and each EVENT_dates.xml, with placeholders __EVENT_GameConfig:Dates:NAME__ filled from the server's gameplayconfig first, then from EVENT_gameconfig.xml defaults. Project Springfield schedules its events by editing those defaults in its gamescripts revision (r3606561736): ColdTurkey (Thanksgiving) 2026-11-18 to 2026-12-02, XMAS2017 Dec 2025 to Jan 2026, seasons in dates.xml, and others.
 
 ## Saving (confirmed)

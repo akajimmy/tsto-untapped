@@ -638,6 +638,13 @@ void TraceOverride(Arm64Ctx* c, uint64_t target) {
 // the window does (pause, wait for any save in flight).
 std::atomic<bool> g_quit_requested{false};
 
+// The first card the host wants the next store page to start at (store_show: wheel, resize), -1 for none; the
+// store display builder override applies it (otherwise the page opens at card 0).
+std::atomic<int> g_store_focus{-1};
+// The category the store display builder last built while the store stayed open (0 = none; the host clears it
+// whenever the store is not showing). Tells a fresh open from a rebuild of the same page.
+std::atomic<uint64_t> g_store_last_cat{0};
+
 // The Quit Game dialog's YES callback (0x9dc3fc; NO is 0x9dc39c; built by 0x9dc24c and stored in PopupManager
 // +0xc0 / +0xc8, called through a pointer by PopupManager's press routine 0xbc3518 -- CODE-MAP "UI input").
 // It records the answer with 0x9dc5d0(app, 1) for Android's Java side, which closes the app on a phone. Here the
@@ -664,6 +671,28 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
   const long before = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
   const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
   arc_call_original(c, target);
+  // Open scrolled to the left (Nick's MuMu mod): the builder leaves its own default first card in the category's
+  // focus index (+0x98) -- Buildings opened at card 31 -- and show_category then starts the page there. Unless the
+  // host asked for a card itself (g_store_focus, set by store_show for the wheel and resizes), the page starts at
+  // card 0. ARC_STORE_OPEN_LEFT=0 keeps the game's default.
+  static const bool open_left = [] {
+    const char* e = getenv("ARC_STORE_OPEN_LEFT");
+    return !(e && *e == '0');
+  }();
+  // Only a fresh open counts: a different category, or the store was closed since (g_store_last_cat is cleared by
+  // the host while the store is not showing). A page being rebuilt (it runs again inside the store's own build,
+  // after a wheel step or resize) keeps whatever first card it has (run ol1: zeroing every call undid the wheel).
+  if (a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x98), 4)) {
+    const int want = g_store_focus.load();
+    const int was = *reinterpret_cast<const int32_t*>(a0 + 0x98);
+    if (want >= 0) *reinterpret_cast<int32_t*>(a0 + 0x98) = want;
+    else if (open_left && a0 != g_store_last_cat.load()) *reinterpret_cast<int32_t*>(a0 + 0x98) = 0;
+    if (trace)
+      fprintf(stderr, "[store] builder focus: category %#llx %s, was %d, now %d\n", static_cast<unsigned long long>(a0),
+              want >= 0 ? "host card" : a0 != g_store_last_cat.load() ? "fresh open" : "rebuild", was,
+              *reinterpret_cast<const int32_t*>(a0 + 0x98));
+    g_store_last_cat = a0;
+  }
   if (trace) {
     const long after = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
     fprintf(stderr, "[store] display builder: x0 %#llx x1 %#llx x2 %#llx; store %#llx category %#llx: %ld -> %ld cards\n",
@@ -1834,7 +1863,9 @@ int main(int argc, char** argv) {
     ctx.x[0] = store;
     ctx.x[1] = cat;
     EntryCall s{};
+    g_store_focus = static_cast<int>(want);  // the display builder override keeps this card (not "open at left")
     call_guest(ctx.image_base + 0x8f0d28, &s);
+    g_store_focus = -1;
     fprintf(stderr, "[store] show_category: first card %ld -> %ld of %ld: %s\n", cur, want, cards,
             s.rc == 0 ? "done" : "FAILED");
     *moved = true;
@@ -2521,6 +2552,7 @@ int main(int argc, char** argv) {
                                   ReadableHere(reinterpret_cast<const void*>(sm), 8) &&
                                   (svt = *reinterpret_cast<const uint64_t*>(sm)) == ctx.image_base + 0x1a08098;
           window.SetWheelStore(store_open && zoom_allowed);
+          if (!store_open) g_store_last_cat = 0;  // the next category built is a fresh open (open at left)
           const int sn = window.TakeStoreNotches();
           bool moved = false;
           if (store_open && sn && alive && !store_show(sm, -sn, &moved)) {

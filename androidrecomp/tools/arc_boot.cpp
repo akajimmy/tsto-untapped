@@ -1754,6 +1754,58 @@ int main(int argc, char** argv) {
 #endif
   };
 
+  // The store's own scroll (local, 2026-11-30; CODE-MAP "Store on resize", MuMu notes). The store menu
+  // (CustomStoreMenus) keeps its store object at +0x2e0; the store's current category is at store +0x1a8, its
+  // cards at category +0x18 / +0x20 (8-byte entries) and its focus index at category +0x98. Method 40 of the
+  // menu (0xc03590) returns the first visible card. show_category (0x8f0d28; store, category, 0, 0) is what a
+  // tab switch calls: it re-lays out the page at the current screen size and starts it at the focus index.
+  // store_show(menu, delta): first visible card + delta (clamped so four cards stay in view), then
+  // show_category. delta 0 re-shows in place (a resize). Returns false if a guest call failed.
+  auto store_show = [&](uint64_t menu, int delta, bool* moved) -> bool {
+    *moved = false;
+    auto rd = [](uint64_t a) {
+      uint64_t v = 0;
+      if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
+      return v;
+    };
+    const uint64_t store = rd(menu + 0x2e0);
+    const uint64_t cat = rd(store ? store + 0x1a8 : 0);
+    if (!store || !cat) return true;
+    // The store's front page keeps its cards in another list (+0xa8, count at +0xc4) and ignores the focus
+    // index: a scroll there re-opened the store at its first card (run sw1). Its category reads 0 at +0x70 (3 on
+    // Buildings; run sn2 -- observed on those two, not read from the code). The wheel leaves it alone.
+    if (delta != 0 && ReadableHere(reinterpret_cast<const void*>(cat + 0x70), 4) &&
+        *reinterpret_cast<const int32_t*>(cat + 0x70) == 0) {
+      static int said = 0;
+      if (said++ < 2) fprintf(stderr, "[store] wheel on the store front page: not scrolled (not supported yet)\n");
+      return true;
+    }
+    ctx.sp = stack_top;
+    memset(ctx.x, 0, sizeof(ctx.x));
+    ctx.x[0] = menu;
+    EntryCall g{};
+    call_guest(ctx.image_base + 0xc03590, &g);
+    if (g.rc != 0) return false;
+    const long cur = static_cast<int32_t>(ctx.x[0]);
+    const long cards = static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8);
+    long want = cur + delta;
+    if (want > cards - 4) want = cards - 4;
+    if (want < 0) want = 0;
+    if (delta != 0 && want == cur) return true;  // already at that end
+    *reinterpret_cast<int32_t*>(cat + 0x98) = static_cast<int32_t>(want);
+    *reinterpret_cast<uint8_t*>(cat + 0xc9) = 1;  // selected, as the game's own category switch sets it
+    ctx.sp = stack_top;
+    memset(ctx.x, 0, sizeof(ctx.x));
+    ctx.x[0] = store;
+    ctx.x[1] = cat;
+    EntryCall s{};
+    call_guest(ctx.image_base + 0x8f0d28, &s);
+    fprintf(stderr, "[store] show_category: first card %ld -> %ld of %ld: %s\n", cur, want, cards,
+            s.rc == 0 ? "done" : "FAILED");
+    *moved = true;
+    return s.rc == 0;
+  };
+
   // Before the engine's constructors, in load order: on Android each library
   // gets this when Java loads it by name, and a dependency is loaded first.
   for (const Mapping& m : g_mappings)
@@ -2316,7 +2368,19 @@ int main(int argc, char** argv) {
                 return !(e && *e == '0');
               }();
               uint64_t mvt = 0, page = 0, page_data = 0;
-              if (store_rebuild && rd8(s.menu, &mvt) && mvt == base + 0x1a08098 && rd8(s.menu + 0x2e0, &page) &&
+              // Preferred: show_category with the first visible card kept (store_show, delta 0), the game's tab
+              // switch entry, which calls the page-open routine itself; the page stays where it was scrolled.
+              bool reshown = false;
+              if (store_rebuild && rd8(s.menu, &mvt) && mvt == base + 0x1a08098) {
+                if (!store_show(s.menu, 0, &reshown)) {
+                  ReportFrames();
+                  ReportRegisters(&ctx);
+                  alive = false;
+                  break;
+                }
+                if (reshown) continue;
+              }
+              if (store_rebuild && mvt == base + 0x1a08098 && rd8(s.menu + 0x2e0, &page) &&
                   rd8(s.menu + 0x2f8, &page_data) && page_data) {
                 ctx.sp = stack_top;
                 memset(ctx.x, 0, sizeof(ctx.x));
@@ -2369,6 +2433,24 @@ int main(int argc, char** argv) {
           town = hud && !other;
         }
         window.SetWheelZoom(town);
+        // The store open (menu 91, CustomStoreMenus): wheel notches scroll its cards with the store's own
+        // routine (store_show), one card per notch; wheel towards the user moves to later cards.
+        {
+          uint64_t sm = 0, svt = 0;
+          if (mgr) sm = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 91 * 8);
+          const bool store_open = sm && *reinterpret_cast<const uint8_t*>(sm + 0xa5) &&
+                                  ReadableHere(reinterpret_cast<const void*>(sm), 8) &&
+                                  (svt = *reinterpret_cast<const uint64_t*>(sm)) == ctx.image_base + 0x1a08098;
+          window.SetWheelStore(store_open && zoom_allowed);
+          const int sn = window.TakeStoreNotches();
+          bool moved = false;
+          if (store_open && sn && alive && !store_show(sm, -sn, &moved)) {
+            ReportFrames();
+            ReportRegisters(&ctx);
+            alive = false;
+          }
+          (void)svt;
+        }
         // Zoom limits (local, 2026-11-30; CODE-MAP "Zoom"). The town camera (global 0x1adfb90, object at +0xb8)
         // keeps its zoom at +0x84 and its limits at +0x44 (zoom-out) and +0x48 (zoom-in): 0.6 and 1.4 from the
         // camera init fallback, as on the phone. Set every frame to ARC_ZOOM_MIN / ARC_ZOOM_MAX (default 0.3 /
@@ -2397,10 +2479,38 @@ int main(int argc, char** argv) {
                 lim[0] = zmin;
                 lim[1] = zmax;
               }
-              if (zoom <= zmin + 0.001f) at = -1;
-              else if (zoom >= zmax - 0.001f) at = 1;
+              // Wheel notches since last frame (town only): the zoom moves by ARC_ZOOM_STEP (default 0.1) per
+              // notch, clamped to the limits -- the camera's own zoom field, as the MuMu wheel set it. No
+              // synthetic fingers, so nothing for the game to read as a drag.
+              static const float zstep = getenv("ARC_ZOOM_STEP") ? static_cast<float>(atof(getenv("ARC_ZOOM_STEP"))) : 0.1f;
+              const int notches = window.TakeZoomNotches();
+              float z = zoom;
+              if (notches) {
+                z = zoom + notches * zstep;
+                if (z < zmin) z = zmin;
+                if (z > zmax) z = zmax;
+                // What the game's own pinch does (gesture handler 0x123fea8): store the clamped zoom at +0x84,
+                // then call the zoom routine 0x71bc4c(zoom) -- it caches the screen diagonal, stores the global
+                // zoom 0x1adfba8, tells the renderer and broadcasts the zoom-changed event (0xd7). Writing the
+                // field alone changed nothing on screen (run wz1).
+                *reinterpret_cast<float*>(cam + 0x84) = z;
+                ctx.sp = stack_top;
+                memset(ctx.x, 0, sizeof(ctx.x));
+                arc_s_w(&ctx, 0, z);
+                EntryCall zc{};
+                call_guest(ctx.image_base + 0x71bc4c, &zc);
+                if (zc.rc != 0) {
+                  fprintf(stderr, "[zoom] zoom routine 0x71bc4c FAILED\n");
+                  ReportFrames();
+                  ReportRegisters(&ctx);
+                  alive = false;
+                }
+              }
+              if (z <= zmin + 0.001f) at = -1;
+              else if (z >= zmax - 0.001f) at = 1;
             }
           }
+          window.TakeZoomNotches();  // none kept for later when there is no town camera
           window.SetZoomLimit(at);
         }
       }
@@ -2969,6 +3079,40 @@ int main(int argc, char** argv) {
             const bool ok = e && ArmHwWatch(at, len, 1);
             fprintf(stderr, "[script] arenawatch menu %d: entry %#llx cursor watch %s\n", id,
                     static_cast<unsigned long long>(e), ok ? "armed" : "FAILED");
+            return true;
+          }
+#endif
+#if defined(_WIN32)
+          if (a.rfind("hwchain=", 0) == 0) {
+            // hwchain=CHAIN:LEN -- a hardware read/write watch (up to 8 bytes) on the address a peek chain names,
+            // e.g. hwchain=1adfb90/b8/84:4 is the town camera's zoom. Results as for ARC_HWWATCH (logsum --hw).
+            std::string spec = a.substr(8);
+            const size_t colon = spec.find(':');
+            const int len = colon == std::string::npos ? 8 : atoi(spec.c_str() + colon + 1);
+            const std::string chain = spec.substr(0, colon);
+            uint64_t at = ctx.image_base;
+            size_t pos = 0;
+            bool first = true, ok = true;
+            while (ok) {
+              const size_t slash = chain.find('/', pos);
+              const std::string step = chain.substr(pos, slash == std::string::npos ? std::string::npos : slash - pos);
+              if (!first) {
+                uint64_t next = 0;
+                ok = ReadableHere(reinterpret_cast<const void*>(at), 8);
+                if (ok) memcpy(&next, reinterpret_cast<const void*>(at), 8);
+                ok = ok && next;
+                at = next;
+              }
+              at += strtoull(step.c_str(), nullptr, 16);
+              first = false;
+              if (slash == std::string::npos) break;
+              pos = slash + 1;
+            }
+            uint64_t addr[1] = {at};
+            int lens[1] = {len};
+            ok = ok && ArmHwWatch(addr, lens, 1);
+            fprintf(stderr, "[script] hwchain %s -> %#llx: %s\n", spec.c_str(), static_cast<unsigned long long>(at),
+                    ok ? "armed" : "FAILED");
             return true;
           }
 #endif

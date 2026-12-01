@@ -47,6 +47,11 @@ class Window {
   void SetZoomLimit(int at) { zoom_limit_ = at; }
   // Escape presses since the last call, each to be sent to the game as Android's Back key.
   int TakeBackRequests() { const int n = back_requests_; back_requests_ = 0; return n; }
+  // Wheel notches in town since the last call (+ = zoom in), for the host to apply to the camera's zoom.
+  int TakeZoomNotches() { const int n = zoom_notches_; zoom_notches_ = 0; return n; }
+  // The store is open: wheel notches are kept for the host (+ = away from the user) instead of a drag.
+  void SetWheelStore(bool store) { wheel_store_ = store; }
+  int TakeStoreNotches() { const int n = store_notches_; store_notches_ = 0; return n; }
 
   // Drains the event queue. Returns false once the user has asked to close,
   // which is the host's cue to call the engine's destroy path.
@@ -120,6 +125,9 @@ class Window {
   bool wheel_zoom_ = false;
   int zoom_limit_ = 0;
   int back_requests_ = 0;
+  int zoom_notches_ = 0;
+  bool wheel_store_ = false;
+  int store_notches_ = 0;
   int pinch_pending_ = 0;     // signed pixels of half-spread still to apply
   bool pinch_active_ = false;
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;

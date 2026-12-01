@@ -247,8 +247,25 @@ bool Window::PumpEvents() {
           // Zoom: wheel away from the user spreads the fingers (zoom in), towards pinches them (zoom out).
           // Nothing towards a limit the zoom is already at.
           if ((e.wheel.y > 0 && zoom_limit_ > 0) || (e.wheel.y < 0 && zoom_limit_ < 0)) break;
+          // Default: the host sets the camera's zoom itself, a fixed step per notch (TakeZoomNotches), as the
+          // MuMu wheel did. The synthetic pinch moved the town sideways (Nick, 2026-11-30): when its fingers
+          // lift one after the other the game sees a one-finger drag. ARC_WHEEL_PINCH=1 keeps the pinch.
+          static const bool pinch = [] {
+            const char* p = getenv("ARC_WHEEL_PINCH");
+            return p && *p == '1';
+          }();
+          if (!pinch) {
+            zoom_notches_ += e.wheel.y;
+            break;
+          }
           if (!pinch_active_ && pinch_pending_ == 0) SDL_GetMouseState(&pinch_cx_, &pinch_cy_);
           pinch_pending_ += e.wheel.y * kPinchNotch;
+          break;
+        }
+        // In the store the host scrolls the card strip with the store's own routine, one card per notch
+        // (TakeStoreNotches); no synthetic drag (local, 2026-11-30, Nick: replace the touch translations).
+        if (wheel_store_) {
+          store_notches_ += e.wheel.y;
           break;
         }
         // Positive y is away from the user, which wants the content to move
@@ -381,8 +398,15 @@ bool Window::Apply(const std::string& action) {
                 ShimSecondsSinceLaunch(), notches, notches > 0 ? "zoom-in" : "zoom-out");
         return true;
       }
-      if (!pinch_active_ && pinch_pending_ == 0) { pinch_cx_ = wx; pinch_cy_ = wy; }
-      pinch_pending_ += notches * kPinchNotch;
+      const char* p = getenv("ARC_WHEEL_PINCH");
+      if (!(p && *p == '1')) {
+        zoom_notches_ += notches;
+      } else {
+        if (!pinch_active_ && pinch_pending_ == 0) { pinch_cx_ = wx; pinch_cy_ = wy; }
+        pinch_pending_ += notches * kPinchNotch;
+      }
+    } else if (wheel_store_) {
+      store_notches_ += notches;
     } else {
       if (!wheel_active_ && wheel_pending_ == 0) { wheel_x_ = wx; wheel_y_ = wy; }
       wheel_pending_ += notches * kWheelNotch;

@@ -15,6 +15,7 @@
 #include <string>
 #include <mutex>
 #include <unordered_map>
+#include <map>
 #include <vector>
 #include <cstdarg>
 #include <cstdio>
@@ -280,8 +281,122 @@ size_t BlockSize(void* p) {
 #endif
 }
 
+// Free watch (local, 2026-11-30): "who frees this block?". The host arms addresses with a tag (ShimWatchFree,
+// the tag is printed back, e.g. the block's vtable offset); a free of one prints the host call chain, whose
+// arc_boot.exe frames tools\logsum.py LOG --stacks turns into the guest call chain, and records the frame so
+// ShimFreedAt can tell the host that a pointer still held somewhere is stale. One relaxed load per free when
+// nothing is armed.
+std::atomic<int> g_free_watch_n{0};
+std::mutex g_free_watch_mu;
+std::map<uint64_t, uint64_t> g_free_watch;             // armed address -> tag (ordered: a free of a block
+                                                       // just below an armed address counts, for allocator headers)
+std::unordered_map<uint64_t, long> g_freed_watched;    // freed address -> frame
+int g_free_watch_stacks = 0;                           // call chains printed (capped)
+void WatchFree(uint64_t addr, uint64_t tag) {
+  if (!addr) return;
+  std::lock_guard<std::mutex> lock(g_free_watch_mu);
+  g_free_watch[addr] = tag;
+  g_freed_watched.erase(addr);
+  g_free_watch_n.store(static_cast<int>(g_free_watch.size()));
+}
+long FreedAt(uint64_t addr) {
+  std::lock_guard<std::mutex> lock(g_free_watch_mu);
+  auto it = g_freed_watched.find(addr);
+  return it == g_freed_watched.end() ? -1 : it->second;
+}
+static void CheckFreeWatch(void* p) {
+  if (!g_free_watch_n.load(std::memory_order_relaxed)) return;
+  const uint64_t a = reinterpret_cast<uint64_t>(p);
+  uint64_t tag = 0;
+  bool stack = false;
+  {
+    std::lock_guard<std::mutex> lock(g_free_watch_mu);
+    auto it = g_free_watch.lower_bound(a);
+    if (it == g_free_watch.end() || it->first - a > 0x40) return;
+    tag = it->second;
+    if (it->first != a) fprintf(stderr, "[freewatch] (block freed through %#llx, +%#llx below it)\n",
+                                static_cast<unsigned long long>(a), static_cast<unsigned long long>(it->first - a));
+    g_freed_watched[it->first] = ShimFrameNumber();
+    g_free_watch.erase(it);
+    g_free_watch_n.store(static_cast<int>(g_free_watch.size()));
+    stack = g_free_watch_stacks++ < 40;
+  }
+  fprintf(stderr, "[freewatch] free of watched block %#llx tag %#llx at frame %ld\n",
+          static_cast<unsigned long long>(a), static_cast<unsigned long long>(tag), ShimFrameNumber());
+#if defined(_WIN32)
+  if (stack) {
+    void* frames[48];
+    const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    for (USHORT k = 0; k < got; ++k) {
+      const uint64_t pc = reinterpret_cast<uint64_t>(frames[k]);
+      if (pc >= exe && pc < exe + 0x10000000)
+        fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+    }
+  }
+#endif
+  fflush(stderr);
+}
+
+// Guarded allocations (local, 2026-11-30), for catching a heap overrun at the writing instruction:
+// ARC_GUARD_FRAMES=A-B and ARC_GUARD_MAX=BYTES give every malloc/calloc/realloc of at most BYTES made during
+// host frames A..B its own pages, placed so the block ends (16-byte rounded) right at a no-access page. A
+// write past the end faults there and the fault report names the writer. Guarded blocks are never released
+// (free and realloc leave them), so a stale pointer into one cannot hit something else either.
+std::mutex g_guard_mu;
+std::unordered_map<uint64_t, size_t> g_guarded;  // block -> requested size
+std::atomic<int> g_guard_any{0};
+bool GuardWanted(size_t n) {
+  static long lo = -1, hi = -1;
+  static size_t max = 0;
+  static bool read = false;
+  if (!read) {
+    if (const char* f = getenv("ARC_GUARD_FRAMES")) {
+      lo = strtol(f, nullptr, 10);
+      const char* d = strchr(f, '-');
+      hi = d ? strtol(d + 1, nullptr, 10) : lo;
+    }
+    if (const char* m = getenv("ARC_GUARD_MAX")) max = strtoull(m, nullptr, 0);
+    read = true;
+  }
+  if (lo < 0 || n == 0 || n > max) return false;
+  const long f = ShimFrameNumber();
+  return f >= lo && f <= hi;
+}
+void* GuardAlloc(size_t n) {
+#if defined(_WIN32)
+  const size_t rounded = (n + 15) & ~static_cast<size_t>(15);
+  const size_t pages = (rounded + 4095) / 4096;
+  char* base = static_cast<char*>(VirtualAlloc(nullptr, (pages + 1) * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (!base) return nullptr;
+  DWORD old = 0;
+  VirtualProtect(base + pages * 4096, 4096, PAGE_NOACCESS, &old);
+  void* p = base + pages * 4096 - rounded;
+  {
+    std::lock_guard<std::mutex> lock(g_guard_mu);
+    g_guarded[reinterpret_cast<uint64_t>(p)] = n;
+    g_guard_any.store(1);
+  }
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) < 400)
+    fprintf(stderr, "[guard] %zu bytes at %p (frame %ld)\n", n, p, ShimFrameNumber());
+  return p;
+#else
+  return malloc(n);
+#endif
+}
+// The requested size of a guarded block, or 0 if p is not one.
+size_t GuardedSize(void* p) {
+  if (!g_guard_any.load(std::memory_order_relaxed)) return 0;
+  std::lock_guard<std::mutex> lock(g_guard_mu);
+  auto it = g_guarded.find(reinterpret_cast<uint64_t>(p));
+  return it == g_guarded.end() ? 0 : it->second;
+}
+
 void ArcFree(void* p) {
   if (!p) return;
+  CheckFreeWatch(p);
+  if (GuardedSize(p)) return;
   int state = g_leak_state.load(std::memory_order_relaxed);
   if (state < 0) {
     state = getenv("ARC_LEAK_FREE") != nullptr ? 1 : 0;
@@ -322,6 +437,7 @@ void ArcFree(void* p) {
 // is one memset per allocation; if that ever shows up in a profile, the answer
 // is to find the type that depends on it, not to make this cleverer.
 void* ArcMalloc(size_t n) {
+  if (GuardWanted(n)) return GuardAlloc(n);
   static const bool zero = getenv("ARC_ZERO_HEAP") != nullptr;
   void* p = zero ? calloc(1, n) : malloc(n);
   if (p && MemStats()) {
@@ -332,6 +448,7 @@ void* ArcMalloc(size_t n) {
 }
 
 void* ArcCalloc(size_t n, size_t m) {
+  if (m && n <= SIZE_MAX / m && GuardWanted(n * m)) return GuardAlloc(n * m);  // VirtualAlloc pages are zero
   void* p = calloc(n, m);
   if (p && MemStats()) {
     g_live_bytes.fetch_add(static_cast<long long>(BlockSize(p)), std::memory_order_relaxed);
@@ -341,6 +458,21 @@ void* ArcCalloc(size_t n, size_t m) {
 }
 
 void* ArcRealloc(void* p, size_t n) {
+  if (p) CheckFreeWatch(p);  // reported even if the block grows in place
+  if (const size_t had = p ? GuardedSize(p) : 0) {
+    void* q = n ? ArcMalloc(n) : nullptr;
+    if (q) memcpy(q, p, had < n ? had : n);
+    return q;  // the guarded block stays (see GuardAlloc)
+  }
+  if (GuardWanted(n)) {
+    void* q = GuardAlloc(n);
+    if (q && p) {
+      const size_t had = BlockSize(p);
+      memcpy(q, p, had < n ? had : n);
+      ArcFree(p);
+    }
+    return q;
+  }
   if (MemStats()) {
     const size_t had = BlockSize(p);
     void* q = realloc(p, n);
@@ -575,6 +707,9 @@ void* HostLookup(const char* name) {
 }
 
 }  // namespace
+
+void ShimWatchFree(uint64_t addr, uint64_t tag) { WatchFree(addr, tag); }
+long ShimFreedAt(uint64_t addr) { return FreedAt(addr); }
 
 // Names the host must answer even though a lifted dependency defines them.
 //

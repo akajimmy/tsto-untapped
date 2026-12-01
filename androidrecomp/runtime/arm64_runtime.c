@@ -750,7 +750,7 @@ void arc_guest_backtrace(const Arm64Ctx* c) {
  * whether a function has direct callers). A handful at most: the table is searched linearly, and only when
  * it is not empty. */
 typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
-#define ARC_MAX_OVERRIDES 16
+#define ARC_MAX_OVERRIDES 96
 static uint64_t g_ovr_addr[ARC_MAX_OVERRIDES];
 static ArcOverrideFn g_ovr_fn[ARC_MAX_OVERRIDES];
 static volatile int g_ovr_n;

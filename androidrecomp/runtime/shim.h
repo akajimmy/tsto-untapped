@@ -95,6 +95,10 @@ void ShimAudioMute();  // silence output (window closed, final save running)
 // Startup stage tracking (local 2026-11-30): frame numbers from the host, state changes from the game's log.
 void ShimNoteFrame(long frame);
 long ShimFrameNumber();  // the frame the host last reported
+// Free watch: log the call chain when the guest frees this block (each reported once, with the tag given here).
+void ShimWatchFree(uint64_t addr, uint64_t tag = 0);
+// The frame a watched block was freed at, or -1 if it has not been (or was never watched).
+long ShimFreedAt(uint64_t addr);
 void ShimNoteStage(const char* to, const char* from);
 void ShimCurrentStage(char* out, size_t n);
 double ShimSecondsSinceLaunch();

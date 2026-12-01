@@ -15,6 +15,7 @@
 #include <atomic>
 #include <map>
 #include <functional>
+#include <set>
 #include <ctime>
 #include <chrono>
 #include <thread>
@@ -538,6 +539,101 @@ void NoteScreenSize(int w, int h) {
   g_screen_h.store(h);
 }
 
+// Weather sprite grid after a resize (local, 2026-11-30; found in runs ow9 / ow10 / sp1, see CODE-MAP "Weather").
+// PrecipitationInstance's update (0x10cd3ac) asks 0x10cd2e0 for a grid of cols x rows covering the screen at
+// the current zoom, and writes one position per cell into its BGSceneSpriteArrayNode with 0x115995c, which
+// does not check the node's position vector (+0xd8 / +0xe0). The vector is sized once, when the effect is
+// created, so a bigger window (or a further zoom-out) writes past its end into the next heap block -- in about
+// half of runs a parsed HUD layout command, which crashes the HUD's next layout. The fix runs before the
+// update: the same grid query, and the node's own grow routine (0x115976c, appends zeroed positions, the one
+// the creating code uses) when the grid has more cells than the vector. Overrides on the update's vtable
+// entries (PrecipitationInstance method 40, TimedPrecipitationInstance methods 34, 40, 46 and its state
+// setter 0x10cf410, which call it directly). ARC_WEATHER_FIX=0 turns it off.
+void WeatherGridOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t base = c->image_base;
+  const uint64_t inst = c->x[0];
+  auto rd = [](uint64_t a) {
+    uint64_t v = 0;
+    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
+    return v;
+  };
+  const uint64_t vt = rd(inst);
+  const uint64_t get_node = rd(vt ? vt + 0xc0 : 0);  // the instance's sprite node (0xfb3774: inst +0x50)
+  const uint64_t info = rd(inst + 0xe0);
+  const uint64_t tile = rd(info ? info + 0x110 : 0);  // tile size pair, 0x10cd2e0's argument
+  if (get_node && tile) {
+    Arm64Ctx t = *c;
+    t.x[0] = inst;
+    arc_call_original(&t, get_node);
+    const uint64_t node = t.x[0];
+    if (node && ReadableHere(reinterpret_cast<const void*>(node + 0xd8), 24)) {
+      t = *c;
+      t.x[0] = tile;
+      arc_call_original(&t, base + 0x10cd2e0);
+      const long long cols = static_cast<int32_t>(t.x[0] & 0xffffffff), rows = static_cast<int32_t>(t.x[0] >> 32);
+      const long long cells = cols * rows;
+      const uint64_t b = rd(node + 0xd8), e = rd(node + 0xe0);
+      const long long have = e >= b ? static_cast<long long>((e - b) / 12) : 0;
+      if (cells > have && cells < 100000) {
+        t = *c;
+        t.x[0] = node;
+        t.x[1] = static_cast<uint64_t>(cells - have);
+        arc_call_original(&t, base + 0x115976c);
+        const long long now = static_cast<long long>((rd(node + 0xe0) - rd(node + 0xd8)) / 12);
+        static int said = 0;
+        if (said < 8) {
+          ++said;
+          fprintf(stderr, "[weather] sprite grid %lldx%lld: node %#llx grown from %lld to %lld positions\n", cols,
+                  rows, static_cast<unsigned long long>(node), have, now);
+        }
+      }
+    }
+  }
+  arc_call_original(c, target);
+}
+
+// ARC_TRACE_METHODS=VTABLE[,FRAME] (tool, local 2026-11-30): every virtual method of the class with this vtable
+// (object vtable address, image offset) gets a pass-through override that logs "[trace] method N +ADDR at frame
+// F" for calls from frame FRAME on (default 0), up to 400 lines. Used to see which of a screen's methods the game
+// runs for an action (a tab switch in the store). Only calls through the vtable are seen.
+std::map<uint64_t, int> g_trace_method;  // target -> method index
+long g_trace_from = 0;
+void TraceOverride(Arm64Ctx* c, uint64_t target) {
+  static int lines = 0;
+  const long f = arc::ShimFrameNumber();
+  static const char* skip = getenv("ARC_TRACE_SKIP");  // method indices not to log, e.g. 8,40,46
+  auto it = g_trace_method.find(target);
+  bool skipped = false;
+  if (skip && it != g_trace_method.end())
+    for (const char* p = skip; *p;) {
+      char* end = nullptr;
+      const long v = strtol(p, &end, 10);
+      if (end == p) break;
+      if (v == it->second) { skipped = true; break; }
+      p = *end ? end + 1 : end;
+    }
+  if (!skipped && f >= g_trace_from && lines < 400) {
+    ++lines;
+    fprintf(stderr, "[trace] method %d +%#llx at frame %ld, this %#llx\n", it == g_trace_method.end() ? -1 : it->second,
+            static_cast<unsigned long long>(target - c->image_base), f, static_cast<unsigned long long>(c->x[0]));
+    // ARC_TRACE_STACK=N: the host call chain for method N (tools\logsum.py LOG --stacks names the guest frames).
+    static const long stack_for = getenv("ARC_TRACE_STACK") ? strtol(getenv("ARC_TRACE_STACK"), nullptr, 10) : -1;
+    static int stacks = 0;
+    if (it != g_trace_method.end() && it->second == stack_for && stacks < 4) {
+      ++stacks;
+      void* frames[48];
+      const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+      const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+      for (USHORT k = 0; k < got; ++k) {
+        const uint64_t pc = reinterpret_cast<uint64_t>(frames[k]);
+        if (pc >= exe && pc < exe + 0x10000000)
+          fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+      }
+    }
+  }
+  arc_call_original(c, target);
+}
+
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
   const int x = static_cast<int>(c->x[1]), y = static_cast<int>(c->x[2]);
@@ -774,6 +870,85 @@ void ReportHwWatchCounts() {
     fprintf(stderr, "[hwwatch]   watch %d  %8ld x  first frame %ld  at +%#llx\n", g_hw_hits[i].slot,
             g_hw_hits[i].count, g_hw_hits[i].frame,
             static_cast<unsigned long long>(g_hw_hits[i].rip - reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr))));
+}
+#endif
+
+#if defined(_WIN32)
+// Who points into [lo, hi]? Walks the CRT heap (the guest's malloc) and prints every busy block holding a
+// pointer in that range: the block, the pointer's offset in it, the block size and its first word as an image
+// offset (a vtable names the class: tools\vtnames.py). For "which object owns this buffer". Test runs only:
+// it takes the heap lock (see the ARC_HEAP_SUMMARY note about heap locks on the window thread).
+// Offsets of qwords in [b, b+n) that lie in [lo, hi], up to max; -1 if reading the block faulted.
+static int ScanBlock(uint64_t b, size_t n, uint64_t lo, uint64_t hi, size_t* out, int max) {
+  int got = 0;
+  __try {
+    for (size_t k = 0; k + 8 <= n && got < max; k += 8) {
+      const uint64_t v = *reinterpret_cast<const volatile uint64_t*>(b + k);
+      if (v >= lo && v <= hi) out[got++] = k;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+  return got;
+}
+
+void ReportOwners(uint64_t lo, uint64_t hi, uint64_t image_base) {
+  const HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  if (!HeapLock(heap)) return;
+  PROCESS_HEAP_ENTRY e{};
+  int shown = 0;
+  long blocks = 0, unreadable = 0;
+  while (HeapWalk(heap, &e)) {
+    if (!(e.wFlags & PROCESS_HEAP_ENTRY_BUSY)) continue;
+    ++blocks;
+    const uint64_t b = reinterpret_cast<uint64_t>(e.lpData);
+    const size_t n = e.cbData & ~static_cast<size_t>(7);
+    size_t offs[8];
+    const int got = ScanBlock(b, n, lo, hi, offs, 8);
+    if (got < 0) { ++unreadable; continue; }
+    for (int j = 0; j < got; ++j) {
+      const size_t k = offs[j];
+      const uint64_t v = *reinterpret_cast<const uint64_t*>(b + k);
+      const uint64_t first = *reinterpret_cast<const uint64_t*>(b);
+      const bool in_image = first >= image_base && first < image_base + 0x2000000;
+      fprintf(stderr, "[owner]   block %#llx (+%#zx of %#lx bytes) holds %#llx; first word %#llx%s\n",
+              static_cast<unsigned long long>(b), k, static_cast<unsigned long>(e.cbData),
+              static_cast<unsigned long long>(v),
+              static_cast<unsigned long long>(in_image ? first - image_base : first), in_image ? " (image)" : "");
+      if (++shown >= 24) break;
+    }
+    if (shown >= 24) break;
+  }
+  HeapUnlock(heap);
+  // The image's data and bss (globals), 64 KB at a time.
+  for (uint64_t at = image_base + 0x1a00000; at < image_base + 0x1c00000; at += 0x10000) {
+    if (!ReadableHere(reinterpret_cast<const void*>(at), 0x10000)) continue;
+    size_t offs[8];
+    const int got = ScanBlock(at, 0x10000, lo, hi, offs, 8);
+    for (int j = 0; j < got; ++j)
+      fprintf(stderr, "[owner]   global +%#llx holds %#llx\n", static_cast<unsigned long long>(at + offs[j] - image_base),
+              static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(at + offs[j])));
+  }
+  fprintf(stderr, "[owner] %d pointers into %#llx..%#llx found in %ld blocks walked (%ld unreadable)\n", shown,
+          static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), blocks, unreadable);
+}
+#endif
+
+#if defined(_WIN32)
+// Every CRT-heap block whose first word is this vtable (an object of that class), up to max.
+int FindObjects(uint64_t vtable, uint64_t* out, int max) {
+  const HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  if (!HeapLock(heap)) return 0;
+  PROCESS_HEAP_ENTRY e{};
+  int got = 0;
+  while (got < max && HeapWalk(heap, &e)) {
+    if (!(e.wFlags & PROCESS_HEAP_ENTRY_BUSY) || e.cbData < 8) continue;
+    size_t off[1];
+    const uint64_t b = reinterpret_cast<uint64_t>(e.lpData);
+    if (ScanBlock(b, 8, vtable, vtable, off, 1) == 1) out[got++] = b;
+  }
+  HeapUnlock(heap);
+  return got;
 }
 #endif
 
@@ -1868,6 +2043,28 @@ int main(int argc, char** argv) {
     {
       const char* e = getenv("ARC_SCISSOR_FIX");
       if (!(e && *e == '0')) arc_register_override(ctx.image_base + 0x1461558, ScissorOverride);
+      const char* w = getenv("ARC_WEATHER_FIX");
+      if (!(w && *w == '0'))
+        for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
+          arc_register_override(ctx.image_base + at, WeatherGridOverride);
+      if (const char* tm = getenv("ARC_TRACE_METHODS")) {
+        char* end = nullptr;
+        const uint64_t vt = strtoull(tm, &end, 16);
+        if (end && *end == ',') g_trace_from = strtol(end + 1, nullptr, 10);
+        int n = 0;
+        for (int i = 0; i < 80; ++i) {
+          uint64_t fn = 0;
+          if (!ReadableHere(reinterpret_cast<const void*>(ctx.image_base + vt + i * 8), 8)) break;
+          memcpy(&fn, reinterpret_cast<const void*>(ctx.image_base + vt + i * 8), 8);
+          if (fn < ctx.image_base || fn >= ctx.image_base + 0x1a00000) break;  // past the methods
+          if (g_trace_method.count(fn)) continue;
+          g_trace_method[fn] = i;
+          arc_register_override(fn, TraceOverride);
+          ++n;
+        }
+        fprintf(stderr, "[trace] %d methods of vtable +%#llx traced from frame %ld\n", n,
+                static_cast<unsigned long long>(vt), g_trace_from);
+      }
     }
     StartStallWatch(&ctx);
     while (alive && window.PumpEvents()) {
@@ -2104,6 +2301,36 @@ int main(int argc, char** argv) {
             rd8(base + 0x1ae0128, &mgr);
             for (const Shown& s : shown) {
               if (hud_family(s.id)) continue;  // the HUD is re-laid out by the game (above, or when menus close)
+              // The store (CustomStoreMenus, vtable 0x1a08098) draws its card pages from code, which this rule
+              // cannot move (the strip spilled out of the frame). The game re-lays the whole store out on every
+              // tab switch with its page-open routine 0xc00400(store, page id +0x2e0, page data +0x2f8): close
+              // the page (0xc00638), rebuild its card list, ShowMenu(91) -- sizing and build at the current
+              // screen size. Resize does the same with the page already open; the page starts at its first card
+              // again, as after a tab switch. ARC_STORE_REBUILD=0 falls back to the realignment.
+              static const bool store_rebuild = [] {
+                const char* e = getenv("ARC_STORE_REBUILD");
+                return !(e && *e == '0');
+              }();
+              uint64_t mvt = 0, page = 0, page_data = 0;
+              if (store_rebuild && rd8(s.menu, &mvt) && mvt == base + 0x1a08098 && rd8(s.menu + 0x2e0, &page) &&
+                  rd8(s.menu + 0x2f8, &page_data) && page_data) {
+                ctx.sp = stack_top;
+                memset(ctx.x, 0, sizeof(ctx.x));
+                ctx.x[0] = s.menu;
+                ctx.x[1] = page;
+                ctx.x[2] = page_data;
+                EntryCall sc{};
+                call_guest(base + 0xc00400, &sc);
+                fprintf(stderr, "[window] store menu %d re-laid out by its page-open routine (+0xc00400, page %#llx): %s\n",
+                        s.id, static_cast<unsigned long long>(page), sc.rc == 0 ? "done" : "FAILED");
+                if (sc.rc != 0) {
+                  ReportFrames();
+                  ReportRegisters(&ctx);
+                  alive = false;
+                  break;
+                }
+                continue;
+              }
               uint64_t root = 0;
               if (!rd8(s.menu + 0x10, &root) || !root) continue;
               const long before = moved;
@@ -2665,6 +2892,250 @@ int main(int argc, char** argv) {
             const bool ok = key_pressed && key_released && call(key_pressed, {code}) && call(key_released, {code});
             fprintf(stderr, "[script] key %llu: %s\n", static_cast<unsigned long long>(code), ok ? "sent" : "FAILED");
             if (!ok) alive = false;
+            return true;
+          }
+#if defined(_WIN32)
+          if (a == "spritearm" || a == "spritelist") {
+            // BGSceneSpriteArrayNode (vtable 0x1a36400): its sprite positions are a vector of 12-byte (x, y, z)
+            // at +0xd8 (begin), +0xe0 (end), +0xe8 (capacity end); PrecipitationInstance (weather) owns them.
+            // spritelist prints each node's count and capacity; spritearm also puts a hardware write watch on
+            // the first bytes past each vector's capacity (up to four nodes), to catch whatever overruns it.
+            uint64_t nodes[64];
+            const int n = FindObjects(ctx.image_base + 0x1a36400, nodes, 64);
+            uint64_t at[4];
+            int lens[4] = {8, 8, 8, 8}, armed = 0;
+            for (int i = 0; i < n; ++i) {
+              uint64_t v[3];
+              memcpy(v, reinterpret_cast<const void*>(nodes[i] + 0xd8), 24);
+              fprintf(stderr, "[script] sprite node %#llx: %lld positions, capacity %lld (storage %#llx)\n",
+                      static_cast<unsigned long long>(nodes[i]), static_cast<long long>((v[1] - v[0]) / 12),
+                      static_cast<long long>((v[2] - v[0]) / 12), static_cast<unsigned long long>(v[0]));
+              if (a == "spritearm" && v[2] > v[0] && armed < 4) at[armed++] = v[2];
+            }
+            if (armed) fprintf(stderr, "[script] spritearm: %d write watches past capacity %s\n", armed,
+                               ArmHwWatch(at, lens, armed) ? "armed" : "FAILED");
+            fprintf(stderr, "[script] %d sprite-array nodes\n", n);
+            return true;
+          }
+#endif
+#if defined(_WIN32)
+          if (a.rfind("arenawatch=", 0) == 0 && mgr) {
+            // Hardware watch on a menu's element-block cursor (pool entry +8): whatever builds elements into
+            // the menu (a store page switch, say) shows up with its call chain.
+            const int id = atoi(a.c_str() + 11);
+            uint64_t m = 0, e = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            if (m) memcpy(&e, reinterpret_cast<const void*>(m + 0x18), 8);
+            uint64_t at[1] = {e + 8};
+            int len[1] = {8};
+            const bool ok = e && ArmHwWatch(at, len, 1);
+            fprintf(stderr, "[script] arenawatch menu %d: entry %#llx cursor watch %s\n", id,
+                    static_cast<unsigned long long>(e), ok ? "armed" : "FAILED");
+            return true;
+          }
+#endif
+          if (a.rfind("menuinfo=", 0) == 0 && mgr) {
+            // A menu's object and its provider (+0x28, the screen's logic: button handlers, data), each with its
+            // vtable as an image offset (tools\vtnames.py names the class).
+            const int id = atoi(a.c_str() + 9);
+            uint64_t m = 0, p = 0, mv = 0, pv = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            if (m) memcpy(&mv, reinterpret_cast<const void*>(m), 8);
+            if (m) memcpy(&p, reinterpret_cast<const void*>(m + 0x28), 8);
+            if (p && ReadableHere(reinterpret_cast<const void*>(p), 8)) memcpy(&pv, reinterpret_cast<const void*>(p), 8);
+            fprintf(stderr, "[script] menuinfo %d: menu %#llx vt +%#llx, provider %#llx vt +%#llx\n", id,
+                    static_cast<unsigned long long>(m), static_cast<unsigned long long>(mv ? mv - ctx.image_base : 0),
+                    static_cast<unsigned long long>(p), static_cast<unsigned long long>(pv ? pv - ctx.image_base : 0));
+            return true;
+          }
+          if (a.rfind("arena=", 0) == 0 && mgr) {
+            // A menu's element block (MenuManager pool entry, the menu keeps it at +0x18): base +0, cursor +8,
+            // capacity +0x10, remaining +0x18. Elements are taken from it without a bounds check (0x12807e4),
+            // so remaining below zero means the menu has written past the block's end. The menu's own size
+            // total (sizing pass, virtual method 7) is at menu +8.
+            const int id = atoi(a.c_str() + 6);
+            uint64_t m = 0, e = 0, f[4] = {}, need = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            if (m) memcpy(&e, reinterpret_cast<const void*>(m + 0x18), 8);
+            if (m) memcpy(&need, reinterpret_cast<const void*>(m + 8), 8);
+            if (e && ReadableHere(reinterpret_cast<const void*>(e), 32)) memcpy(f, reinterpret_cast<const void*>(e), 32);
+            fprintf(stderr, "[script] arena menu %d (%#llx) frame %ld: block %#llx..%#llx capacity %lld, used %lld, "
+                    "remaining %lld; sized total %lld\n", id, static_cast<unsigned long long>(m), arc::ShimFrameNumber(),
+                    static_cast<unsigned long long>(f[0]), static_cast<unsigned long long>(f[0] + f[2]),
+                    static_cast<long long>(f[2]), static_cast<long long>(f[1] - f[0]),
+                    static_cast<long long>(f[3]), static_cast<long long>(need));
+            return true;
+          }
+          if ((a.rfind("freewatch=", 0) == 0 || a.rfind("freecheck=", 0) == 0 || a.rfind("freearm=", 0) == 0) && mgr) {
+            // A menu's cached layout tree (the resize crash walks one holding a freed child): the menu keeps
+            // it at +0xb0; the list head is +0xb0+0x20 = menu +0xd0; a node has next at +0 and its item at
+            // +0x18 (0x140965c). An item is a layout group: children vector begin/end at +0x10/+0x18, each
+            // child's vtable slot 1 (0x141c5d4 / 0x141cac8 for groups) is called on it. freewatch arms every
+            // node, group, child and vector storage for frees (tag = vtable offset; 1 = vector storage, 2 =
+            // list node); freecheck walks the same tree and reports any pointer in it whose block was freed.
+            // freearm: hardware write watches (ARC_HWWATCH's handler) on up to four blocks of the tree that sit
+            // right after float data -- the resize crash is a vertex array overrunning into one of them.
+            const bool arm = a[4] == 'a';
+            const bool check = a[4] == 'c' || arm;
+            const int id = atoi(a.c_str() + a.find('=') + 1);
+            std::vector<uint64_t> arm_at;
+            auto floaty = [](uint32_t v) {
+              if (v == 0) return true;
+              const int ex = static_cast<int>((v >> 23) & 0xff);
+              return ex >= 127 - 4 && ex <= 127 + 16;  // |x| between 1/16 and 65536
+            };
+            const uint64_t base = ctx.image_base;
+            uint64_t m = 0, node = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            if (m) memcpy(&node, reinterpret_cast<const void*>(m + 0xd0), 8);
+            int seen = 0, stale = 0;
+            // First 8 bytes of each block at arm time (a vtable or a vector's first element): a block whose
+            // first word changed without being freed was overwritten in place.
+            static std::map<uint64_t, uint64_t> first_word;
+            static std::set<uint64_t> reported;
+            auto touch = [&](uint64_t p, uint64_t tag, const char* what, uint64_t parent, int index) {
+              ++seen;
+              uint64_t w = 0;
+              const bool rd = ReadableHere(reinterpret_cast<const void*>(p), 32);
+              if (rd) memcpy(&w, reinterpret_cast<const void*>(p), 8);
+              if (!check) { arc::ShimWatchFree(p, tag); first_word[p] = w; return; }
+              if (arm) {
+                uint32_t before[4] = {};
+                // p - 16 is this block's heap header; the block below ends just before it.
+                if (ReadableHere(reinterpret_cast<const void*>(p - 32), 16)) {
+                  memcpy(before, reinterpret_cast<const void*>(p - 32), 16);
+                  int nz = 0;
+                  bool all = true;
+                  for (uint32_t v : before) { all = all && floaty(v); nz += v != 0; }
+                  if (all && nz >= 2 && arm_at.size() < 4) {
+                    arm_at.push_back(p);
+                    fprintf(stderr, "[script] freearm menu %d: %s %#llx (tag %#llx) follows floats %08x %08x %08x %08x\n",
+                            id, what, static_cast<unsigned long long>(p), static_cast<unsigned long long>(tag),
+                            before[0], before[1], before[2], before[3]);
+                  }
+                }
+                return;
+              }
+              auto fw = first_word.find(p);
+              if (rd && fw != first_word.end() && fw->second != w && reported.insert(p).second) {
+                ++stale;
+                uint64_t q[4] = {};
+                memcpy(q, reinterpret_cast<const void*>(p), 32);
+                fprintf(stderr, "[script] freecheck menu %d: %s %#llx (tag %#llx) at index %d of %#llx OVERWRITTEN, "
+                        "was %#llx, now %016llx %016llx %016llx %016llx\n", id, what, static_cast<unsigned long long>(p),
+                        static_cast<unsigned long long>(tag), index, static_cast<unsigned long long>(parent),
+                        static_cast<unsigned long long>(fw->second), static_cast<unsigned long long>(q[0]),
+                        static_cast<unsigned long long>(q[1]), static_cast<unsigned long long>(q[2]),
+                        static_cast<unsigned long long>(q[3]));
+                // Where the float run starts (the overrunning buffer's first bytes, or the first word it wrote),
+                // and who holds a pointer into it.
+                {
+                  uint64_t s = p;
+                  while (p - s < 0x100000 && ReadableHere(reinterpret_cast<const void*>(s - 8), 8)) {
+                    uint32_t h[2];
+                    memcpy(h, reinterpret_cast<const void*>(s - 8), 8);
+                    if (!floaty(h[0]) || !floaty(h[1]) || (h[0] == 0 && h[1] == 0)) break;
+                    s -= 8;
+                  }
+                  uint64_t before[2] = {};
+                  if (ReadableHere(reinterpret_cast<const void*>(s - 16), 16))
+                    memcpy(before, reinterpret_cast<const void*>(s - 16), 16);
+                  fprintf(stderr, "[owner] float run starts at %#llx (%#llx below the object); 16 bytes before it: "
+                          "%016llx %016llx\n", static_cast<unsigned long long>(s), static_cast<unsigned long long>(p - s),
+                          static_cast<unsigned long long>(before[0]), static_cast<unsigned long long>(before[1]));
+#if defined(_WIN32)
+                  ReportOwners(s - 0x40, p + 0x40, base);
+#endif
+                }
+                // The bytes around it: an overrun from the block below shows as its tail running into this one.
+                if (ReadableHere(reinterpret_cast<const void*>(p - 0x80), 0xc0)) {
+                  for (int k = -0x80; k < 0x40; k += 0x10) {
+                    uint64_t r[2];
+                    memcpy(r, reinterpret_cast<const void*>(p + k), 16);
+                    fprintf(stderr, "[script]    %+5d  %016llx %016llx\n", k, static_cast<unsigned long long>(r[0]),
+                            static_cast<unsigned long long>(r[1]));
+                  }
+                }
+              }
+              const long f = arc::ShimFreedAt(p);
+              if (f < 0) return;
+              ++stale;
+              fprintf(stderr, "[script] freecheck menu %d: %s %#llx (tag %#llx) at index %d of %#llx was freed at frame %ld\n",
+                      id, what, static_cast<unsigned long long>(p), static_cast<unsigned long long>(tag), index,
+                      static_cast<unsigned long long>(parent), f);
+            };
+            // Node kinds by their visit method (vtable slot 1): list nodes keep a child vector at +0x10/+0x18
+            // (0x141c5d4, 0x141cac8, 0x141cec8); a pair node has children at +0x18 and +0x20 (0x141cf78).
+            // Any other visit method is a leaf as far as this walk knows; its offset is printed once.
+            static std::set<uint64_t> unknown_visit;
+            std::function<void(uint64_t, int)> group;
+            auto child = [&](uint64_t ch, uint64_t parent, int index, int depth) {
+              if (!ch) return;
+              uint64_t cvt = 0, slot1 = 0;
+              const bool readable = ReadableHere(reinterpret_cast<const void*>(ch), 8);
+              if (readable) memcpy(&cvt, reinterpret_cast<const void*>(ch), 8);
+              touch(ch, cvt ? cvt - base : 0, "child", parent, index);
+              if (!readable) return;
+              if (cvt > base && ReadableHere(reinterpret_cast<const void*>(cvt + 8), 8))
+                memcpy(&slot1, reinterpret_cast<const void*>(cvt + 8), 8);
+              const uint64_t v = slot1 - base;
+              if (v == 0x141c5d4 || v == 0x141cac8 || v == 0x141cec8 || v == 0x141cf78) {
+                group(ch, depth + 1);
+              } else if (unknown_visit.insert(v).second) {
+                fprintf(stderr, "[script] free%s: leaf kind vt +%#llx visit +%#llx\n", check ? "check" : "watch",
+                        static_cast<unsigned long long>(cvt - base), static_cast<unsigned long long>(v));
+              }
+            };
+            group = [&](uint64_t g, int depth) {
+              if (depth > 40 || !ReadableHere(reinterpret_cast<const void*>(g), 0x28)) return;
+              uint64_t vt = 0, slot1 = 0, b = 0, e = 0;
+              memcpy(&vt, reinterpret_cast<const void*>(g), 8);
+              if (vt > base && ReadableHere(reinterpret_cast<const void*>(vt + 8), 8))
+                memcpy(&slot1, reinterpret_cast<const void*>(vt + 8), 8);
+              memcpy(&b, reinterpret_cast<const void*>(g + 0x10), 8);
+              memcpy(&e, reinterpret_cast<const void*>(g + 0x18), 8);
+              if (slot1 - base == 0x141cf78) {
+                uint64_t r = 0;
+                memcpy(&r, reinterpret_cast<const void*>(g + 0x20), 8);
+                child(e, g, 0, depth);
+                child(r, g, 1, depth);
+                return;
+              }
+              if (b && e >= b && e - b < 0x8000 && ReadableHere(reinterpret_cast<const void*>(b), e - b + 8)) {
+                if (e > b) touch(b, 1, "vector storage", g, -1);
+                for (uint64_t at = b, i = 0; at < e; at += 8, ++i) {
+                  uint64_t ch = 0;
+                  memcpy(&ch, reinterpret_cast<const void*>(at), 8);
+                  child(ch, g, static_cast<int>(i), depth);
+                }
+              }
+            };
+            for (int i = 0; node && i < 64 && ReadableHere(reinterpret_cast<const void*>(node), 0x20); ++i) {
+              uint64_t item = 0, next = 0, ivt = 0;
+              memcpy(&item, reinterpret_cast<const void*>(node + 0x18), 8);
+              memcpy(&next, reinterpret_cast<const void*>(node), 8);
+              touch(node, 2, "list node", m + 0xb0, i);
+              if (item && ReadableHere(reinterpret_cast<const void*>(item), 8)) {
+                memcpy(&ivt, reinterpret_cast<const void*>(item), 8);
+                touch(item, ivt - base, "item", node, i);
+                group(item, 0);
+              }
+              node = next;
+            }
+#if defined(_WIN32)
+            if (arm && !arm_at.empty()) {
+              int lens[4] = {8, 8, 8, 8};
+              const bool ok = ArmHwWatch(arm_at.data(), lens, static_cast<int>(arm_at.size()));
+              fprintf(stderr, "[script] freearm menu %d: %zu hardware watches %s\n", id, arm_at.size(),
+                      ok ? "armed (guest thread)" : "FAILED to arm");
+            }
+#endif
+            uint64_t head = 0;
+            if (m) memcpy(&head, reinterpret_cast<const void*>(m + 0xd0), 8);
+            fprintf(stderr, "[script] %s menu %d (%#llx, list head %#llx) frame %ld: %d blocks %s%s\n",
+                    check ? "freecheck" : "freewatch", id, static_cast<unsigned long long>(m),
+                    static_cast<unsigned long long>(head), arc::ShimFrameNumber(), seen,
+                    check ? "checked, stale: " : "armed", check ? std::to_string(stale).c_str() : "");
             return true;
           }
           if (a == "menus") {

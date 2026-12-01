@@ -648,6 +648,31 @@ void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
   g_quit_requested = true;
 }
 
+// The store's display-list builder (0x99d1b8, made overridable by tools\direct_hooks.txt; jumped to from 0x8fd698
+// in show_category). Pass-through for now; ARC_TRACE_STORE_BUILD=1 logs each call: its first arguments and the
+// current category's card count before and after (the store object is global 0x1ae47e0, its category +0x1a8,
+// the category's display list +0x18 / +0x20). The place for sort / filter / hide-locked.
+void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
+  static const bool trace = getenv("ARC_TRACE_STORE_BUILD") != nullptr;
+  auto rd = [](uint64_t a) {
+    uint64_t v = 0;
+    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
+    return v;
+  };
+  const uint64_t store = rd(c->image_base + 0x1ae47e0);
+  const uint64_t cat = rd(store ? store + 0x1a8 : 0);
+  const long before = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
+  const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
+  arc_call_original(c, target);
+  if (trace) {
+    const long after = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
+    fprintf(stderr, "[store] display builder: x0 %#llx x1 %#llx x2 %#llx; store %#llx category %#llx: %ld -> %ld cards\n",
+            static_cast<unsigned long long>(a0), static_cast<unsigned long long>(a1),
+            static_cast<unsigned long long>(a2), static_cast<unsigned long long>(store),
+            static_cast<unsigned long long>(cat), before, after);
+  }
+}
+
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
   const int x = static_cast<int>(c->x[1]), y = static_cast<int>(c->x[2]);
@@ -2114,6 +2139,7 @@ int main(int argc, char** argv) {
         for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
           arc_register_override(ctx.image_base + at, WeatherGridOverride);
       arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
+      arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
         const uint64_t vt = strtoull(tm, &end, 16);

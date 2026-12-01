@@ -29,6 +29,22 @@ import sys
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 
+
+def _load_direct_hooks() -> set:
+    """tools\\direct_hooks.txt: image offsets (hex), one per line, # comments. Direct calls and jumps to these go
+    through arc_dispatch so host overrides can see them (Lifter.call_expr)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct_hooks.txt")
+    hooks = set()
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            word = line.split("#", 1)[0].strip()
+            if word:
+                hooks.add(int(word, 16))
+    return hooks
+
+
+DIRECT_HOOKS = _load_direct_hooks()
+
 try:
     import capstone
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
@@ -1588,25 +1604,25 @@ class Lifter:
             t = branch_target(ops[0])
             if func_start <= t < func_end:
                 return [f"goto L_{t:x};"]
-            return [f"{self.fn_name(t)}(c); return;"]
+            return [f"{self.call_expr(t)}; return;"]
         if m.startswith("b.") and m[2:] in COND_INDEX:
             t = branch_target(ops[0])
             cond = COND_INDEX[m[2:]]
             body = (f"goto L_{t:x};" if func_start <= t < func_end
-                    else f"{{ {self.fn_name(t)}(c); return; }}")
+                    else f"{{ {self.call_expr(t)}; return; }}")
             return [f"if (ARC_COND(c, {cond})) {body}"]
         if m in ("cbz", "cbnz"):
             t = branch_target(ops[1])
             test = "==" if m == "cbz" else "!="
             body = (f"goto L_{t:x};" if func_start <= t < func_end
-                    else f"{{ {self.fn_name(t)}(c); return; }}")
+                    else f"{{ {self.call_expr(t)}; return; }}")
             return [f"if (({self.read(ops[0])}) {test} 0) {body}"]
         if m in ("tbz", "tbnz"):
             t = branch_target(ops[2])
             test = "==" if m == "tbz" else "!="
             bit = ops[1].imm
             body = (f"goto L_{t:x};" if func_start <= t < func_end
-                    else f"{{ {self.fn_name(t)}(c); return; }}")
+                    else f"{{ {self.call_expr(t)}; return; }}")
             return [f"if ((({self.read(ops[0])}) >> {bit} & 1) {test} 0) {body}"]
         if m == "bl":
             t = branch_target(ops[0])
@@ -1633,7 +1649,7 @@ class Lifter:
                 return ["arc_longjmp(c, ARC_X_R(c, 0), (int)ARC_X_R(c, 1));"]
             return [f"ARC_X_W(c, 30, {self.base_expr()} + "
                     f"UINT64_C({insn.address + 4}));",
-                    f"{self.fn_name(t)}(c);"]
+                    f"{self.call_expr(t)};"]
         if m == "blr":
             return [f"ARC_X_W(c, 30, {self.base_expr()} + "
                     f"UINT64_C({insn.address + 4}));",
@@ -2225,6 +2241,16 @@ class Lifter:
     def fn_name(self, addr: int) -> str:
         self.referenced.add(addr)
         return f"fn{self.image_index}_{addr:x}"
+
+    def call_expr(self, addr: int) -> str:
+        """A direct call or jump to addr. Normally a plain C call; for an address listed in tools\\direct_hooks.txt
+        (local, 2026-11-30) it goes through arc_dispatch instead, so a host override (arc_register_override) sees
+        it the way it sees calls through a pointer. Only image 0. tools\\apply_direct_hooks.py makes the same
+        change in already generated files; the two must emit identical text."""
+        if self.image_index == 0 and addr in DIRECT_HOOKS:
+            self.fn_name(addr)  # still referenced, still in the dispatch table
+            return f"arc_dispatch(c, {self.base_expr()} + UINT64_C({addr}))"
+        return f"{self.fn_name(addr)}(c)"
 
     def base_expr(self) -> str:
         """The load address of the image this function came from.

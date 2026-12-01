@@ -1,0 +1,6 @@
+# Direct calls the host can override (local, 2026-11-30). Image offsets in libscorpio.so, hex, one per line.
+# Every direct call or jump to a listed function goes through arc_dispatch, so arc_register_override sees it
+# the same way it sees a call through a pointer. Read by tools\lifter.py (Lifter.call_expr) when lifting, and by
+# tools\apply_direct_hooks.py to patch already generated files without a re-lift. CODE-MAP "Mod hooks".
+
+0x99d1b8   # store display-list builder (jumped to from 0x8fd698 in show_category): store sort / filter / hide locked

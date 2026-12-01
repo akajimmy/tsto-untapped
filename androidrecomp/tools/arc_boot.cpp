@@ -1810,6 +1810,9 @@ int main(int argc, char** argv) {
         (std::string(kBridge) + "pointerMoved").c_str());
     const uint64_t released = g_image.Lookup(
         (std::string(kBridge) + "pointerReleased").c_str());
+    // Keys, for the test script's back / key= actions (local, 2026-11-30): Android's key events, e.g. 4 = Back.
+    const uint64_t key_pressed = g_image.Lookup((std::string(kBridge) + "keyPressed").c_str());
+    const uint64_t key_released = g_image.Lookup((std::string(kBridge) + "keyReleased").c_str());
     if (!render) {
       fprintf(stderr, "no OGLESRender to loop on\n");
       return 1;
@@ -1873,6 +1876,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
                 window.width(), window.height());
         arc::ShimSetScreenSize(window.width(), window.height());
+        const int old_w = g_screen_w.load(), old_h = g_screen_h.load();  // for the open-menu realignment below
         NoteScreenSize(window.width(), window.height());
         if (resize_reinit && reinit) {
           fprintf(stderr, "[window] OGLESInit %dx%d first (ARC_RESIZE_REINIT)\n", window.width(), window.height());
@@ -1938,10 +1942,22 @@ int main(int argc, char** argv) {
           uint64_t handler = 0;
           bool any_hud = false;
           int other = -1;
+          // ARC_RELAYOUT_IGNORE=id,id (test runs): menus not counted as "another menu is open".
+          static const std::vector<int> ignore_ids = [] {
+            std::vector<int> out;
+            for (const char* p = getenv("ARC_RELAYOUT_IGNORE"); p && *p;) {
+              char* end = nullptr;
+              const long v = strtol(p, &end, 10);
+              if (end == p) break;
+              out.push_back(static_cast<int>(v));
+              p = *end ? end + 1 : end;
+            }
+            return out;
+          }();
           for (const Shown& s : shown) {
             if (s.id == 2) handler = s.provider;
             if (hud_family(s.id)) any_hud = true;
-            else other = s.id;
+            else if (std::find(ignore_ids.begin(), ignore_ids.end(), s.id) == ignore_ids.end()) other = s.id;
           }
           // With any other menu up (a popup, the store, a dialog) nothing is touched: the HUD handler keeps the
           // HUD hidden while it is open and re-shows it, freshly laid out, when it closes (run pp1). Hiding and
@@ -1983,6 +1999,117 @@ int main(int argc, char** argv) {
               ReportFrames();
               ReportRegisters(&ctx);
               alive = false;
+            }
+          }
+          // Every other open menu (the store, popups, Daily Challenges, ...) stays open and is realigned in
+          // place (local, 2026-11-30; CODE-MAP "UI layout"). The game only places a screen's elements when it
+          // builds it, so the port moves them the way the game's own HUD relayout does, a rule fitted and
+          // checked against that relayout (tools\uirelayout_check.py, run uirl3: every visible element of
+          // four HUD menus within 4 px):
+          //   * a hidden BGMenuGraphic on an edge of the old screen (within 8 px) is a screen anchor: its group
+          //     -- it and the siblings after it -- shifts by (x / old width, y / old height) x the size change;
+          //     an anchor elsewhere, or under an anchored group, is relative and inherits;
+          //   * a BGMenuContainer at local 0,0 is transparent (its children move, it does not);
+          //   * positions are local to the parent, so each element moves by its target shift minus what its
+          //     ancestors already moved; descendants follow their parent.
+          // Moves go through the game's SetPosition (0x13fb7f0), z kept. ARC_MENU_REALIGN=0 turns it off.
+          static const bool realign = [] {
+            const char* e = getenv("ARC_MENU_REALIGN");
+            return !(e && *e == '0');
+          }();
+          if (alive && realign && old_w > 0 && old_h > 0) {
+            const uint64_t base = ctx.image_base;
+            const float dw = static_cast<float>(window.width() - old_w), dh = static_cast<float>(window.height() - old_h);
+            auto rd8 = [](uint64_t at, uint64_t* v) {
+              if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
+              memcpy(v, reinterpret_cast<const void*>(at), 8);
+              return true;
+            };
+            auto rdf = [](uint64_t at) -> float {
+              float f = 0;
+              if (at && ReadableHere(reinterpret_cast<const void*>(at), 4)) memcpy(&f, reinterpret_cast<const void*>(at), 4);
+              return f;
+            };
+            auto children = [&](uint64_t node, std::vector<uint64_t>* out) {
+              uint64_t list = 0, b = 0, e = 0;
+              if (!rd8(node + 0xe0, &list) || !list || !rd8(list, &b) || !rd8(list + 8, &e)) return;
+              if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return;
+              for (uint64_t p = b; p < e; p += 8) {
+                uint64_t child = 0, cvt = 0;
+                if (!rd8(p, &child) || !rd8(child, &cvt)) { out->clear(); return; }
+                if (cvt < base + 0x1900000 || cvt > base + 0x1b10000) { out->clear(); return; }
+                out->push_back(child);
+              }
+            };
+            long moved = 0, failed = 0;
+            auto set_pos = [&](uint64_t el, float x, float y, float z) {
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = el;
+              arc_s_w(&ctx, 0, x);
+              arc_s_w(&ctx, 1, y);
+              arc_s_w(&ctx, 2, z);
+              EntryCall c{};
+              call_guest(base + 0x13fb7f0, &c);
+              if (c.rc == 0) ++moved; else ++failed;
+            };
+            // node: the container whose children are placed; pabs: its absolute old position; pT / panch: the
+            // target shift and "anchored" of the path; pacc: the shift its ancestors (and it) already received.
+            std::function<void(uint64_t, float, float, float, float, bool, float, float, int)> place =
+                [&](uint64_t node, float pax, float pay, float pTx, float pTy, bool panch, float paccx, float paccy,
+                    int depth) {
+                  if (depth > 32) return;
+                  std::vector<uint64_t> kids;
+                  children(node, &kids);
+                  float sTx = pTx, sTy = pTy;
+                  bool sanch = panch;
+                  for (uint64_t c : kids) {
+                    uint64_t vt = 0;
+                    rd8(c, &vt);
+                    const float x = rdf(c + 0x14), y = rdf(c + 0x24), z = rdf(c + 0x34);
+                    const float ax = pax + x, ay = pay + y;
+                    const bool hidden = ReadableHere(reinterpret_cast<const void*>(c + 0xd1), 1) &&
+                                        *reinterpret_cast<const uint8_t*>(c + 0xd1) == 0;
+                    // Per axis: near the start edge 0, near the far edge 1, near the centre line 0.5 (centred
+                    // popups), otherwise the raw ratio. A screen anchor has at least one recognised axis.
+                    auto axis = [](float a, float size, float* f) {
+                      if (a <= 8) { *f = 0; return true; }
+                      if (a >= size - 8) { *f = 1; return true; }
+                      // 3 %: the welcome popup's centre anchor is 2.8 % off the line, its relative anchor 5.1 %.
+                      if (std::fabs(a - size / 2) <= size * 0.03f) { *f = 0.5f; return true; }
+                      *f = a / size;
+                      return false;
+                    };
+                    float fx = 0, fy = 0;
+                    const bool kx = axis(ax, static_cast<float>(old_w), &fx);
+                    const bool ky = axis(ay, static_cast<float>(old_h), &fy);
+                    // A nested anchor re-anchors only on a screen corner (the store's corner buttons under its
+                    // centred frame); other nested anchors are relative and inherit. Targets in whole pixels, so
+                    // children are not nudged by rounding at each level.
+                    const bool corner = kx && ky && (fx == 0 || fx == 1) && (fy == 0 || fy == 1);
+                    if (vt == base + 0x1a51a80 && hidden && ((!panch && (kx || ky)) || (panch && corner))) {
+                      sTx = std::round(fx * dw);
+                      sTy = std::round(fy * dh);
+                      sanch = true;
+                    }
+                    const bool transparent = vt == base + 0x1a51c48 && x == 0 && y == 0;
+                    const float lx = transparent ? 0 : sTx - paccx, ly = transparent ? 0 : sTy - paccy;
+                    const int rx = static_cast<int>(lx >= 0 ? lx + 0.5f : lx - 0.5f);
+                    const int ry = static_cast<int>(ly >= 0 ? ly + 0.5f : ly - 0.5f);
+                    if (rx || ry) set_pos(c, x + rx, y + ry, z);
+                    place(c, ax, ay, sTx, sTy, sanch, paccx + rx, paccy + ry, depth + 1);
+                  }
+                };
+            uint64_t mgr = 0;
+            rd8(base + 0x1ae0128, &mgr);
+            for (const Shown& s : shown) {
+              if (hud_family(s.id)) continue;  // the HUD is re-laid out by the game (above, or when menus close)
+              uint64_t root = 0;
+              if (!rd8(s.menu + 0x10, &root) || !root) continue;
+              const long before = moved;
+              place(root, rdf(root + 0x14), rdf(root + 0x24), 0, 0, false, 0, 0, 0);
+              fprintf(stderr, "[window] realigned open menu %d in place: %ld elements moved%s\n", s.id, moved - before,
+                      failed ? " (some moves FAILED)" : "");
             }
           }
         }
@@ -2398,11 +2525,20 @@ int main(int argc, char** argv) {
         // vector (begin, end) of child pointers, the list the render walk 0x13fc224 follows. Static reading so
         // far; this dump is how it gets confirmed. Every read is checked.
         {
-          static const long dump_frame = [] {
-            const char* s = getenv("ARC_UI_DUMP");
-            return s ? strtol(s, nullptr, 10) : -1L;
+          // One frame or several, comma-separated (e.g. before and after a scripted resize).
+          static const std::vector<long> dump_frames = [] {
+            std::vector<long> out;
+            for (const char* p = getenv("ARC_UI_DUMP"); p && *p;) {
+              char* end = nullptr;
+              const long f = strtol(p, &end, 10);
+              if (end == p) break;
+              out.push_back(f);
+              p = *end ? end + 1 : end;
+            }
+            return out;
           }();
-          if (frames + 1 == dump_frame) {
+          if (std::find(dump_frames.begin(), dump_frames.end(), frames + 1) != dump_frames.end()) {
+            fprintf(stderr, "[uidump] frame %ld, screen %dx%d\n", frames + 1, window.width(), window.height());
             const uint64_t base = ctx.image_base;
             auto rd8 = [](uint64_t at, uint64_t* v) {
               if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
@@ -2499,10 +2635,69 @@ int main(int argc, char** argv) {
           }
         }
 #endif
+        // Game actions in the test script, so a test needs no taps (local, 2026-11-30, Nick: "open the shop,
+        // close a window, fire a debug message, without tapping"):
+        //   mark=TEXT   a "[mark] frame N TEXT" line in the log, to line test steps up with what follows
+        //   back        Android's Back key (keyPressed / keyReleased 4), the game's own back handling
+        //   key=N       any Android key code the same way
+        //   show=ID     MenuManager::ShowMenu(manager, ID, no provider, 0, 0, 0) -- raw: a screen that needs a
+        //               provider or setup may misbehave; prefer the game's own route when there is one
+        //   hide=ID     MenuManager::HideMenu(manager, menu, ID) for a showing menu
+        //   menus       list the showing menus by id
+        auto game_action = [&](const std::string& a) -> bool {
+          auto guest = [&](uint64_t addr, std::initializer_list<uint64_t> args) -> bool {
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            int i = 0;
+            for (uint64_t v : args) ctx.x[i++] = v;
+            EntryCall c{};
+            call_guest(addr, &c);
+            return c.rc == 0;
+          };
+          uint64_t mgr = 0;
+          memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
+          if (a.rfind("mark=", 0) == 0) {
+            fprintf(stderr, "[mark] frame %ld %s\n", frames + 1, a.c_str() + 5);
+            return true;
+          }
+          if (a == "back" || a.rfind("key=", 0) == 0) {
+            const uint64_t code = a == "back" ? 4 : strtoull(a.c_str() + 4, nullptr, 10);
+            const bool ok = key_pressed && key_released && call(key_pressed, {code}) && call(key_released, {code});
+            fprintf(stderr, "[script] key %llu: %s\n", static_cast<unsigned long long>(code), ok ? "sent" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
+          if (a == "menus") {
+            fprintf(stderr, "[script] showing menus:");
+            for (int id = 0; mgr && id <= 0x9a; ++id) {
+              uint64_t m = 0;
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+              if (m && *reinterpret_cast<const uint8_t*>(m + 0xa5)) fprintf(stderr, " %d", id);
+            }
+            fprintf(stderr, "\n");
+            return true;
+          }
+          if ((a.rfind("show=", 0) == 0 || a.rfind("hide=", 0) == 0) && mgr) {
+            const int id = atoi(a.c_str() + 5);
+            if (id < 0 || id > 0x9a) return false;
+            bool ok;
+            if (a[0] == 's') {
+              ok = guest(ctx.image_base + 0x1292e70, {mgr, static_cast<uint64_t>(id), 0, 0, 0, 0});
+            } else {
+              uint64_t m = 0;
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+              ok = m && guest(ctx.image_base + 0x129439c, {mgr, m, static_cast<uint64_t>(id)});
+            }
+            fprintf(stderr, "[script] %s menu %d: %s\n", a[0] == 's' ? "show" : "hide", id, ok ? "done" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
+          return false;
+        };
         for (const WinStep& st : steps) {
           if (st.frame != frames + 1) continue;
           if (st.action.rfind("shot=", 0) == 0) pending_shot = st.action.substr(5);
-          else if (!window.Apply(st.action))
+          else if (!game_action(st.action) && !window.Apply(st.action))
             fprintf(stderr, "[window] script: unknown action '%s'\n", st.action.c_str());
         }
       }

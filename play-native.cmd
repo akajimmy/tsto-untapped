@@ -34,6 +34,10 @@ rem The STABLE build (2026-11-30): stable\ holds the build Nick plays; test buil
 rem reach stable\ only through promote-stable.cmd, on Nick's word. stable\BUILD.txt says which build it is.
 if not exist "%T%stable\arc_boot.exe" (echo no stable build in %T%stable -- run promote-stable.cmd first & exit /b 1)
 set ARC_BUILD=%T%stable
+rem Port UI mods (2026-11-30): mods\overlay holds the modded game scripts package built by tools\mod_scripts.py
+rem (zoom buttons on the HUD). The game reads files from it instead of work\assets when they exist there. A build
+rem that predates ARC_ASSET_OVERLAY ignores it. Delete or rename mods\overlay to play without the mods.
+if not defined ARC_ASSET_OVERLAY if exist "%T%mods\overlay\dlc" set ARC_ASSET_OVERLAY=%T%mods\overlay
 if exist "%T%stable\BUILD.txt" type "%T%stable\BUILD.txt"
 if exist "%T%_play.log" move /y "%T%_play.log" "%T%_play-prev.log" > nul
 echo starting the game (log: _play.log)...

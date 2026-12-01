@@ -699,6 +699,37 @@ void HudPressOverride(Arm64Ctx* c, uint64_t target) {
   fprintf(stderr, "[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
 }
 
+// The HUD's image provider (0x125c32c, reached through four vtables; returns the .rgb file name for a layer whose
+// graphic is set at run time, e.g. "ICO_XPBoost.rgb" for XPBoostIcon, or 0). A .mnt "g NAME" only finds sprites of
+// the menu atlas (scorpio_linear, checked 2026-12-01: every name in every .mnt is one), so the port's own art is a
+// standalone file supplied here, the way the game supplies its runtime icons: layer ZoomBarImage (mainhud.mnt, added
+// by tools\mod_scripts.py with "g align c c") -> MOD_ZoomBar.rgb (mods\art\zoombar.png, packed by mod_scripts.py).
+// x1 = layer id, named with the game's 0x13d38f0(&id) as in HudPressOverride; the id is cached once found.
+void HudImageOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t base = c->image_base;
+  const uint32_t id = static_cast<uint32_t>(c->x[1]);
+  Arm64Ctx keep = *c;
+  arc_call_original(c, target);
+  if (c->x[0]) return;
+  static std::atomic<int64_t> bar_id{-1};
+  static const char kBar[] = "MOD_ZoomBar.rgb";
+  bool ours = bar_id.load() == static_cast<int64_t>(id);
+  if (!ours && bar_id.load() < 0 && id) {
+    static uint64_t idbox;
+    idbox = id;
+    Arm64Ctx t = keep;
+    t.x[0] = reinterpret_cast<uint64_t>(&idbox);
+    arc_call_original(&t, base + 0x13d38f0);
+    const char* name = (t.x[0] && ReadableHere(reinterpret_cast<const void*>(t.x[0]), 1)) ? reinterpret_cast<const char*>(t.x[0]) : nullptr;
+    if (name && strcmp(name, "ZoomBarImage") == 0) {
+      bar_id = id;
+      ours = true;
+      fprintf(stderr, "[ui] zoom bar image: layer id %u -> %s\n", id, kBar);
+    }
+  }
+  if (ours) c->x[0] = reinterpret_cast<uint64_t>(kBar);
+}
+
 // Store sort key for one card (Nick's MuMu sort, 2026-11-29 spec; ported from make_zoom_patch.py KEYW). Game
 // routines are called through arc_call_original on a copy of the context (the override's own frame stays as it
 // is). Returns group << 48 | value; the list is then sorted ascending.
@@ -816,6 +847,20 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
     if (strcmp(e, "cheap") == 0) return 2;
     return 0;
   }();
+  // An explicit target (a quest's "Do It", 2026-12-01 crash): the builder's second argument is the store's pending
+  // request; when it names this category (request +0x40 == category), the builder's 0x99f3a8 finds the requested
+  // item and sets the focus to its position, and the defaults are skipped (0x99eb50 .. 0x99ec10). Measured (runs rq1,
+  // rq2): plain opens (front page, a tab) have request type 0 and do not name the category; the quest's Do It into
+  // Buildings has type 1, names it, and the game's focus is the quest's building (card 11, Control Building). That
+  // position is in the list as built; the card is remembered here so the focus follows it through sort and filters.
+  const bool explicit_target = a0 && a1 && ReadableHere(reinterpret_cast<const void*>(a1 + 8), 0x40) &&
+                               rd(a1 + 0x40) == a0 && *reinterpret_cast<const int32_t*>(a1 + 8) != 0;
+  uint64_t target_card = 0;
+  if (explicit_target && ReadableHere(reinterpret_cast<const void*>(a0 + 0x18), 0x88)) {
+    const int f = *reinterpret_cast<const int32_t*>(a0 + 0x98);
+    const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
+    if (f >= 0 && lb && le > lb && static_cast<uint64_t>(f) < (le - lb) / 8) target_card = rd(lb + f * 8);
+  }
   // Filters (Nick's MuMu filters), off by default: ARC_STORE_HIDE_LOCKED=1 drops level- and quest-locked cards
   // (sort groups 2 and 3), ARC_STORE_NO_DONUTS=1 drops cards priced in donuts. The list is shortened in place (its
   // end pointer, +0x20, moved down; the storage is the game's and stays as it is).
@@ -862,15 +907,38 @@ void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
   // Only a fresh open counts: a different category, or the store was closed since (g_store_last_cat is cleared by
   // the host while the store is not showing). A page being rebuilt (it runs again inside the store's own build,
   // after a wheel step or resize) keeps whatever first card it has (run ol1: zeroing every call undid the wheel).
+  // Order: the host's own card (wheel, resize) first; then an explicit target, which keeps the game's choice,
+  // moved to wherever the sort put that card; then open-at-left on a fresh open; a rebuild keeps its card. The
+  // result is always clamped to the list (a filter can shorten it below the game's index).
   if (a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x98), 4)) {
     const int want = g_store_focus.load();
-    const int was = *reinterpret_cast<const int32_t*>(a0 + 0x98);
-    if (want >= 0) *reinterpret_cast<int32_t*>(a0 + 0x98) = want;
-    else if (open_left && a0 != g_store_last_cat.load()) *reinterpret_cast<int32_t*>(a0 + 0x98) = 0;
+    int32_t* focus = reinterpret_cast<int32_t*>(a0 + 0x98);
+    const int was = *focus;
+    const char* why = "rebuild";
+    if (want >= 0) {
+      *focus = want;
+      why = "host card";
+    } else if (explicit_target) {
+      why = "explicit target";
+      if (target_card) {
+        const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
+        for (uint64_t at = lb, i = 0; lb && at < le; at += 8, ++i)
+          if (rd(at) == target_card) { *focus = static_cast<int32_t>(i); break; }
+      }
+    } else if (open_left && a0 != g_store_last_cat.load()) {
+      *focus = 0;
+      why = "fresh open";
+    }
+    const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
+    const long count = (lb && le >= lb) ? static_cast<long>((le - lb) / 8) : 0;
+    if (*focus >= count) *focus = count > 0 ? static_cast<int32_t>(count - 1) : 0;
+    if (*focus < -1) *focus = 0;
     if (trace)
-      fprintf(stderr, "[store] builder focus: category %#llx %s, was %d, now %d\n", static_cast<unsigned long long>(a0),
-              want >= 0 ? "host card" : a0 != g_store_last_cat.load() ? "fresh open" : "rebuild", was,
-              *reinterpret_cast<const int32_t*>(a0 + 0x98));
+      fprintf(stderr, "[store] builder focus: category %#llx %s, was %d, now %d of %ld (request type %d, request names "
+              "this category: %s)\n",
+              static_cast<unsigned long long>(a0), why, was, *focus, count,
+              a1 && ReadableHere(reinterpret_cast<const void*>(a1 + 8), 4) ? *reinterpret_cast<const int32_t*>(a1 + 8) : -1,
+              a1 && rd(a1 + 0x40) == a0 ? "yes" : "no");
     g_store_last_cat = a0;
   }
   if (trace) {
@@ -2352,6 +2420,7 @@ int main(int argc, char** argv) {
       arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
       arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
       arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
+      arc_register_override(ctx.image_base + 0x125c32c, HudImageOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
         char* end = nullptr;
         const uint64_t vt = strtoull(tm, &end, 16);

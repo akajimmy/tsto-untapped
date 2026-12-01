@@ -998,6 +998,13 @@ const char* IdentityOverride(const char* name) {
 }
 
 const char* VersionOverride(const char* name) {
+  // The device's OS version, which the game sends as os_version (local, 2026-12-01). A phone answers with
+  // Android's own version; MuMu sends "15.0.0". ARC_DEVICE_VERSION sets it; without it the app version is
+  // answered, as before.
+  if (strcmp(name, "deviceVersion") == 0) {
+    static const char* d = getenv("ARC_DEVICE_VERSION");
+    if (d && *d) return d;
+  }
   if (strcmp(name, "appVersion") == 0 || strcmp(name, "clientVersion") == 0 ||
       strcmp(name, "getVersion") == 0 || strcmp(name, "deviceVersion") == 0 ||
       strcmp(name, "getApplicationVersion") == 0) {

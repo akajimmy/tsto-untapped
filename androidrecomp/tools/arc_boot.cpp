@@ -2600,6 +2600,28 @@ int main(int argc, char** argv) {
   for (const EntryStep& step : entries)
     if (step.at_frame == 0 && !run_entry(step)) return 1;
 
+  // The black title screen (local, 2026-12-01). LifecycleOnResume ("Application Did Become Active", 0x12c9fa0)
+  // sets App + 0x348, and while that byte is set the render function (0x13c9158, at 0x13c964c) clears the whole
+  // screen to black after everything is drawn. The game clears the byte again in RebuildTextureTask (method 7,
+  // 0x12d4074) once the textures are rebuilt. On a phone the activity resumes before the GL thread runs the
+  // loading tasks, so the rebuild comes second and the title shows. In the port ScorpioJNI_init runs the first
+  // loading tasks itself, so the rebuild has already happened when LifecycleResume is called, and the screen stays
+  // black until the town's own load rebuilds textures again. This puts back the state a phone has at that point.
+  // Only the startup order is corrected: a later resume still blanks until the game's rebuild, as it should.
+  // ARC_KEEP_RESUME_BLANK=1 leaves the byte as the startup calls left it.
+  if (g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_LifecycleResume") && !getenv("ARC_KEEP_RESUME_BLANK")) {
+    ctx.sp = stack_top;
+    memset(ctx.x, 0, sizeof(ctx.x));
+    EntryCall c{};
+    call_guest(ctx.image_base + 0x13c8e84 /* App_Get */, &c);
+    const uint64_t app = c.rc == 0 ? ctx.x[0] : 0;
+    if (app && ReadableHere(reinterpret_cast<const void*>(app + 0x348), 1)) {
+      auto* blank = reinterpret_cast<volatile uint8_t*>(app + 0x348);
+      fprintf(stderr, "[boot] resume blank flag (App+0x348) was %d after startup; cleared\n", *blank);
+      *blank = 0;
+    }
+  }
+
   // The part Java does on Android: a thread that renders, presents, and hands
   // touches back in. Everything above this is setup that runs once; a title is
   // only actually running once something calls it again every frame.

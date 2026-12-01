@@ -287,6 +287,19 @@ void TraceThisDraw(unsigned texture, int count) {
           g_last_uniform4[1], g_last_uniform4[2], g_last_uniform4[3],
           is_on && is_on(0x0B71 /* GL_DEPTH_TEST */) ? "on" : "off", mask, func,
           is_on && is_on(0x0BE2 /* GL_BLEND */) ? "on" : "off", src, dst);
+  // Where the draw lands (local, 2026-12-01): a frame whose draws all leave no pixel is either drawing into
+  // another framebuffer or clipped away, and these four say which.
+  GLint fbo = -1, vp[4] = {0, 0, 0, 0}, sc[4] = {0, 0, 0, 0};
+  GLint cmask[4] = {-1, -1, -1, -1};
+  if (get_int) {
+    get_int(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &fbo);
+    get_int(0x0BA2 /* GL_VIEWPORT */, vp);
+    get_int(0x0C10 /* GL_SCISSOR_BOX */, sc);
+    get_int(0x0C23 /* GL_COLOR_WRITEMASK */, cmask);
+  }
+  fprintf(stderr, "[gl]   fbo %d viewport %d %d %d %d scissor=%s %d %d %d %d colormask %d%d%d%d\n", fbo, vp[0],
+          vp[1], vp[2], vp[3], is_on && is_on(0x0C11 /* GL_SCISSOR_TEST */) ? "on" : "off", sc[0], sc[1], sc[2],
+          sc[3], cmask[0], cmask[1], cmask[2], cmask[3]);
 }
 
 // Which guest code issued a draw. The census says which texture a layer uses
@@ -1205,6 +1218,27 @@ void Clear(unsigned mask) {
   }
   static auto real = reinterpret_cast<void (*)(unsigned)>(Real("glClear"));
   if (real) real(mask);
+  // In the traced frame, every clear in order among the draws (local, 2026-12-01): a clear after the draws
+  // wipes them, and the draw trace alone cannot show that.
+  if (TraceFrame() && arc::ShimFrameNumber() == TraceFrame()) {
+    GLint fbo = -1;
+    auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+    if (get_int) get_int(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &fbo);
+    fprintf(stderr, "[gl] clear mask=%#x fbo %d (gl frame %d)\n", mask, fbo, g_frame + 1);
+#if defined(_WIN32)
+    // Who cleared: lifted functions are host functions, so the host stack is the guest call chain
+    // (tools\logsum.py LOG --stacks names it).
+    void* frames[48];
+    const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    fprintf(stderr, "[gl] call chain of that clear:\n");
+    for (USHORT i = 0; i < got; ++i) {
+      const uint64_t pc = reinterpret_cast<uint64_t>(frames[i]);
+      if (pc >= exe && pc < exe + 0x10000000)
+        fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
+    }
+#endif
+  }
   ++g_frame;
   if (PerFrameEvery() && g_frame % PerFrameEvery() == 0)
     fprintf(stderr, "[gl] frame %d: %ld draws in the last %d frames\n", g_frame,

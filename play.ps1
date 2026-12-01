@@ -1,0 +1,66 @@
+# play.ps1 [PROFILE] [-DryRun] -- play Tapped Out natively (the tstorecomp port) against a server profile
+# (2026-12-01). Without PROFILE it plays the current one (profiles\current.txt, set with launcher.ps1); the usual way
+# to start it is play.cmd. -DryRun prints the settings and starts nothing.
+# What play-native.cmd did is kept: the stable build, the mods overlay, light telemetry, load progress in this
+# window, the stall report and the dump request. Per profile: the server, the content address, the network
+# allowlist, the state folder and the log. Every profile loads the shipped library (lib-shipped).
+param([string]$Profile = "", [switch]$DryRun)
+$ErrorActionPreference = "Stop"
+$T = $PSScriptRoot
+. "$T\profiles\profiles.ps1"
+if (-not $Profile) { $Profile = Get-CurrentServerProfileId }
+$p = Read-ServerProfile $Profile
+
+$lib = "$T\lib-shipped\arm64-v8a\libscorpio.so"
+if (-not (Test-Path $lib)) { $lib = "$T\$($p.Work)\lib\arm64-v8a\libscorpio.so" }
+$work = Join-Path $T $p.Work
+$log = Join-Path $T $p.Log
+
+$envs = [ordered]@{
+    WORK                 = $work
+    ARC_LIBRARY          = $lib
+    ARC_SERVER           = $p.Server
+    ARC_CONTENT_URL      = $p.Content
+    ARC_BUILD            = "$T\stable"
+    ARC_STAGE_CONSOLE    = "1"
+    ARC_SLOW_FRAME_MS    = "1000"
+    ARC_DUMP_REQUEST     = "$T\_dump.request"
+    ARC_STALL_SECONDS    = "10"
+}
+if ($p.Redirect) { $envs.ARC_SERVER_REDIRECT = $p.Redirect } else { $envs.ARC_NO_REDIRECT = "1" }
+if ($p.Allow) { $envs.ARC_TLS_ALLOW = $p.Allow }
+if ($p.TraceNet -eq "yes") { $envs.ARC_TRACE_NET = "1" }
+if (-not $env:ARC_NO_PLAY_STATS) {
+    $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
+}
+if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
+
+Write-Host "Server profile: $($p.Name) ($Profile)"
+if ($DryRun) {
+    Write-Host "DRY RUN - nothing started. Settings:"
+    $envs.GetEnumerator() | ForEach-Object { Write-Host ("  {0} = {1}" -f $_.Key, $_.Value) }
+    Write-Host "  start the local server: $($p.LocalServer)"
+    Write-Host "  log: $log"
+    exit 0
+}
+if (-not (Test-Path "$T\stable\arc_boot.exe")) { throw "no stable build in $T\stable -- run promote-stable.cmd first" }
+if (-not (Test-Path $work)) { throw "the profile's state folder $work does not exist" }
+
+if ($p.LocalServer -eq "yes") {
+    $up = $false
+    try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 3 | Out-Null; $up = $true } catch {}
+    if (-not $up) {
+        Write-Host "starting the local server..."
+        Start-Process -FilePath "$T\.venv-server\Scripts\python.exe" -ArgumentList "-u", "tsto_server.py" `
+            -WorkingDirectory "$T\server" -WindowStyle Hidden `
+            -RedirectStandardOutput "$T\_server-play.log" -RedirectStandardError "$T\_server-play.err"
+        Start-Sleep -Seconds 4
+    }
+}
+
+foreach ($kv in $envs.GetEnumerator()) { Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value }
+if (Test-Path "$T\stable\BUILD.txt") { Get-Content "$T\stable\BUILD.txt" }
+$prev = [IO.Path]::ChangeExtension($log, $null).TrimEnd(".") + "-prev.log"
+if (Test-Path $log) { Move-Item -Force $log $prev }
+Write-Host "starting the game (log: $($p.Log))..."
+& cmd /c "`"$T\run-tsto.bat`" > `"$log`" 2>&1"

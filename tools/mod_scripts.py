@@ -60,14 +60,31 @@ ZOOM_BAR = """\tStdLayer "set canvas screen", {0,0,0,0}
 # category (GlobalSettings_Category, where the game keeps its A-Z sort card), built the same way as that card: one
 # card per state, shown by a requirement on a script variable, whose script flips the variable with the game's
 # setVariable action and reopens the Settings page. arc_boot (StoreBuildOverride, GameVar) reads the variables.
-# (variable, card title, ON means the variable is set)
+# (variable, card title, ON means the variable is set, icon)
 # Titles are text keys; a key the game does not have is shown as written (run st6), so for now they are the text.
+# Icons: a card's icon attribute names a standalone image, as the game's ICO_AZ_Sort is ico_az_sort.rgb (96 x 96)
+# in a menu package; ours are mods\art\store_icon_*.png (tools\mock_store_icons.py), packed into the scripts
+# package as mod_ico_store_*.rgb.
 STORE_SETTINGS = [
-    ("MOD_StoreSortOff", "Sort by price", False),        # ON while MOD_StoreSortOff is 0
-    ("MOD_StoreSortExpensive", "Most expensive first", True),
-    ("MOD_StoreHideLocked", "Hide locked items", True),
-    ("MOD_StoreHideDonuts", "Hide donut items", True),
+    ("MOD_StoreSortOff", "Sort by price", False, "price"),        # ON while MOD_StoreSortOff is 0
+    ("MOD_StoreSortExpensive", "Most expensive first", True, "expensive"),
+    ("MOD_StoreHideLocked", "Hide locked items", True, "locked"),
+    ("MOD_StoreHideDonuts", "Hide donut items", True, "donuts"),
 ]
+
+
+def icon_name(key):
+    return "MOD_ICO_Store_" + key.capitalize()
+
+
+def store_icon_files():
+    """The card icons as the game's .rgb, keyed by package file name."""
+    out = {}
+    for _, _, _, key in STORE_SETTINGS:
+        art = os.path.join(ART, "store_icon_%s.png" % key)
+        assert os.path.exists(art), "run tools\\mock_store_icons.py first"
+        out[icon_name(key).lower() + ".rgb"] = png_to_rgb(art, premultiply=True)
+    return out
 
 
 def mod_specialevents(text):
@@ -78,34 +95,34 @@ def mod_specialevents(text):
     assert i > 0 and "MOD_Store" not in text, "specialevents.xml: setting variables not where expected"
     line_start = text.rfind("\n", 0, i) + 1
     indent = text[line_start:i]
-    add = "".join('\n%s<Variable name="%s" value="0"/>' % (indent, var) for var, _, _ in STORE_SETTINGS)
+    add = "".join('\n%s<Variable name="%s" value="0"/>' % (indent, var) for var, _, _, _ in STORE_SETTINGS)
     return text[:i + len(anchor)] + add + text[i + len(anchor):]
 
 
-def _card(var, title, state_on, shown_when_set):
+def _card(var, title, state_on, shown_when_set, icon):
     text, colour = ("ON", "0091F6FF") if state_on else ("OFF", "BD2B2BFF")
     req = '<Requirement type="variable" variable="%s"%s />' % (var, "" if shown_when_set else ' not="true"')
-    return ('\t\t<ScriptObject name="%s_%s" title="%s" icon="ICO_AZ_Sort" buttonText="%s" buttonColour="%s" '
+    return ('\t\t<ScriptObject name="%s_%s" title="%s" icon="%s" buttonText="%s" buttonColour="%s" '
             'script="MiscScripts:%s_Toggle" infoText="%s">\n\t\t\t<Requirements>\n\t\t\t\t%s\n\t\t\t</Requirements>\n'
-            '\t\t</ScriptObject>\n') % (var, text, title, text, colour, var, title, req)
+            '\t\t</ScriptObject>\n') % (var, text, title, icon, text, colour, var, title, req)
 
 
 def store_settings_objects():
     out = ""
-    for var, title, on_when_set in STORE_SETTINGS:
-        out += _card(var, title, True, on_when_set)       # the ON card
-        out += _card(var, title, False, not on_when_set)  # the OFF card
+    for var, title, on_when_set, key in STORE_SETTINGS:
+        out += _card(var, title, True, on_when_set, icon_name(key))       # the ON card
+        out += _card(var, title, False, not on_when_set, icon_name(key))  # the OFF card
     return out
 
 
 def store_settings_refs(indent):
-    return "".join('%s<ScriptObject name="%s_%s" />\n' % (indent, var, s) for var, _, _ in STORE_SETTINGS
+    return "".join('%s<ScriptObject name="%s_%s" />\n' % (indent, var, s) for var, _, _, _ in STORE_SETTINGS
                    for s in ("ON", "OFF"))
 
 
 def store_settings_scripts():
     out = ""
-    for var, _, _ in STORE_SETTINGS:
+    for var, _, _, _ in STORE_SETTINGS:
         out += ('\t<%s_Toggle>\n\t\t<Action type="setVariable" intVariable="%s" intValue="1 - %s" />\n'
                 '\t\t<Action type="returnToInGameState" />\n\t\t<Action type="reparseBuildMenu" />\n'
                 '\t\t<Action type="focusOnMenuItem" menuCategory="GlobalSettings_Category" />\n\t</%s_Toggle>\n'
@@ -155,14 +172,18 @@ def mod_mainhud(text):
     return text[:end] + block + text[end:]
 
 
-def png_to_rgb(path):
+def png_to_rgb(path, premultiply=False):
     """The game's .rgb image: 00 00 00 20, width and height as little-endian u16, then RGBA 4444 pixels as
-    little-endian u16, red in the top bits (decoded from ico_mhud_irshand.rgb, 2026-12-01)."""
+    little-endian u16, red in the top bits (decoded from ico_mhud_irshand.rgb, 2026-12-01). The game's icons are
+    premultiplied (ico_az_sort.rgb: an edge pixel of alpha 6/15 holds the blue scaled by 6/15, fully clear pixels
+    are 0); premultiply=True writes them that way."""
     im = Image.open(path).convert("RGBA")
     w, h = im.size
     out = bytearray(b"\x00\x00\x00\x20" + struct.pack("<HH", w, h))
+    q = lambda v: (v * 15 + 127) // 255
     for r, g, b, a in im.getdata():
-        q = lambda v: (v * 15 + 127) // 255
+        if premultiply:
+            r, g, b = (r * a + 127) // 255, (g * a + 127) // 255, (b * a + 127) // 255
         out += struct.pack("<H", (q(r) << 12) | (q(g) << 8) | (q(b) << 4) | q(a))
     return bytes(out)
 
@@ -272,7 +293,9 @@ def main():
     for n in zin.namelist():
         if n.startswith("autogenerated_store_") and n.endswith("_storemenu_perm_settings.xml"):
             changed[n] = mod_settings_category(rd(n)).encode("utf-8")
-    write_package(scripts[0], out_root, changed, {"mod_zoombar.rgb": png_to_rgb(art)})
+    added = {"mod_zoombar.rgb": png_to_rgb(art)}
+    added.update(store_icon_files())
+    write_package(scripts[0], out_root, changed, added)
     stale = os.path.join(out_root, os.path.relpath(menu[0], ASSETS))
     for f in ("0", "1"):
         p = os.path.join(stale, f)

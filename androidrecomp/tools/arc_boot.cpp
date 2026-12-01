@@ -701,12 +701,83 @@ std::string RedactLongRuns(const std::string& s) {
   return out;
 }
 
+// A short fingerprint of a secret, so two occurrences can be compared without printing it.
+std::string Fingerprint(const std::string& s) {
+  uint32_t h = 2166136261u;
+  for (unsigned char ch : s) { h ^= ch; h *= 16777619u; }
+  char buf[16];
+  snprintf(buf, sizeof buf, "#%08x", h);
+  return buf;
+}
+
+// A small protobuf body, field by field: varints as numbers, length-delimited fields as their length and a
+// fingerprint (or the text itself when it is short and printable). Stops at anything malformed.
+std::string ProtobufSketch(const uint8_t* p, size_t n) {
+  std::string out;
+  size_t i = 0;
+  auto varint = [&](uint64_t* v) {
+    *v = 0;
+    for (int shift = 0; i < n && shift < 64; shift += 7) {
+      const uint8_t b = p[i++];
+      *v |= static_cast<uint64_t>(b & 0x7f) << shift;
+      if (!(b & 0x80)) return true;
+    }
+    return false;
+  };
+  while (i < n) {
+    uint64_t key;
+    if (!varint(&key)) { out += " (malformed)"; break; }
+    const int field = static_cast<int>(key >> 3), type = static_cast<int>(key & 7);
+    char head[24];
+    snprintf(head, sizeof head, " f%d=", field);
+    out += head;
+    if (type == 0) {
+      uint64_t v;
+      if (!varint(&v)) { out += "(malformed)"; break; }
+      out += std::to_string(v);
+    } else if (type == 2) {
+      uint64_t len;
+      if (!varint(&len) || len > n - i) { out += "(malformed)"; break; }
+      const std::string s(reinterpret_cast<const char*>(p + i), static_cast<size_t>(len));
+      bool printable = true;
+      for (unsigned char ch : s) if (ch < 32 || ch >= 127) printable = false;
+      if (printable && len <= 12) out += "\"" + s + "\"";
+      else out += "[" + std::to_string(len) + " bytes " + Fingerprint(s) + "]";
+      i += static_cast<size_t>(len);
+    } else if (type == 5 && i + 4 <= n) {
+      out += "(32-bit)";
+      i += 4;
+    } else if (type == 1 && i + 8 <= n) {
+      out += "(64-bit)";
+      i += 8;
+    } else {
+      out += "(type " + std::to_string(type) + ", stop)";
+      break;
+    }
+  }
+  return out;
+}
+
+void TlsBody(const char* dir, const uint8_t* p, size_t n, bool xml) {
+  if (!n || n > 1024) return;  // downloads (content packs) are not of interest
+  if (xml || (p[0] == '<')) {
+    std::string body(reinterpret_cast<const char*>(p), n < 400 ? n : 400);
+    for (char& ch : body) if (!(ch >= 32 && ch < 127)) ch = '.';
+    fprintf(stderr, "[tls] %s body (%zu bytes): %s\n", dir, n, RedactLongRuns(body).c_str());
+  } else {
+    fprintf(stderr, "[tls] %s body (%zu bytes):%s\n", dir, n, ProtobufSketch(p, n).c_str());
+  }
+}
+
 void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
   static const char* const kMethods[] = {"GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "HTTP/"};
   bool head = false;
   for (const char* m : kMethods)
     if (n >= static_cast<int64_t>(strlen(m)) && memcmp(p, m, strlen(m)) == 0) head = true;
-  if (!head) return;  // a body chunk
+  if (!head) {  // a body chunk on its own
+    TlsBody(dir, p, static_cast<size_t>(n), false);
+    return;
+  }
   const std::string text(reinterpret_cast<const char*>(p), static_cast<size_t>(n));
   const size_t end = text.find("\r\n\r\n");
   const std::string headers = text.substr(0, end == std::string::npos ? text.size() : end);
@@ -717,6 +788,7 @@ void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
   size_t pos = 0;
   bool first = true;
   bool not_ok = false;
+  bool xml = false;
   while (pos <= headers.size()) {
     size_t eol = headers.find("\r\n", pos);
     if (eol == std::string::npos) eol = headers.size();
@@ -733,16 +805,20 @@ void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
       bool shown = false;
       for (const char* k : kShown) if (lower == k) shown = true;
       const std::string value = colon == std::string::npos ? "" : line.substr(colon + 1);
-      out += "        " + name + ":" + (shown ? RedactLongRuns(value) : " <" + std::to_string(value.size()) + " chars>") + "\n";
+      std::string trimmed = value;
+      while (!trimmed.empty() && trimmed[0] == ' ') trimmed.erase(0, 1);
+      if (lower == "content-type" && trimmed.find("xml") != std::string::npos) xml = true;
+      if (lower == "land-update-token")
+        out += "        " + name + ": " + Fingerprint(trimmed) + " (" + std::to_string(trimmed.size()) + " chars)\n";
+      else
+        out += "        " + name + ":" + (shown ? RedactLongRuns(value) : " <" + std::to_string(value.size()) + " chars>") + "\n";
     }
     pos = eol + 2;
   }
-  if (not_ok && end != std::string::npos && end + 4 < text.size()) {
-    std::string body = text.substr(end + 4, 300);
-    for (char& ch : body) if (!(ch >= 32 && ch < 127)) ch = '.';
-    out += "        body: " + RedactLongRuns(body) + "\n";
-  }
   fputs(out.c_str(), stderr);
+  (void)not_ok;
+  if (end != std::string::npos && end + 4 < text.size())
+    TlsBody(dir, reinterpret_cast<const uint8_t*>(text.data()) + end + 4, text.size() - end - 4, xml);
 }
 
 void SslWriteOverride(Arm64Ctx* c, uint64_t target) {

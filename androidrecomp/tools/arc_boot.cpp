@@ -783,7 +783,10 @@ void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
   const std::string headers = text.substr(0, end == std::string::npos ? text.size() : end);
   static const char* const kShown[] = {"host", "content-type", "content-length", "content-encoding",
                                        "transfer-encoding", "connection", "server", "date", "accept",
-                                       "user-agent", "location", "x-tsto-request-id", "retry-after"};
+                                       "user-agent", "location", "x-tsto-request-id", "retry-after",
+                                       "mh_client_version", "client_version", "server_api_version",
+                                       "mh_auth_method", "mh_client_datetime", "mh_client_flag", "platform",
+                                       "os_version", "hw_model_id", "data_param_1"};
   std::string out = std::string("[tls] ") + dir + " ";
   size_t pos = 0;
   bool first = true;
@@ -795,6 +798,17 @@ void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
     const std::string line = headers.substr(pos, eol - pos);
     if (first) {
       out += RedactLongRuns(line) + "\n";
+      // Fingerprints of the path's long segments (ids, tokens), to match them against header values.
+      std::string seg;
+      for (size_t k = 0; k <= line.size(); ++k) {
+        const char ch = k < line.size() ? line[k] : '/';
+        if (ch == '/' || ch == ' ' || ch == '?' || ch == '&' || ch == '=') {
+          if (seg.size() > 20) out += "        path part " + Fingerprint(seg) + " (" + std::to_string(seg.size()) + " chars)\n";
+          seg.clear();
+        } else {
+          seg += ch;
+        }
+      }
       if (line.rfind("HTTP/", 0) == 0 && line.size() > 9 && line[9] != '2') not_ok = true;
       first = false;
     } else if (!line.empty()) {
@@ -808,10 +822,11 @@ void TlsSummary(const char* dir, const uint8_t* p, int64_t n) {
       std::string trimmed = value;
       while (!trimmed.empty() && trimmed[0] == ' ') trimmed.erase(0, 1);
       if (lower == "content-type" && trimmed.find("xml") != std::string::npos) xml = true;
-      if (lower == "land-update-token")
-        out += "        " + name + ": " + Fingerprint(trimmed) + " (" + std::to_string(trimmed.size()) + " chars)\n";
+      // Hidden values get a fingerprint, so equal values in different headers or requests can be matched.
+      if (shown)
+        out += "        " + name + ": " + trimmed + "\n";
       else
-        out += "        " + name + ":" + (shown ? RedactLongRuns(value) : " <" + std::to_string(value.size()) + " chars>") + "\n";
+        out += "        " + name + ": " + Fingerprint(trimmed) + " (" + std::to_string(trimmed.size()) + " chars)\n";
     }
     pos = eol + 2;
   }

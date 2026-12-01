@@ -3286,6 +3286,86 @@ int main(int argc, char** argv) {
         }
         if (ended) field = 0;
       }
+      // Login probe (local, 2026-12-01; ARC_NEXUS_PROBE=1). Project Springfield logins end in "Error Blank Mayhem
+      // Id" with NA [ NO ]: the game's check 0xd73ed4(type 1) did not find "NUCLEUS" among the Nexus service's
+      // logged-in authenticators, although Nimble logged NUCLEUS as logged in. Every 60 frames this asks the same
+      // questions directly and prints the answers when they change: the check's result, and the names in
+      // getLoggedInAuthenticators() (NimbleCppNexusService::getService, then its virtual at +8, as 0xd73ed4 does).
+      // Only type names and counts are printed, no ids or tokens.
+      {
+        static const bool probe = [] {
+          const char* e = getenv("ARC_NEXUS_PROBE");
+          return e && *e && *e != '0';
+        }();
+        static const uint64_t get_service =
+            probe ? g_image.Lookup("_ZN2EA6Nimble5Nexus21NimbleCppNexusService10getServiceEv") : 0;
+        static std::string last;
+        if (probe && alive && get_service && frames % 60 == 0) {
+          std::string now;
+          alignas(16) uint64_t service_ref[2] = {0, 0};
+          alignas(16) uint64_t names[4] = {0, 0, 0, 0};
+          ctx.sp = stack_top;
+          memset(ctx.x, 0, sizeof(ctx.x));
+          ctx.x[8] = reinterpret_cast<uint64_t>(service_ref);
+          EntryCall ec{};
+          call_guest(get_service, &ec);
+          const uint64_t service = service_ref[0];
+          if (ec.rc == 0 && service && ReadableHere(reinterpret_cast<const void*>(service), 8)) {
+            const uint64_t vtable = *reinterpret_cast<const uint64_t*>(service);
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = service;
+            ctx.x[8] = reinterpret_cast<uint64_t>(names);
+            EntryCall e2{};
+            call_guest(*reinterpret_cast<const uint64_t*>(vtable + 8), &e2);
+            if (e2.rc == 0) {
+              // libc++ std::set<std::string>: {begin node, root (the end node's left), size}; a node is left, right,
+              // parent, colour, then the string (short form: first byte is size * 2, text from the next byte).
+              char head[64];
+              snprintf(head, sizeof head, "authenticators %llu:", static_cast<unsigned long long>(names[2]));
+              now = head;
+              std::vector<uint64_t> stack;
+              if (names[1]) stack.push_back(names[1]);
+              int guard = 0;
+              while (!stack.empty() && guard++ < 32) {
+                const uint64_t n = stack.back();
+                stack.pop_back();
+                if (!ReadableHere(reinterpret_cast<const void*>(n), 0x38)) { now += " (unreadable node)"; break; }
+                const auto* node = reinterpret_cast<const uint64_t*>(n);
+                if (node[0]) stack.push_back(node[0]);
+                if (node[1]) stack.push_back(node[1]);
+                const auto* s = reinterpret_cast<const uint8_t*>(n + 0x20);
+                std::string name;
+                if (s[0] & 1) {
+                  const uint64_t len = *reinterpret_cast<const uint64_t*>(n + 0x28);
+                  const uint64_t ptr = *reinterpret_cast<const uint64_t*>(n + 0x30);
+                  if (len < 64 && ReadableHere(reinterpret_cast<const void*>(ptr), len))
+                    name.assign(reinterpret_cast<const char*>(ptr), len);
+                } else {
+                  name.assign(reinterpret_cast<const char*>(s + 1), s[0] >> 1);
+                }
+                now += " [" + name + "]";
+              }
+            } else {
+              now = "getLoggedInAuthenticators failed";
+            }
+          } else {
+            now = "no Nexus service";
+          }
+          // The game's own check, as RequestMayhemIDTask calls it.
+          ctx.sp = stack_top;
+          memset(ctx.x, 0, sizeof(ctx.x));
+          ctx.x[1] = 1;
+          EntryCall e3{};
+          call_guest(ctx.image_base + 0xd73ed4, &e3);
+          now += e3.rc == 0 ? ((ctx.x[0] & 1) ? "; game check NUCLEUS: yes" : "; game check NUCLEUS: no")
+                            : "; game check failed";
+          if (now != last) {
+            fprintf(stderr, "[nexus] frame %ld: %s\n", frames, now.c_str());
+            last = now;
+          }
+        }
+      }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
         const uint64_t x = static_cast<uint32_t>(p.x);

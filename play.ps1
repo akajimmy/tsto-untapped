@@ -30,6 +30,7 @@ $envs = [ordered]@{
 if ($p.Redirect) { $envs.ARC_SERVER_REDIRECT = $p.Redirect } else { $envs.ARC_NO_REDIRECT = "1" }
 if ($p.Allow) { $envs.ARC_TLS_ALLOW = $p.Allow }
 if ($p.TraceNet -eq "yes") { $envs.ARC_TRACE_NET = "1" }
+if ($p.Contains("AutoContinue") -and $p.AutoContinue -eq "no") { $envs.ARC_NO_AUTO_CONTINUE = "1" }
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

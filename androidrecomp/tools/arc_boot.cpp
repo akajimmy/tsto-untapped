@@ -2433,6 +2433,48 @@ int main(int argc, char** argv) {
           town = hud && !other;
         }
         window.SetWheelZoom(town);
+        // Kwik-E-Mart without the wait (local, 2026-11-30, Nick: "cut out all the logic of checking the store").
+        // The store's show_category (0x8f0d28) starts a fetch of the Google Play item catalogue on the MTX
+        // purchase controller (global 0x1adf388) with 0xd8fb50, which shows "Retrieving items...." and waits
+        // (+0xac set) until its countdown (+0xa0, 0xd8ce9c) calls the failure routine 0xd8efa8 -- there is no
+        // catalogue on PC, so it always ends there, 5 to 10 s later. The host calls that failure routine at once
+        // (reason "Timeout", the game's own string at 0x3aabb1); it sets failed (+0xab) and clears waiting (+0xac)
+        // and the game goes on as after the timeout. ARC_STORE_WAIT=1 keeps the wait.
+        {
+          static const bool keep_wait = [] {
+            const char* e = getenv("ARC_STORE_WAIT");
+            return e && *e == '1';
+          }();
+          uint64_t ctrl = 0;
+          if (!keep_wait && alive && ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adf388), 8))
+            memcpy(&ctrl, reinterpret_cast<const void*>(ctx.image_base + 0x1adf388), 8);
+          if (ctrl && ReadableHere(reinterpret_cast<const void*>(ctrl + 0xab), 2) &&
+              *reinterpret_cast<const uint8_t*>(ctrl + 0xac) && !*reinterpret_cast<const uint8_t*>(ctrl + 0xab)) {
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            ctx.x[0] = ctrl;
+            ctx.x[1] = ctx.image_base + 0x3aabb1;  // "Timeout"
+            EntryCall fc{};
+            call_guest(ctx.image_base + 0xd8efa8, &fc);
+            fprintf(stderr, "[store] Kwik-E-Mart catalogue wait cut: failure path 0xd8efa8 called: %s\n",
+                    fc.rc == 0 ? "done" : "FAILED");
+            // The failure path opens "D'oh! A connection problem occurred." (0xd900b0); its OK callback 0xd963f8
+            // closes that popup and carries on (0xd96758 on the controller, on to the Scratch-R screen). Called
+            // here, as a press of OK would, so no popup is left to dismiss.
+            if (fc.rc == 0) {
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              call_guest(ctx.image_base + 0xd963f8, &fc);
+              fprintf(stderr, "[store] connection-error popup answered with its OK callback 0xd963f8: %s\n",
+                      fc.rc == 0 ? "done" : "FAILED");
+            }
+            if (fc.rc != 0) {
+              ReportFrames();
+              ReportRegisters(&ctx);
+              alive = false;
+            }
+          }
+        }
         // The store open (menu 91, CustomStoreMenus): wheel notches scroll its cards with the store's own
         // routine (store_show), one card per notch; wheel towards the user moves to later cards.
         {

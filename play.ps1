@@ -35,6 +35,8 @@ if ($p.Contains("GameLogFull") -and $p.GameLogFull -eq "yes") { $envs.ARC_GAME_L
 if ($p.Contains("StackOn") -and $p.StackOn) { $envs.ARC_STACK_ON = $p.StackOn }
 if ($p.Contains("TlsTrace") -and $p.TlsTrace -eq "yes") { $envs.ARC_TLS_TRACE = "1" }
 if ($p.Contains("AppVersion") -and $p.AppVersion) { $envs.ARC_APP_VERSION = $p.AppVersion }
+# Any key spelled ARC_... is passed to the game as that environment variable (2026-12-01).
+foreach ($k in @($p.Keys)) { if ($k -like 'ARC_*') { $envs[$k] = $p[$k] } }
 if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PROBE = "1"; $envs.ARC_TRACE_PLAYERID = "1" }
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"

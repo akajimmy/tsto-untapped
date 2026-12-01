@@ -628,11 +628,15 @@ int Select(int n, void* r, void* w, void* e, void* timeout) {
                   static_cast<fd_set*>(e), static_cast<timeval*>(timeout));
 #endif
 }
+// The address family is Bionic's (AF_INET6 = 10), mapped like the socket calls (local, 2026-12-01). Passed through
+// unmapped, inet_pton(10, ...) failed with -1 on Windows, and curl, which treats any answer but 0 as "this host
+// name is an IP address", stopped sending the server name (SNI) in its TLS hello -- so Project Springfield's
+// server answered every handshake with "tlsv1 alert internal error" (Nick's first connect; run sni1).
 const char* InetNtop(int af, const void* src, char* dst, uint32_t size) {
-  return ::inet_ntop(af, src, dst, size);
+  return ::inet_ntop(FamilyToHost(af), src, dst, size);
 }
 int InetPton(int af, const char* src, void* dst) {
-  return ::inet_pton(af, src, dst);
+  return ::inet_pton(FamilyToHost(af), src, dst);
 }
 
 // Bionic's addrinfo, in Bionic's order -- which is BSD's, not glibc's.

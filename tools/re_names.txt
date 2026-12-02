@@ -33,7 +33,7 @@
 # saves
 0xdcaa34 SaveWorker_Loop
 0xdcaa9c SaveWorker_Step
-0xdd66d0 Game_Init_ReadsSaveIntervals
+0xdd66d0 WholeLandSession_Update_SaveTimers
 
 # audio: sound manager (singleton at *0x1adff68) and mixer categories
 0x726f00 Sound_SetMusicVolume

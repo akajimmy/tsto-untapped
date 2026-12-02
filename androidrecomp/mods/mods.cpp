@@ -37,6 +37,7 @@ bool Showing(uint64_t menu) { return menu && Get<uint8_t>(menu + 0xa5) != 0; }
 void Install() {
   detail::InstallWeather();
   detail::InstallStore();
+  detail::InstallStoreSource();
   detail::InstallCamera();
   detail::InstallIndicators();
   detail::InstallTown();

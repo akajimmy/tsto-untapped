@@ -4,3 +4,4 @@
 # tools\apply_direct_hooks.py to patch already generated files without a re-lift. CODE-MAP "Mod hooks".
 
 0x99d1b8   # store display-list builder (jumped to from 0x8fd698 in show_category): store sort / filter / hide locked
+0xc00400   # CustomStoreMenus page-open (called from show_category 0x8f1238): readable rewrite in mods\store_src.cpp (pilot)

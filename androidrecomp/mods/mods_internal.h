@@ -30,6 +30,7 @@ float ZoomMax();  // ARC_ZOOM_MAX, default 1.5
 // ---- per mod: install and frame steps (called by mods.cpp in this order) --------------------------------------------
 void InstallWeather();
 void InstallStore();
+void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();
 void InstallIndicators();
 void InstallTown();

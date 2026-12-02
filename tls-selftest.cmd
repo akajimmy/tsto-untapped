@@ -1,7 +1,7 @@
 @echo off
 rem tls-selftest.cmd [FRAMES] -- prove the https path the Project Springfield profile depends on, on this PC only.
 rem The game is pointed at https://127.0.0.1:9443 (tls_proxy.py, a self-signed test certificate, forwarding to the
-rem local server on 9000), with the same settings as play-springfield.cmd except the address: no redirect, strict
+rem local server on 9000), with the same settings as profiles\springfield.ini except the address: no redirect, strict
 rem host allowlist (nothing outside this PC can be looked up or reached), and certificate checking through the
 rem ARC_PATH_MAP trust store -- here tlstest\cacerts-test = Android's 145 CAs + the test certificate.
 rem Pass: _tlsproxy.log shows "handshake ok" lines and the game reaches town. Log: _tls-selftest.log.

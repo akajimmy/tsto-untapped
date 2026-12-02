@@ -1,0 +1,57 @@
+// mods.h -- what the host (arc_boot on the PC) calls in the game mods (local, 2026-12-02; BACKLOG "portable mod
+// layer"). The mods reach the game only through game.h; the host gives them its input and takes back what its
+// window needs to know. Inputs a phone does not have (wheel notches, keys) arrive as plain numbers, so the mod that
+// acts on them is game code an Android build could drive from its own gestures.
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace mods {
+
+// Once, after game.h is bound and before the game's first frame: hooks the game functions the mods change. Each mod
+// reads its own settings here (see the mod's file for its ARC_ names).
+void Install();
+
+// What the host collected for this frame.
+struct FrameIn {
+  long frame = 0;          // frames drawn since start
+  int zoom_notches = 0;    // wheel notches over the town since last frame (+ zooms in)
+  int store_notches = 0;   // wheel notches over the open store since last frame (+ towards earlier cards)
+  int pan_x = 0, pan_y = 0;  // a held pan direction, -1 / 0 / 1 each (WASD, arrow keys, or a test's pan=)
+};
+
+// What the host's window needs for the next frame.
+struct FrameOut {
+  bool town = false;        // the town is what is on screen: the wheel zooms
+  bool store_open = false;  // the store is open: the wheel scrolls its cards
+  int zoom_limit = 0;       // -1 the zoom is at its zoom-out limit, 1 at its zoom-in limit, 0 neither
+  std::vector<std::array<int, 4>> scroll_areas;  // x0, y0, x1, y1: lists inside the town where the wheel scrolls
+};
+
+// Every frame, after the game's frame. False when a game call failed (the host has reported it; stop the run).
+bool Frame(const FrameIn& in, FrameOut* out);
+
+// ---- for the host's resize handling ---------------------------------------------------------------------------------
+
+// Re-show the open store page in place at the new size, through the game's own tab switch (store menu = menu 91).
+// *reshown: whether it did. False when a game call failed.
+bool StoreReshow(uint64_t store_menu, bool* reshown);
+// Ask the game to rebuild a selected building's panel (menu 19) on its next frame. False when no building state is
+// known.
+bool RequestBuildingPanelRefresh();
+
+// ---- for the host's exit --------------------------------------------------------------------------------------------
+
+// Make the game save and upload the town on its next frame instead of when its timers run out. False when the land
+// session is not known yet.
+bool SaveNow();
+
+// ---- for test tooling -----------------------------------------------------------------------------------------------
+
+// A store main-page element by its name-list index (StoreMenusNameList.txt), or 0.
+uint64_t StoreElement(uint64_t store_menu, int index);
+
+}  // namespace mods

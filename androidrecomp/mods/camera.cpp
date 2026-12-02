@@ -1,0 +1,275 @@
+// camera.cpp -- the town camera: zoom limits, wheel zoom, zoom memory, the HUD zoom buttons and zoom bar image, and
+// key panning (local, 2026-11-30 .. 12-02; moved from arc_boot.cpp 2026-12-02). CODE-MAP "Zoom".
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "game.h"
+#include "mods_internal.h"
+
+namespace mods {
+
+using namespace game;
+
+namespace detail {
+
+uint64_t TownCamera() {
+  const uint64_t holder = Ptr(At(0x1adfb90));
+  return holder ? Ptr(holder + 0xb8) : 0;
+}
+
+// What the game's own pinch does (gesture handler 0x123fea8): store the clamped zoom at +0x84, then call the zoom
+// routine 0x71bc4c(zoom) -- it caches the screen diagonal, stores the global zoom 0x1adfba8, tells the renderer and
+// broadcasts the zoom-changed event (0xd7). Writing the field alone changed nothing on screen (run wz1).
+bool SetZoom(uint64_t cam, float zoom) {
+  Ref<float>(cam + 0x84) = zoom;
+  return Call(0x71bc4c, Regs().S(0, zoom)).ok;
+}
+
+float ZoomMin() {
+  static const float v = SettingFloat("ARC_ZOOM_MIN", 0.3f);
+  return v;
+}
+float ZoomMax() {
+  static const float v = SettingFloat("ARC_ZOOM_MAX", 1.5f);
+  return v;
+}
+
+}  // namespace detail
+
+namespace {
+
+// The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
+// CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
+// button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
+// ZoomMinButton / ZoomDefaultButton / ZoomMaxButton set the town zoom to ARC_ZOOM_MIN (0.3) / 0.75 / ARC_ZOOM_MAX
+// (1.5) through the game's zoom routine 0x71bc4c, as the wheel does. Every other press goes to the game.
+void HudPressHook(Hooked& h) {
+  const uint64_t button = h.X(1);
+  uint64_t id = 0;
+  if (button) Read(button + 0x90, &id);
+  const char* name = nullptr;
+  if (id) {
+    static uint64_t idbox;
+    idbox = id;
+    const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
+    if (s && Readable(s, 1)) name = reinterpret_cast<const char*>(s);
+  }
+  float want = -1;
+  if (name) {
+    if (strcmp(name, "ZoomMinButton") == 0) want = detail::ZoomMin();
+    else if (strcmp(name, "ZoomDefaultButton") == 0) want = 0.75f;
+    else if (strcmp(name, "ZoomMaxButton") == 0) want = detail::ZoomMax();
+  }
+  if (want < 0) {
+    h.Original();
+    return;
+  }
+  const uint64_t cam = detail::TownCamera();
+  if (cam && Readable(cam + 0x84, 4)) detail::SetZoom(cam, want);
+  Log("[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
+}
+
+// The HUD's image provider (0x125c32c, reached through four vtables; returns the .rgb file name for a layer whose
+// graphic is set at run time, e.g. "ICO_XPBoost.rgb" for XPBoostIcon, or 0). A .mnt "g NAME" only finds sprites of
+// the menu atlas (scorpio_linear, checked 2026-12-01: every name in every .mnt is one), so the port's own art is a
+// standalone file supplied here, the way the game supplies its runtime icons: layer ZoomBarImage (mainhud.mnt, added
+// by tools\mod_scripts.py with "g align c c") -> MOD_ZoomBar.rgb (mods\art\zoombar.png, packed by mod_scripts.py).
+// x1 = layer id, named with the game's 0x13d38f0(&id) as in the press hook; the id is cached once found.
+void HudImageHook(Hooked& h) {
+  const uint32_t id = static_cast<uint32_t>(h.X(1));
+  h.Original();
+  if (h.X(0)) return;
+  static int64_t bar_id = -1;
+  static const char kBar[] = "MOD_ZoomBar.rgb";
+  bool ours = bar_id == static_cast<int64_t>(id);
+  if (!ours && bar_id < 0 && id) {
+    static uint64_t idbox;
+    idbox = id;
+    const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
+    const char* name = (s && Readable(s, 1)) ? reinterpret_cast<const char*>(s) : nullptr;
+    if (name && strcmp(name, "ZoomBarImage") == 0) {
+      bar_id = id;
+      ours = true;
+      Log("[ui] zoom bar image: layer id %u -> %s\n", id, kBar);
+    }
+  }
+  if (ours) h.SetX(0, Addr(kBar));
+}
+
+// Zoom memory (2026-12-02, Nick: "current zoom should persist between sessions"). In his own town (the HUD, menu 2,
+// showing and no friend HUD, menu 4) the zoom is written to view.ini when it changed, checked once a second, so it
+// survives a crash too. Each new town camera of his (the town load, or back from a friend's town) gets the saved zoom
+// through the game's zoom routine. File: ARC_VIEW_STATE, else view.ini beside ARC_WINDOW_STATE; never in a hidden test
+// window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off. Returns the zoom as it is after this frame.
+float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) {
+  static const std::string vpath = [] {
+    const char* v = Setting("ARC_VIEW_STATE");
+    if (v && *v) return std::string(v);
+    const char* w = Setting("ARC_WINDOW_STATE");
+    if (SettingOff("ARC_ZOOM_MEMORY") || SettingIs("ARC_HIDDEN_WINDOW", '1') || !w || !*w) return std::string();
+    std::string p(w);
+    const size_t slash = p.find_last_of("\\/");
+    return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) + "view.ini";
+  }();
+  static float saved = [] {
+    float v = 0;
+    if (vpath.empty()) return v;
+    if (FILE* f = fopen(vpath.c_str(), "rb")) {
+      char line[128];
+      while (fgets(line, sizeof line, f))
+        if (sscanf(line, " zoom = %f", &v) == 1) break;
+      fclose(f);
+    }
+    Log("[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
+    return v;
+  }();
+  if (vpath.empty()) return z;
+  // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame the new
+  // camera exists, still behind the loading screen. Whether the camera is his town's: the session's first camera is
+  // (a load always lands there), and so is a new camera after a friend's town was showing (menu 4, the friend HUD).
+  // For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a zoom the game sets by itself (its camera start-up undid an
+  // early zoom, run zb2) is set back to the saved one, unless the wheel or a zoom button moved it in the meantime.
+  static uint64_t seen_cam = 0;
+  static int cams = 0;
+  static bool friend_seen = false;
+  static long guard = 0;
+  static float guard_z = 0;
+  static const long guard_frames = SettingLong("ARC_ZOOM_GUARD_FRAMES", 300);
+  const float zmin = detail::ZoomMin(), zmax = detail::ZoomMax();
+  const uint64_t m2 = detail::Menu(mgr, 2), m4 = detail::Menu(mgr, 4);
+  const bool friend_hud = m4 && Ref<uint8_t>(m4 + 0xa5);
+  const bool own = m2 && Ref<uint8_t>(m2 + 0xa5) && !friend_hud;
+  if (cam != seen_cam) {
+    const bool home = cams == 0 || friend_seen;
+    seen_cam = cam;
+    ++cams;
+    friend_seen = false;
+    guard = 0;
+    if (home && saved >= zmin && saved <= zmax) {
+      const bool ok = std::fabs(saved - z) <= 0.001f || detail::SetZoom(cam, saved);
+      z = saved;
+      guard = guard_frames;
+      guard_z = saved;
+      Log("[zoom] new town camera at frame %ld: saved zoom %.3f set at once: %s\n", frames, saved,
+          ok ? "done" : "FAILED");
+    }
+  }
+  if (friend_hud) friend_seen = true;
+  if (guard > 0) {
+    --guard;
+    if (notches) {
+      guard = 0;  // the player zoomed: theirs from now on
+    } else if (std::fabs(z - guard_z) > 0.001f) {
+      static int said = 0;
+      if (said++ < 10)
+        Log("[zoom] the game set zoom %.3f %ld frames after the restore; set back to %.3f\n", z, guard_frames - guard,
+            guard_z);
+      if (detail::SetZoom(cam, guard_z)) z = guard_z;
+    }
+  } else if (own && (frames % 60) == 0 && std::fabs(z - saved) > 0.001f) {
+    char text[160];
+    snprintf(text, sizeof text,
+             "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);
+    if (SaveTextFile(vpath, text)) {
+      static int said = 0;
+      if (said++ < 20) Log("[zoom] saved zoom %.3f\n", z);
+      saved = z;
+    }
+  }
+  return z;
+}
+
+// WASD / arrow keys pan the town (2026-12-02, Nick). The camera update 0x12404c0 (every frame, no finger down: +0xd8
+// clear) moves the position +0x3c/+0x40 by the velocity +0x24/+0x28 divided by the zoom, decays the velocity by
+// powf(0.03, dt) and clamps to the town's edges -- the glide after a flick. While a key is held the velocity is set
+// each frame, so the game's own update moves, clamps and, on release, glides to a stop. A drag to the left lowered
+// +0x3c (run pan1), so looking right is a negative x velocity. ARC_PAN_SPEED (screen pixels a second, default 1400);
+// ARC_PAN=0 turns it off. Only in town and never during a drag.
+void Pan(uint64_t cam, bool town, int kx, int ky) {
+  static const bool pan_on = !SettingOff("ARC_PAN");
+  static const float pan_speed = SettingFloat("ARC_PAN_SPEED", 1400.f);
+  static auto pan_last = std::chrono::steady_clock::now();
+  const auto pan_now = std::chrono::steady_clock::now();
+  float dt = std::chrono::duration<float>(pan_now - pan_last).count();
+  pan_last = pan_now;
+  if (dt > 0.1f) dt = 0.1f;
+  const bool finger_down = !Readable(cam, 0xe0) || Ref<uint8_t>(cam + 0xd8) != 0;
+  static bool was_panning = false;
+  if (pan_on && town && (kx || ky) && !finger_down) {
+    const float norm = (kx && ky) ? 0.70710678f : 1.f;
+    float* vel = &Ref<float>(cam + 0x24);
+    vel[0] = -static_cast<float>(kx) * pan_speed * dt * norm;
+    vel[1] = -static_cast<float>(ky) * pan_speed * dt * norm;
+    was_panning = true;
+  } else if (was_panning) {
+    // Key released: a quarter of the speed is left to glide on (the full glide carried the town about 360 px past
+    // the release in run pan2), so it eases to a stop rather than drifting.
+    if (!finger_down) {
+      float* vel = &Ref<float>(cam + 0x24);
+      vel[0] *= 0.25f;
+      vel[1] *= 0.25f;
+    }
+    was_panning = false;
+  }
+}
+
+}  // namespace
+
+namespace detail {
+
+void InstallCamera() {
+  Hook(0x125a36c, HudPressHook);
+  Hook(0x125c32c, HudImageHook);
+}
+
+// Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44
+// (zoom-out) and +0x48 (zoom-in): 0.6 and 1.4 from the camera init fallback, as on the phone. Set every frame to
+// ARC_ZOOM_MIN / ARC_ZOOM_MAX (default 0.3 / 1.5, Nick's MuMu setting) -- the camera is rebuilt on every town entry.
+// The weather sprite-grid fix is what makes a deeper zoom-out safe. The host is told which limit the zoom is at, so
+// wheel notches past it are dropped instead of turning into a pan.
+bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
+  const float zmin = ZoomMin(), zmax = ZoomMax();
+  const uint64_t cam = TownCamera();
+  bool ok = true;
+  if (cam && Readable(cam + 0x44, 0x44)) {
+    float* lim = &Ref<float>(cam + 0x44);
+    const float zoom = Ref<float>(cam + 0x84);
+    // Only a camera that looks initialised (sane limits) is touched.
+    if (lim[0] > 0.05f && lim[0] < 5.0f && lim[1] > lim[0] && lim[1] < 10.0f && zmin > 0 && zmax > zmin) {
+      if (lim[0] != zmin || lim[1] != zmax) {
+        static int said = 0;
+        if (said++ < 4)
+          Log("[zoom] camera %#llx limits %.2f..%.2f set to %.2f..%.2f (zoom %.3f)\n",
+              static_cast<unsigned long long>(cam), lim[0], lim[1], zmin, zmax, zoom);
+        lim[0] = zmin;
+        lim[1] = zmax;
+      }
+      // Wheel notches since last frame (town only): the zoom moves by ARC_ZOOM_STEP (default 0.1) per notch, clamped
+      // to the limits. No synthetic fingers, so nothing for the game to read as a drag.
+      static const float zstep = SettingFloat("ARC_ZOOM_STEP", 0.1f);
+      const int notches = in.zoom_notches;
+      float z = zoom;
+      if (notches) {
+        z = zoom + notches * zstep;
+        if (z < zmin) z = zmin;
+        if (z > zmax) z = zmax;
+        if (!SetZoom(cam, z)) {
+          Log("[zoom] zoom routine 0x71bc4c FAILED\n");
+          ok = false;
+        }
+      }
+      z = ZoomMemory(mgr, cam, z, notches, in.frame);
+      if (z <= zmin + 0.001f) out->zoom_limit = -1;
+      else if (z >= zmax - 0.001f) out->zoom_limit = 1;
+      Pan(cam, out->town, in.pan_x, in.pan_y);
+    }
+  }
+  return ok;
+}
+
+}  // namespace detail
+}  // namespace mods

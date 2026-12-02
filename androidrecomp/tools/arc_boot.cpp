@@ -45,6 +45,8 @@
 #include "lifted.h"
 #include "shim.h"
 #include "window.h"
+#include "../mods/game_pc.h"
+#include "../mods/mods.h"
 
 namespace {
 
@@ -541,59 +543,6 @@ void NoteScreenSize(int w, int h) {
   g_screen_h.store(h);
 }
 
-// Weather sprite grid after a resize (local, 2026-11-30; found in runs ow9 / ow10 / sp1, see CODE-MAP "Weather").
-// PrecipitationInstance's update (0x10cd3ac) asks 0x10cd2e0 for a grid of cols x rows covering the screen at
-// the current zoom, and writes one position per cell into its BGSceneSpriteArrayNode with 0x115995c, which
-// does not check the node's position vector (+0xd8 / +0xe0). The vector is sized once, when the effect is
-// created, so a bigger window (or a further zoom-out) writes past its end into the next heap block -- in about
-// half of runs a parsed HUD layout command, which crashes the HUD's next layout. The fix runs before the
-// update: the same grid query, and the node's own grow routine (0x115976c, appends zeroed positions, the one
-// the creating code uses) when the grid has more cells than the vector. Overrides on the update's vtable
-// entries (PrecipitationInstance method 40, TimedPrecipitationInstance methods 34, 40, 46 and its state
-// setter 0x10cf410, which call it directly). ARC_WEATHER_FIX=0 turns it off.
-void WeatherGridOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t base = c->image_base;
-  const uint64_t inst = c->x[0];
-  auto rd = [](uint64_t a) {
-    uint64_t v = 0;
-    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
-    return v;
-  };
-  const uint64_t vt = rd(inst);
-  const uint64_t get_node = rd(vt ? vt + 0xc0 : 0);  // the instance's sprite node (0xfb3774: inst +0x50)
-  const uint64_t info = rd(inst + 0xe0);
-  const uint64_t tile = rd(info ? info + 0x110 : 0);  // tile size pair, 0x10cd2e0's argument
-  if (get_node && tile) {
-    Arm64Ctx t = *c;
-    t.x[0] = inst;
-    arc_call_original(&t, get_node);
-    const uint64_t node = t.x[0];
-    if (node && ReadableHere(reinterpret_cast<const void*>(node + 0xd8), 24)) {
-      t = *c;
-      t.x[0] = tile;
-      arc_call_original(&t, base + 0x10cd2e0);
-      const long long cols = static_cast<int32_t>(t.x[0] & 0xffffffff), rows = static_cast<int32_t>(t.x[0] >> 32);
-      const long long cells = cols * rows;
-      const uint64_t b = rd(node + 0xd8), e = rd(node + 0xe0);
-      const long long have = e >= b ? static_cast<long long>((e - b) / 12) : 0;
-      if (cells > have && cells < 100000) {
-        t = *c;
-        t.x[0] = node;
-        t.x[1] = static_cast<uint64_t>(cells - have);
-        arc_call_original(&t, base + 0x115976c);
-        const long long now = static_cast<long long>((rd(node + 0xe0) - rd(node + 0xd8)) / 12);
-        static int said = 0;
-        if (said < 8) {
-          ++said;
-          fprintf(stderr, "[weather] sprite grid %lldx%lld: node %#llx grown from %lld to %lld positions\n", cols,
-                  rows, static_cast<unsigned long long>(node), have, now);
-        }
-      }
-    }
-  }
-  arc_call_original(c, target);
-}
-
 // ARC_TRACE_METHODS=VTABLE[,FRAME] (tool, local 2026-11-30): every virtual method of the class with this vtable
 // (object vtable address, image offset) gets a pass-through override that logs "[trace] method N +ADDR at frame
 // F" for calls from frame FRAME on (default 0), up to 400 lines. Used to see which of a screen's methods the game
@@ -662,13 +611,6 @@ void TraceOverride(Arm64Ctx* c, uint64_t target) {
 // Set when the player answers YES in the game's own Quit Game dialog; ends the frame loop the same way closing
 // the window does (pause, wait for any save in flight).
 std::atomic<bool> g_quit_requested{false};
-
-// The first card the host wants the next store page to start at (store_show: wheel, resize), -1 for none; the
-// store display builder override applies it (otherwise the page opens at card 0).
-std::atomic<int> g_store_focus{-1};
-// The category the store display builder last built while the store stayed open (0 = none; the host clears it
-// whenever the store is not showing). Tells a fresh open from a rebuild of the same page.
-std::atomic<uint64_t> g_store_last_cat{0};
 
 // The Quit Game dialog's YES callback (0x9dc3fc; NO is 0x9dc39c; built by 0x9dc24c and stored in PopupManager
 // +0xc0 / +0xc8, called through a pointer by PopupManager's press routine 0xbc3518 -- CODE-MAP "UI input").
@@ -879,744 +821,8 @@ void ArgTraceOverride(Arm64Ctx* c, uint64_t target) {
   }
 }
 
-// The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
-// CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
-// button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
-// ZoomMinButton / ZoomDefaultButton / ZoomMaxButton set the town zoom to ARC_ZOOM_MIN (0.3) / 0.75 / ARC_ZOOM_MAX
-// (1.5) through the game's zoom routine 0x71bc4c, as the wheel does. Every other press goes to the game.
-// Store sort-and-filter button (local, 2026-12-02, Nick: a button at the top right of the store, beside the camera
-// and the gear, that opens the store settings page). The store's screen is built by compiled code that sizes a fixed
-// element block (CODE-MAP "Store screen layout"), so no element can be added. The title bar's CloseButton (main-page
-// name-list index 44, id 0x76ab, the X) is hidden on the pages that show the camera (it shares the gear's spot), and
-// is borrowed there. All of it happens in StoreMenuBuildOverride, right after the store's build (CustomStoreMenus
-// method 2, 0xc0146c) and before the layout that turns elements into the draw list: the store does not redraw from
-// its elements, so a position or visibility changed after the layout never shows (runs sw1, ssb4 to ssb6).
-//  - which page: the build has already shown or hidden the camera (ReplayVideoButton 41; two bytes +0xcd and +0xd1,
-//    both 1 shown, both 0 hidden; run ssb7). Only camera pages get the button; other pages keep their X.
-//  - picture: the build queued the X's pictures (CloseButtonBase 42, CloseButtonHighlight 43; the provider's
-//    ICO_Close.rgb) in MenuManager's image queue (0x129468c: +0x560 entries of 0x28 bytes, count +0x590), which is
-//    worked through after the build. Their two requests get MOD_ICO_SortFilter.rgb's name instead, made by the
-//    game's own name hasher 0x13d4a1c, as 0x129468c makes it.
-//  - place: one slot left of the camera (the camera-to-gear spacing), shown; its pictures sit where the camera's
-//    pictures sit inside the camera button.
-//  - press: StorePressOverride (the store controller's press, 0x8f6374) queues MiscScripts:MOD_OpenStoreSettings
-//    (tools\mod_scripts.py: focusOnMenuItem on GlobalSettings_Category) with the script manager, as the game runs a
-//    script by name at 0x1265884, then leaves the store with a press of its own exit button; back in town the
-//    script reopens the store on General Settings.
-// Tried first and dropped: borrowing HelpButton (35): its pictures are atlas sprites, a queued file never drew, and
-// remaking them as file pictures corrupted the heap (runs ssb1 to ssb3). ARC_STORE_SORT_BUTTON=0 turns it off.
-static bool StoreSortButtonOn() {
-  static const bool on = [] { const char* e = getenv("ARC_STORE_SORT_BUTTON"); return !(e && *e == '0'); }();
-  return on;
-}
-static uint64_t StoreElem(uint64_t menu, int idx) {
-  uint64_t tab = 0, e = 0;
-  if (!menu || !ReadableHere(reinterpret_cast<const void*>(menu + 0x1f8), 8)) return 0;
-  memcpy(&tab, reinterpret_cast<const void*>(menu + 0x1f8), 8);
-  if (!tab || !ReadableHere(reinterpret_cast<const void*>(tab + 8 * idx), 8)) return 0;
-  memcpy(&e, reinterpret_cast<const void*>(tab + 8 * idx), 8);
-  return (e && ReadableHere(reinterpret_cast<const void*>(e), 0x158)) ? e : 0;
-}
-static uint64_t g_sort_button = 0;  // the borrowed X while it is ours (a camera page is showing), else 0
-
-// The screen area a menu draws (local, 2026-12-02): the union of its drawn pictures and buttons (type flags +0xb0
-// 0x8 / 0x24, drawable +0xd1, screen x / y +0x14 / +0x24, width / height as ints +0xb8 / +0xbc), found through the
-// element tree (root menu +0x10, children list at +0xe0: begin, end). A button's own pictures (+0x138) hold offsets
-// inside it and are not walked. False when nothing is drawn.
-bool MenuDrawnArea(uint64_t base, uint64_t menu, std::array<int, 4>* out) {
-  int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), n = 0;
-  auto rd8 = [](uint64_t at, uint64_t* v) {
-    if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
-    memcpy(v, reinterpret_cast<const void*>(at), 8);
-    return true;
-  };
-  // Positions are relative to the parent container (run wl3: menu 19's raw values fell outside its panel), so the
-  // walk adds them up.
-  std::function<void(uint64_t, int, float, float)> walk = [&](uint64_t node, int depth, float px, float py) {
-    uint64_t vt = 0;
-    if (depth > 20 || !rd8(node, &vt) || vt < base + 0x1900000 || vt > base + 0x1b10000) return;
-    if (!ReadableHere(reinterpret_cast<const void*>(node), 0xe8)) return;
-    const uint32_t flags = *reinterpret_cast<const uint32_t*>(node + 0xb0);
-    const uint8_t drawn = *reinterpret_cast<const uint8_t*>(node + 0xd1);
-    const float ax = px + *reinterpret_cast<const float*>(node + 0x14), ay = py + *reinterpret_cast<const float*>(node + 0x24);
-    if (!drawn && depth > 0) return;  // a hidden container hides what is in it
-    if ((flags == 0x8 || flags == 0x24) && drawn) {
-      const float x = ax, y = ay;
-      const int w = *reinterpret_cast<const int32_t*>(node + 0xb8), h = *reinterpret_cast<const int32_t*>(node + 0xbc);
-      if (w > 0 && h > 0 && w < 4000 && h < 4000 && x > -4000 && x < 8000 && y > -4000 && y < 8000) {
-        x0 = std::min(x0, static_cast<int>(x));
-        y0 = std::min(y0, static_cast<int>(y));
-        x1 = std::max(x1, static_cast<int>(x) + w);
-        y1 = std::max(y1, static_cast<int>(y) + h);
-        ++n;
-      }
-    }
-    uint64_t list = 0, b = 0, e = 0;
-    if (!rd8(node + 0xe0, &list) || !list || !rd8(list, &b) || !rd8(list + 8, &e)) return;
-    if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return;
-    for (uint64_t p = b; p < e; p += 8) {
-      uint64_t child = 0;
-      if (rd8(p, &child)) walk(child, depth + 1, ax, ay);
-    }
-  };
-  uint64_t root = 0;
-  if (rd8(menu + 0x10, &root)) walk(root, 0, 0.0f, 0.0f);
-  if (!n) return false;
-  *out = {x0, y0, x1, y1};
-  return true;
-}
-
-void StoreMenuBuildOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t menu = c->x[0];
-  const uint64_t base = c->image_base;
-  arc_call_original(c, target);
-  g_sort_button = 0;
-  if (!StoreSortButtonOn()) return;
-  const uint64_t cam = StoreElem(menu, 41), gear = StoreElem(menu, 38), btn = StoreElem(menu, 44),
-                 campic = StoreElem(menu, 39), pic = StoreElem(menu, 42), pic_hl = StoreElem(menu, 43);
-  if (!cam || !gear || !btn || !campic || !pic || !pic_hl) return;
-  if (!*reinterpret_cast<const uint8_t*>(cam + 0xd1) || *reinterpret_cast<const uint8_t*>(btn + 0xd1)) return;
-  uint64_t mgr = 0;
-  memcpy(&mgr, reinterpret_cast<const void*>(base + 0x1ae0128), 8);
-  if (!mgr) return;
-  // The file's name as the queue holds it (16 bytes), from the game's hasher.
-  static char file[] = "MOD_ICO_SortFilter.rgb";
-  static uint8_t hashed[16];
-  {
-    Arm64Ctx t = *c;
-    t.x[0] = reinterpret_cast<uint64_t>(hashed);
-    t.x[1] = reinterpret_cast<uint64_t>(file);
-    arc_call_original(&t, base + 0x13d4a1c);
-  }
-  int32_t n = 0;
-  uint64_t arr = 0;
-  memcpy(&n, reinterpret_cast<const void*>(mgr + 0x590), 4);
-  memcpy(&arr, reinterpret_cast<const void*>(mgr + 0x560), 8);
-  int swapped = 0;
-  for (int i = n - 1; arr && i >= 0 && i >= n - 400; --i) {
-    uint8_t* e = reinterpret_cast<uint8_t*>(arr + 0x28 * static_cast<uint64_t>(i));
-    if (!ReadableHere(e, 0x28)) break;
-    uint64_t el = 0;
-    memcpy(&el, e + 8, 8);
-    if ((el == pic || el == pic_hl) && *reinterpret_cast<const int32_t*>(e + 4) == 91 && e[0x20] == 0) {
-      memcpy(e + 0x10, hashed, 16);
-      ++swapped;
-    }
-  }
-  if (swapped == 0) {
-    static int warned = 0;
-    if (warned++ < 3) fprintf(stderr, "[store] sort button: the X's pictures were not in the image queue; left as X\n");
-    return;
-  }
-  const float cx = *reinterpret_cast<const float*>(cam + 0x14), cy = *reinterpret_cast<const float*>(cam + 0x24);
-  const float step = *reinterpret_cast<const float*>(gear + 0x14) - cx;
-  *reinterpret_cast<float*>(btn + 0x14) = cx - step;
-  *reinterpret_cast<float*>(btn + 0x24) = cy;
-  *reinterpret_cast<uint8_t*>(btn + 0xcd) = 1;
-  *reinterpret_cast<uint8_t*>(btn + 0xd1) = 1;
-  for (uint64_t p : {pic, pic_hl}) {
-    *reinterpret_cast<float*>(p + 0x14) = *reinterpret_cast<const float*>(campic + 0x14);
-    *reinterpret_cast<float*>(p + 0x24) = *reinterpret_cast<const float*>(campic + 0x24);
-  }
-  g_sort_button = btn;
-  static int logged = 0;
-  if (logged++ < 6)
-    fprintf(stderr, "[store] sort button at %.0f,%.0f beside the camera (%d pictures set to %s)\n", cx - step, cy,
-            swapped, file);
-}
-
-// Each frame (main loop): the store closed, so no button is ours.
-void StoreSortButtonFrame(uint64_t menu, bool open) {
-  (void)menu;
-  if (!open) g_sort_button = 0;
-}
-
-// The store controller's press (0x8f6374, through the press dispatcher 0x127e3c0): our button opens the store
-// settings with the game's own script; every other press goes to the game.
-void StorePressOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t base = c->image_base;
-  const uint64_t button = c->x[1];
-  if (!g_sort_button || button != g_sort_button) {
-    arc_call_original(c, target);
-    return;
-  }
-  uint64_t sm = 0;
-  memcpy(&sm, reinterpret_cast<const void*>(base + 0x1adf7e8), 8);
-  uint64_t script = 0;
-  static char names[2][48] = {"MiscScripts:MOD_OpenStoreSettings", "MOD_OpenStoreSettings"};
-  for (auto& n : names) {
-    Arm64Ctx t = *c;
-    t.x[0] = reinterpret_cast<uint64_t>(n);
-    arc_call_original(&t, base + 0x106def8);
-    if ((script = t.x[0]) != 0) break;
-  }
-  bool ran = false;
-  if (sm && script) {
-    static uint64_t vars[3];
-    vars[0] = vars[1] = vars[2] = 0;
-    Arm64Ctx t = *c;
-    t.x[0] = reinterpret_cast<uint64_t>(vars);
-    t.x[1] = 0;
-    arc_call_original(&t, base + 0xf76960);
-    t = *c;
-    t.x[0] = sm;
-    t.x[1] = script;
-    t.x[2] = 0;
-    t.x[3] = reinterpret_cast<uint64_t>(vars);
-    t.x[4] = 0;
-    t.x[5] = 1;
-    t.x[6] = 0;
-    t.x[7] = 0;
-    arc_call_original(&t, base + 0xf78110);
-    t = *c;
-    t.x[0] = reinterpret_cast<uint64_t>(vars);
-    arc_call_original(&t, base + 0xf77088);
-    ran = true;
-  }
-  // The script manager holds the script while the store is open and runs it once the game is back in town (run
-  // ssb4: it ran after a Back; ssb8: nothing happened without one). So the store is left the game's own way, with
-  // a press of its exit button (CollectionsExitButton, main-page index 32, id 0x7e4) handed to this same press
-  // method; the script then reopens the store on General Settings.
-  uint64_t mgr = 0, menu = 0;
-  memcpy(&mgr, reinterpret_cast<const void*>(base + 0x1ae0128), 8);
-  if (mgr) memcpy(&menu, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
-  const uint64_t exit_btn = StoreElem(menu, 32);
-  if (ran && exit_btn) {
-    g_sort_button = 0;
-    Arm64Ctx t = *c;
-    t.x[1] = exit_btn;
-    arc_call_original(&t, target);
-  }
-  fprintf(stderr, "[store] sort button pressed: %s%s\n",
-          ran ? "queued MOD_OpenStoreSettings" : (script ? "no script manager" : "script MOD_OpenStoreSettings not found"),
-          ran ? (exit_btn ? ", store left by its exit button" : ", NO exit button found") : "");
-}
-
-void HudPressOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t base = c->image_base;
-  const uint64_t button = c->x[1];
-  uint64_t id = 0;
-  if (button && ReadableHere(reinterpret_cast<const void*>(button + 0x90), 8))
-    memcpy(&id, reinterpret_cast<const void*>(button + 0x90), 8);
-  const char* name = nullptr;
-  if (id) {
-    static uint64_t idbox;
-    idbox = id;
-    Arm64Ctx t = *c;
-    t.x[0] = reinterpret_cast<uint64_t>(&idbox);
-    arc_call_original(&t, base + 0x13d38f0);
-    if (t.x[0] && ReadableHere(reinterpret_cast<const void*>(t.x[0]), 1)) name = reinterpret_cast<const char*>(t.x[0]);
-  }
-  float want = -1;
-  if (name) {
-    static const float zmin = getenv("ARC_ZOOM_MIN") ? static_cast<float>(atof(getenv("ARC_ZOOM_MIN"))) : 0.3f;
-    static const float zmax = getenv("ARC_ZOOM_MAX") ? static_cast<float>(atof(getenv("ARC_ZOOM_MAX"))) : 1.5f;
-    if (strcmp(name, "ZoomMinButton") == 0) want = zmin;
-    else if (strcmp(name, "ZoomDefaultButton") == 0) want = 0.75f;
-    else if (strcmp(name, "ZoomMaxButton") == 0) want = zmax;
-  }
-  if (want < 0) {
-    arc_call_original(c, target);
-    return;
-  }
-  uint64_t holder = 0, cam = 0;
-  if (ReadableHere(reinterpret_cast<const void*>(base + 0x1adfb90), 8)) memcpy(&holder, reinterpret_cast<const void*>(base + 0x1adfb90), 8);
-  if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8)) memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
-  if (cam && ReadableHere(reinterpret_cast<const void*>(cam + 0x84), 4)) {
-    *reinterpret_cast<float*>(cam + 0x84) = want;
-    Arm64Ctx t = *c;
-    arc_s_w(&t, 0, want);
-    arc_call_original(&t, base + 0x71bc4c);
-  }
-  fprintf(stderr, "[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
-}
-
-// Indicators follow the zoom (local, 2026-12-01, Nick: "keep the size of floating collect things relative to the
-// buildings"). The floating icons over buildings and characters (money ready, quest bubbles, job done) are
-// IndicatorItems (vtable 0x1a425d0, subclasses 0x1a426a0, 0x1a42770): UI containers (BGMenuContainer) children of a
-// BGMenuController, placed each frame in screen pixels, so they keep their screen size at any zoom. Found with run
-// ind3 (hardware watch on an item's x): IndicatorManager's update 0x12a9f08 calls 0x12a10f4 per item, which
-// projects the item's world anchor (0x105d7fc), takes the item's width (+0xb8) and height (+0xbc) and writes the
-// matrix translation directly (x at +0x14, y at +0x24): x = anchor x - w/2 (type +0x164 == 0) or - w/4 (other
-// types), y = anchor y - h; types 1, 28 and 44 are not offset. The game never sets their scale.
-// The manager is [game + 0x20] (Game_UpdateFrame_dt 0x9d4f70's x0); its items are the values (node +0x28) of a
-// std::map whose header is manager +0x28 and first node manager +0x30.
-// After the game's frame update, each item's matrix gets the scale s = zoom / reference (only below 1: zoomed in
-// they stay the game's size), and its translation moves so the anchor point stays where the game put it. The
-// matrix is row-major from +0x8 (m00 +0x8, m11 +0x1c); children are drawn through it, so the whole bubble scales.
-// ARC_INDICATOR_SCALE=0 turns this off; ARC_INDICATOR_ZOOM_REF (default 0.75, the game's starting zoom) is the zoom
-// at which they have the game's size.
-struct IndicatorFix {
-  float x, y, s;  // what was written last frame, so a frame the game skips is not offset twice
-};
-std::unordered_map<uint64_t, IndicatorFix> g_indicator_fix;
-std::map<std::string, std::pair<int, std::string>> g_indicator_kinds;  // ARC_INDICATOR_DUMP, one walk's tally
-
-void ScaleIndicators(uint64_t base, uint64_t game) {
-  static const float ref = [] {
-    const char* e = getenv("ARC_INDICATOR_ZOOM_REF");
-    const float v = e ? static_cast<float>(atof(e)) : 0.75f;
-    return v > 0.05f ? v : 0.75f;
-  }();
-  auto rd = [](uint64_t a) {
-    uint64_t v = 0;
-    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
-    return v;
-  };
-  const uint64_t cam_holder = rd(base + 0x1adfb90);
-  const uint64_t cam = rd(cam_holder ? cam_holder + 0xb8 : 0);
-  if (!cam || !ReadableHere(reinterpret_cast<const void*>(cam + 0x84), 4)) return;
-  float zoom = 0;
-  memcpy(&zoom, reinterpret_cast<const void*>(cam + 0x84), 4);
-  if (!(zoom > 0.01f && zoom < 10.f)) return;
-  const float s = zoom < ref ? zoom / ref : 1.f;
-  const uint64_t mgr = rd(game ? game + 0x20 : 0);
-  if (!mgr || !ReadableHere(reinterpret_cast<const void*>(mgr), 0x38)) return;
-  const uint64_t header = mgr + 0x28;
-  uint64_t node = rd(mgr + 0x30);
-  for (int guard = 0; node && node != header && guard < 4096; ++guard) {
-    const uint64_t item = rd(node + 0x28);
-    const uint64_t vt = rd(item);
-    // ARC_INDICATOR_DUMP=1 (local, 2026-12-01): every 300 frames, one line per kind of item in the manager's
-    // tree (class, type, size, how many, one position), scaled or not -- to see which icons the scaling misses.
-    static const bool dump = getenv("ARC_INDICATOR_DUMP") != nullptr;
-    auto& kinds = g_indicator_kinds;
-    if (dump && arc::ShimFrameNumber() % 300 == 0 && item && ReadableHere(reinterpret_cast<const void*>(item), 0x180)) {
-      char key[96], where[64];
-      snprintf(key, sizeof key, "vtable +%#llx type %d size %dx%d", static_cast<unsigned long long>(vt - base),
-               *reinterpret_cast<const int32_t*>(item + 0x164), *reinterpret_cast<const int32_t*>(item + 0xb8),
-               *reinterpret_cast<const int32_t*>(item + 0xbc));
-      snprintf(where, sizeof where, "at %.0f,%.0f m00 %.2f", *reinterpret_cast<const float*>(item + 0x14),
-               *reinterpret_cast<const float*>(item + 0x24), *reinterpret_cast<const float*>(item + 0x8));
-      auto& k = kinds[key];
-      k.first++;
-      k.second = where;
-    }
-    if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) {
-      if (ReadableHere(reinterpret_cast<const void*>(item), 0x180)) {
-        float* m = reinterpret_cast<float*>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
-        const int32_t type = *reinterpret_cast<const int32_t*>(item + 0x164);
-        const int32_t w = *reinterpret_cast<const int32_t*>(item + 0xb8);
-        const int32_t h = *reinterpret_cast<const int32_t*>(item + 0xbc);
-        // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
-        // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
-        // area. They are left as the game has them.
-        // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
-        // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
-        // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
-        // Zero-size types that DO draw through their own matrix and so can be scaled (local, 2026-12-01):
-        // ARC_INDICATOR_ZERO_TYPES=43,NN lists them (default below, once confirmed by runs).
-        static const std::set<int> zero_ok = [] {
-          std::set<int> out;
-          // Default 43 (job done, the thumbs up) and 44 (quest mark): runs ind21 / ind22 / ind23, 2026-12-01.
-          // And 1: the quest-giver "!" bubble over a character (IndicatorItemWithJobCompletionListener, 0 x 0), which
-          // Nick's Springfield town has and the local test town does not (run sf1, 2026-12-01).
-          const char* e = getenv("ARC_INDICATOR_ZERO_TYPES");
-          if (!e) e = "1,43,44";
-          for (const char* p = e; *p;) {
-            char* end = nullptr;
-            const long v = strtol(p, &end, 10);
-            if (end == p) break;
-            out.insert(static_cast<int>(v));
-            p = *end == ',' ? end + 1 : end;
-          }
-          return out;
-        }();
-        if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) {
-          g_indicator_fix.erase(item);
-          goto next;
-        }
-        const bool unshifted = type == 1 || type == 28 || type == 44;
-        const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
-        const float offy = unshifted ? 0.f : static_cast<float>(h);
-        float sx = *reinterpret_cast<const float*>(item + 0x70), sy = *reinterpret_cast<const float*>(item + 0x74);
-        if (!(sx > 0.f)) sx = 1.f;
-        if (!(sy > 0.f)) sy = 1.f;
-        auto it = g_indicator_fix.find(item);
-        float gx = m[3], gy = m[7];  // the game's placement this frame
-        if (it != g_indicator_fix.end() && m[3] == it->second.x && m[7] == it->second.y) {
-          // Not moved by the game since our last write: undo our own shift first.
-          gx = m[3] - (1.f - it->second.s) * offx;
-          gy = m[7] - (1.f - it->second.s) * offy;
-        }
-        // At full size with nothing of ours to undo, the game's matrix is left as it is.
-        if (s != 1.f || it != g_indicator_fix.end()) {
-          m[0] = s * sx;
-          m[5] = s * sy;
-          m[3] = gx + (1.f - s) * offx;
-          m[7] = gy + (1.f - s) * offy;
-          g_indicator_fix[item] = {m[3], m[7], s};
-        }
-      }
-    }
-  next:
-    // The next node, as the game's own step 0x1456dc4 takes it: right child at +0, left at +8, parent at +0x10,
-    // the header (manager +0x28) as the end. (Run ind4 hung with a libc++-style walk: wrong layout.)
-    uint64_t x = node;
-    if (uint64_t r = rd(x)) {
-      x = r;
-      for (int g = 0; g < 4096; ++g) {
-        const uint64_t l = rd(x + 8);
-        if (!l) break;
-        x = l;
-      }
-    } else {
-      uint64_t y = rd(x + 0x10);
-      for (int g = 0; y && x == rd(y) && g < 4096; ++g) {
-        x = y;
-        y = rd(y + 0x10);
-      }
-      if (rd(x) != y) x = y;
-    }
-    node = x;
-  }
-  if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
-  if (!g_indicator_kinds.empty()) {
-    fprintf(stderr, "[indicators] frame %ld, zoom %.2f, scale %.2f:\n", arc::ShimFrameNumber(), zoom, s);
-    for (const auto& k : g_indicator_kinds)
-      fprintf(stderr, "[indicators]   %3d x %s, e.g. %s\n", k.second.first, k.first.c_str(), k.second.second.c_str());
-    g_indicator_kinds.clear();
-  }
-}
-
-// GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
-// vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (local, 2026-12-01).
-std::atomic<uint64_t> g_building_state{0};
-void BuildingStateUpdateOverride(Arm64Ctx* c, uint64_t target) {
-  g_building_state.store(c->x[0]);
-  arc_call_original(c, target);
-}
-
-// WholeLandSession (singleton class 11BGSingletonI16WholeLandSessionE; method 5 0xdd66d0 is its per-frame update,
-// local, 2026-12-01). The update counts down two save timers by the frame time -- +0xf58 and +0xf5c (floats) --
-// and when one reaches 0 (with the byte +0xb05 set) it posts that save to the save worker (0xdcbfcc for +0xf58,
-// 0xdcc138 / 0xdcc348 for +0xf5c); one is the local save, the other the server upload ("Server save on thread!").
-// Project Springfield's config sets ServerSaveInterval 1000 (s), so between uploads progress exists only on the
-// PC, and the port's exit (which waited 15 s for a timed upload) closed without one: Nick lost 7 minutes of play
-// on switching folders (2026-12-01). At exit the port now sets both timers to 0, so the game's own update does
-// its own local save and server upload on the next frame, the way a timer would.
-std::atomic<uint64_t> g_land_session{0};
 // pan=DXxDY test action (2026-12-02): a held WASD direction for hidden runs, until pan=0x0.
 int g_script_pan_dx = 0, g_script_pan_dy = 0;
-void LandSessionUpdateOverride(Arm64Ctx* c, uint64_t target) {
-  g_land_session.store(c->x[0]);
-  arc_call_original(c, target);
-}
-
-// Zero the save timers (see above). Returns false if the session is unknown or unreadable.
-bool LandSessionSaveNow() {
-  const uint64_t s = g_land_session.load();
-  if (!s || !ReadableHere(reinterpret_cast<const void*>(s + 0xb00), 0x70)) return false;
-  float* t1 = reinterpret_cast<float*>(s + 0xf58);
-  float* t2 = reinterpret_cast<float*>(s + 0xf5c);
-  const uint8_t armed = *reinterpret_cast<const uint8_t*>(s + 0xb05);
-  fprintf(stderr, "[save] exit: save timers %.1f s and %.1f s (armed %u) set to 0\n", *t1, *t2, armed);
-  *t1 = 0.f;
-  *t2 = 0.f;
-  return true;
-}
-
-void GameUpdateOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t game = c->x[0];
-  arc_call_original(c, target);
-  ScaleIndicators(c->image_base, game);
-}
-
-// The HUD's image provider (0x125c32c, reached through four vtables; returns the .rgb file name for a layer whose
-// graphic is set at run time, e.g. "ICO_XPBoost.rgb" for XPBoostIcon, or 0). A .mnt "g NAME" only finds sprites of
-// the menu atlas (scorpio_linear, checked 2026-12-01: every name in every .mnt is one), so the port's own art is a
-// standalone file supplied here, the way the game supplies its runtime icons: layer ZoomBarImage (mainhud.mnt, added
-// by tools\mod_scripts.py with "g align c c") -> MOD_ZoomBar.rgb (mods\art\zoombar.png, packed by mod_scripts.py).
-// x1 = layer id, named with the game's 0x13d38f0(&id) as in HudPressOverride; the id is cached once found.
-void HudImageOverride(Arm64Ctx* c, uint64_t target) {
-  const uint64_t base = c->image_base;
-  const uint32_t id = static_cast<uint32_t>(c->x[1]);
-  Arm64Ctx keep = *c;
-  arc_call_original(c, target);
-  if (c->x[0]) return;
-  static std::atomic<int64_t> bar_id{-1};
-  static const char kBar[] = "MOD_ZoomBar.rgb";
-  bool ours = bar_id.load() == static_cast<int64_t>(id);
-  if (!ours && bar_id.load() < 0 && id) {
-    static uint64_t idbox;
-    idbox = id;
-    Arm64Ctx t = keep;
-    t.x[0] = reinterpret_cast<uint64_t>(&idbox);
-    arc_call_original(&t, base + 0x13d38f0);
-    const char* name = (t.x[0] && ReadableHere(reinterpret_cast<const void*>(t.x[0]), 1)) ? reinterpret_cast<const char*>(t.x[0]) : nullptr;
-    if (name && strcmp(name, "ZoomBarImage") == 0) {
-      bar_id = id;
-      ours = true;
-      fprintf(stderr, "[ui] zoom bar image: layer id %u -> %s\n", id, kBar);
-    }
-  }
-  if (ours) c->x[0] = reinterpret_cast<uint64_t>(kBar);
-}
-
-// Store sort key for one card (Nick's MuMu sort, 2026-11-29 spec; ported from make_zoom_patch.py KEYW). Game
-// routines are called through arc_call_original on a copy of the context (the override's own frame stays as it
-// is). Returns group << 48 | value; the list is then sorted ascending.
-//   price: cost getter 0x94c6f8(card) for card types up to 0xb: donuts at +8 (> 0 means a donut price), cash at +0xc
-//   lock (buildings, type 0 at card +0x90): the definition (card +0x98) requirement list at +0x160 / +0x168, walked
-//     with the game's own check (context create 0x10a6df0 with x8 = result, check 0xf69424(req, ctx) bit 0, free
-//     0x10a6ebc), as its walker 0xf88150 does. The first failing requirement decides: LevelRequirement (vtable
-//     0x1a27280) -> level group, value its level (+0x28); RequirementBranch (0x1a1c790) -> its condition list
-//     (+0x58) all met ? True list (+0x28) : False list (+0x40), first failing item there: level -> level group,
-//     anything else -> quest group; anything else -> quest group.
-//   groups, cheapest first (mode 2): 0 cash, 1 donuts, 2 level, 3 quest (quest value = donut << 32 | price);
-//   most expensive first (mode 1): 0 donuts, 1 cash, 2 level, 3 quest, values reversed inside each group.
-uint64_t StoreSortKey(Arm64Ctx* c, uint64_t card, int mode) {
-  const uint64_t base = c->image_base;
-  auto rd8 = [](uint64_t a) {
-    uint64_t v = 0;
-    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
-    return v;
-  };
-  auto rd4 = [](uint64_t a) {
-    int32_t v = 0;
-    if (a && ReadableHere(reinterpret_cast<const void*>(a), 4)) memcpy(&v, reinterpret_cast<const void*>(a), 4);
-    return v;
-  };
-  auto call = [&](uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x8) {
-    Arm64Ctx t = *c;
-    t.x[0] = x0;
-    t.x[1] = x1;
-    t.x[8] = x8;
-    arc_call_original(&t, base + fn);
-    return t.x[0];
-  };
-  uint64_t price = 0;
-  int donut = 0;
-  const int type = card ? rd4(card + 0x90) : -1;
-  if (card && type >= 0 && type <= 0xb) {
-    const uint64_t cost = call(0x94c6f8, card, 0, 0);
-    if (cost) {
-      const int d = rd4(cost + 8), cash = rd4(cost + 0xc);
-      if (d > 0) { price = static_cast<uint32_t>(d); donut = 1; }
-      else if (cash >= 0) price = static_cast<uint32_t>(cash);
-    }
-  }
-  int lock = 0;  // 0 none, 1 level, 2 quest
-  uint64_t level = 0;
-  if (card && type == 0) {
-    const uint64_t def = rd8(card + 0x98);
-    uint64_t b = def ? rd8(def + 0x160) : 0, e = def ? rd8(def + 0x168) : 0;
-    if (b && e > b && e - b < 0x10000) {
-      alignas(16) static thread_local uint8_t ctxbuf[0x40];
-      memset(ctxbuf, 0, sizeof ctxbuf);
-      const uint64_t ctxp = reinterpret_cast<uint64_t>(ctxbuf);
-      call(0x10a6df0, def + 0x160, 0, ctxp);
-      auto met = [&](uint64_t req) { return (call(0xf69424, req, ctxp, 0) & 1) != 0; };
-      for (uint64_t at = b; at < e; at += 8) {
-        const uint64_t req = rd8(at);
-        if (!req || met(req)) continue;
-        const uint64_t vt = rd8(req);
-        if (vt == base + 0x1a27280) {
-          lock = 1;
-          level = static_cast<uint32_t>(rd4(req + 0x28));
-        } else if (vt == base + 0x1a1c790) {
-          bool all = true;
-          for (uint64_t q = rd8(req + 0x58), qe = rd8(req + 0x60); q && q < qe; q += 8)
-            if (!met(rd8(q))) { all = false; break; }
-          const uint64_t lb = rd8(req + (all ? 0x28 : 0x40)), le = rd8(req + (all ? 0x30 : 0x48));
-          lock = 2;
-          for (uint64_t q = lb; q && q < le; q += 8) {
-            const uint64_t r = rd8(q);
-            if (!r || met(r)) continue;
-            if (rd8(r) == base + 0x1a27280) {
-              lock = 1;
-              level = static_cast<uint32_t>(rd4(r + 0x28));
-            }
-            break;
-          }
-        } else {
-          lock = 2;
-        }
-        break;
-      }
-      call(0x10a6ebc, ctxp, 0, 0);
-    }
-  }
-  uint64_t g, v;
-  if (lock == 1) { g = 2; v = level; }
-  else if (lock == 2) { g = 3; v = (static_cast<uint64_t>(donut) << 32) | price; }
-  else { g = mode == 1 ? (donut ? 0 : 1) : static_cast<uint64_t>(donut); v = price; }
-  if (mode == 1) v = 0xffffffffffffull - v;
-  return (g << 48) | (v & 0xffffffffffffull);
-}
-
-// A game script variable's value (2026-12-01), read the way the game's own setVariable action computes a value:
-// the expression evaluator 0xe2e820(evaluator = global 0x1ae04f8, expression string, context 0) returns a double in
-// d0. The string is the game's small string object (SetVariableAction's fields, constructor 0xfb0e34): a char
-// pointer at +0, a flag byte at +8, an inline buffer from +9; the pointer here goes straight to the name. A variable
-// that was never set evaluates to 0. Returns fallback when the evaluator is not there yet.
-double GameVar(Arm64Ctx* c, const char* name, double fallback) {
-  const uint64_t base = c->image_base;
-  uint64_t ev = 0;
-  if (ReadableHere(reinterpret_cast<const void*>(base + 0x1ae04f8), 8)) memcpy(&ev, reinterpret_cast<const void*>(base + 0x1ae04f8), 8);
-  if (!ev) return fallback;
-  struct { uint64_t ptr; uint8_t flag; char buf[15]; } s{};
-  s.ptr = reinterpret_cast<uint64_t>(name);
-  Arm64Ctx t = *c;
-  t.x[0] = ev;
-  t.x[1] = reinterpret_cast<uint64_t>(&s);
-  t.x[2] = 0;
-  arc_call_original(&t, base + 0xe2e820);
-  return t.q[0].f64[0];
-}
-
-// The store's display-list builder (0x99d1b8, made overridable by tools\direct_hooks.txt; jumped to from 0x8fd698
-// in show_category). Pass-through for now; ARC_TRACE_STORE_BUILD=1 logs each call: its first arguments and the
-// current category's card count before and after (the store object is global 0x1ae47e0, its category +0x1a8,
-// the category's display list +0x18 / +0x20). The place for sort / filter / hide-locked.
-void StoreBuildOverride(Arm64Ctx* c, uint64_t target) {
-  static const bool trace = getenv("ARC_TRACE_STORE_BUILD") != nullptr;
-  auto rd = [](uint64_t a) {
-    uint64_t v = 0;
-    if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
-    return v;
-  };
-  const uint64_t store = rd(c->image_base + 0x1ae47e0);
-  const uint64_t cat = rd(store ? store + 0x1a8 : 0);
-  const long before = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
-  const uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2];
-  arc_call_original(c, target);
-  // Sort (Nick's MuMu sort): ARC_STORE_SORT = cheap (default: cash, donuts, level-locked, quest-locked, each low
-  // to high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
-  static const int env_sort_mode = [] {
-    const char* e = getenv("ARC_STORE_SORT");
-    if (!e) return 2;
-    if (strcmp(e, "expensive") == 0) return 1;
-    if (strcmp(e, "cheap") == 0) return 2;
-    return 0;
-  }();
-  // The store's Settings page (placeholder controls, 2026-12-01): cards added by tools\mod_scripts.py flip the game
-  // script variables MOD_StoreSortOff, MOD_StoreSortExpensive, MOD_StoreHideLocked and MOD_StoreHideDonuts with the
-  // game's own setVariable action; they are read here with GameVar on every category page (not the front page).
-  // A variable that is 0 (or was never set) leaves the ARC_STORE_* setting as it is.
-  const bool page = a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x70), 4) && *reinterpret_cast<const int32_t*>(a0 + 0x70) != 0;
-  int sort_mode = env_sort_mode;
-  bool var_hide_locked = false, var_no_donuts = false;
-  if (page) {
-    const bool off = GameVar(c, "MOD_StoreSortOff", 0) != 0;
-    const bool expensive = GameVar(c, "MOD_StoreSortExpensive", 0) != 0;
-    var_hide_locked = GameVar(c, "MOD_StoreHideLocked", 0) != 0;
-    var_no_donuts = GameVar(c, "MOD_StoreHideDonuts", 0) != 0;
-    if (off) sort_mode = 0;
-    else if (expensive) sort_mode = 1;
-    static int last = -1;
-    const int now = sort_mode | (var_hide_locked ? 4 : 0) | (var_no_donuts ? 8 : 0);
-    if (now != last) {
-      fprintf(stderr, "[store] settings: sort %s, hide locked %s, hide donut items %s\n",
-              sort_mode == 0 ? "off" : sort_mode == 1 ? "expensive" : "cheap", var_hide_locked ? "on" : "off",
-              var_no_donuts ? "on" : "off");
-      last = now;
-    }
-  }
-  // An explicit target (a quest's "Do It", 2026-12-01 crash): the builder's second argument is the store's pending
-  // request; when it names this category (request +0x40 == category), the builder's 0x99f3a8 finds the requested
-  // item and sets the focus to its position, and the defaults are skipped (0x99eb50 .. 0x99ec10). Measured (runs rq1,
-  // rq2): plain opens (front page, a tab) have request type 0 and do not name the category; the quest's Do It into
-  // Buildings has type 1, names it, and the game's focus is the quest's building (card 11, Control Building). That
-  // position is in the list as built; the card is remembered here so the focus follows it through sort and filters.
-  const bool explicit_target = a0 && a1 && ReadableHere(reinterpret_cast<const void*>(a1 + 8), 0x40) &&
-                               rd(a1 + 0x40) == a0 && *reinterpret_cast<const int32_t*>(a1 + 8) != 0;
-  uint64_t target_card = 0;
-  if (explicit_target && ReadableHere(reinterpret_cast<const void*>(a0 + 0x18), 0x88)) {
-    const int f = *reinterpret_cast<const int32_t*>(a0 + 0x98);
-    const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
-    if (f >= 0 && lb && le > lb && static_cast<uint64_t>(f) < (le - lb) / 8) target_card = rd(lb + f * 8);
-  }
-  // Filters (Nick's MuMu filters), off by default: ARC_STORE_HIDE_LOCKED=1 drops level- and quest-locked cards
-  // (sort groups 2 and 3), ARC_STORE_NO_DONUTS=1 drops cards priced in donuts. The list is shortened in place (its
-  // end pointer, +0x20, moved down; the storage is the game's and stays as it is).
-  static const bool env_hide_locked = getenv("ARC_STORE_HIDE_LOCKED") && *getenv("ARC_STORE_HIDE_LOCKED") == '1';
-  static const bool env_no_donuts = getenv("ARC_STORE_NO_DONUTS") && *getenv("ARC_STORE_NO_DONUTS") == '1';
-  const bool hide_locked = env_hide_locked || var_hide_locked;
-  const bool no_donuts = env_no_donuts || var_no_donuts;
-  if ((sort_mode || hide_locked || no_donuts) && a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x18), 0x60) &&
-      *reinterpret_cast<const int32_t*>(a0 + 0x70) != 0) {
-    const uint64_t b = rd(a0 + 0x18), e = rd(a0 + 0x20);
-    size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
-    if (n > 1) {
-      std::vector<std::pair<uint64_t, uint64_t>> cards;  // key, card
-      cards.reserve(n);
-      for (size_t i = 0; i < n; ++i) {
-        const uint64_t card = rd(b + i * 8);
-        const uint64_t key = StoreSortKey(c, card, 2);  // cheap-mode key: group 1 = donut price, 2 / 3 = locked
-        const uint64_t group = key >> 48;
-        if (hide_locked && group >= 2) continue;
-        if (no_donuts && group == 1) continue;
-        // sort off: keep the game's order (the position is the key)
-        cards.push_back({sort_mode == 2 ? key : sort_mode == 1 ? StoreSortKey(c, card, 1) : i, card});
-      }
-      std::stable_sort(cards.begin(), cards.end(),
-                       [](const auto& x, const auto& y) { return x.first < y.first; });
-      for (size_t i = 0; i < cards.size(); ++i) *reinterpret_cast<uint64_t*>(b + i * 8) = cards[i].second;
-      if (cards.size() < n) *reinterpret_cast<uint64_t*>(a0 + 0x20) = b + cards.size() * 8;
-      n = cards.size();
-      if (trace) {
-        fprintf(stderr, "[store] sorted %zu cards (%s):", n, sort_mode == 1 ? "expensive" : "cheap");
-        for (size_t i = 0; i < n && i < 40; ++i)
-          fprintf(stderr, " %llu:%llu", static_cast<unsigned long long>(cards[i].first >> 48),
-                  static_cast<unsigned long long>(cards[i].first & 0xffffffffull));
-        fprintf(stderr, "\n");
-      }
-    }
-  }
-  // Open scrolled to the left (Nick's MuMu mod): the builder leaves its own default first card in the category's
-  // focus index (+0x98) -- Buildings opened at card 31 -- and show_category then starts the page there. Unless the
-  // host asked for a card itself (g_store_focus, set by store_show for the wheel and resizes), the page starts at
-  // card 0. ARC_STORE_OPEN_LEFT=0 keeps the game's default.
-  static const bool open_left = [] {
-    const char* e = getenv("ARC_STORE_OPEN_LEFT");
-    return !(e && *e == '0');
-  }();
-  // Only a fresh open counts: a different category, or the store was closed since (g_store_last_cat is cleared by
-  // the host while the store is not showing). A page being rebuilt (it runs again inside the store's own build,
-  // after a wheel step or resize) keeps whatever first card it has (run ol1: zeroing every call undid the wheel).
-  // Order: the host's own card (wheel, resize) first; then an explicit target, which keeps the game's choice,
-  // moved to wherever the sort put that card; then open-at-left on a fresh open; a rebuild keeps its card. The
-  // result is always clamped to the list (a filter can shorten it below the game's index).
-  if (a0 && ReadableHere(reinterpret_cast<const void*>(a0 + 0x98), 4)) {
-    const int want = g_store_focus.load();
-    int32_t* focus = reinterpret_cast<int32_t*>(a0 + 0x98);
-    const int was = *focus;
-    const char* why = "rebuild";
-    if (want >= 0) {
-      *focus = want;
-      why = "host card";
-    } else if (explicit_target) {
-      why = "explicit target";
-      if (target_card) {
-        const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
-        for (uint64_t at = lb, i = 0; lb && at < le; at += 8, ++i)
-          if (rd(at) == target_card) { *focus = static_cast<int32_t>(i); break; }
-      }
-    } else if (open_left && a0 != g_store_last_cat.load()) {
-      *focus = 0;
-      why = "fresh open";
-    }
-    const uint64_t lb = rd(a0 + 0x18), le = rd(a0 + 0x20);
-    const long count = (lb && le >= lb) ? static_cast<long>((le - lb) / 8) : 0;
-    if (*focus >= count) *focus = count > 0 ? static_cast<int32_t>(count - 1) : 0;
-    if (*focus < -1) *focus = 0;
-    if (trace)
-      fprintf(stderr, "[store] builder focus: category %#llx %s, was %d, now %d of %ld (request type %d, request names "
-              "this category: %s)\n",
-              static_cast<unsigned long long>(a0), why, was, *focus, count,
-              a1 && ReadableHere(reinterpret_cast<const void*>(a1 + 8), 4) ? *reinterpret_cast<const int32_t*>(a1 + 8) : -1,
-              a1 && rd(a1 + 0x40) == a0 ? "yes" : "no");
-    g_store_last_cat = a0;
-  }
-  if (trace) {
-    const long after = cat ? static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8) : -1;
-    fprintf(stderr, "[store] display builder: x0 %#llx x1 %#llx x2 %#llx; store %#llx category %#llx: %ld -> %ld cards\n",
-            static_cast<unsigned long long>(a0), static_cast<unsigned long long>(a1),
-            static_cast<unsigned long long>(a2), static_cast<unsigned long long>(store),
-            static_cast<unsigned long long>(cat), before, after);
-  }
-}
 
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
@@ -2857,60 +2063,6 @@ int main(int argc, char** argv) {
 #endif
   };
 
-  // The store's own scroll (local, 2026-11-30; CODE-MAP "Store on resize", MuMu notes). The store menu
-  // (CustomStoreMenus) keeps its store object at +0x2e0; the store's current category is at store +0x1a8, its
-  // cards at category +0x18 / +0x20 (8-byte entries) and its focus index at category +0x98. Method 40 of the
-  // menu (0xc03590) returns the first visible card. show_category (0x8f0d28; store, category, 0, 0) is what a
-  // tab switch calls: it re-lays out the page at the current screen size and starts it at the focus index.
-  // store_show(menu, delta): first visible card + delta (clamped so four cards stay in view), then
-  // show_category. delta 0 re-shows in place (a resize). Returns false if a guest call failed.
-  auto store_show = [&](uint64_t menu, int delta, bool* moved) -> bool {
-    *moved = false;
-    auto rd = [](uint64_t a) {
-      uint64_t v = 0;
-      if (a && ReadableHere(reinterpret_cast<const void*>(a), 8)) memcpy(&v, reinterpret_cast<const void*>(a), 8);
-      return v;
-    };
-    const uint64_t store = rd(menu + 0x2e0);
-    const uint64_t cat = rd(store ? store + 0x1a8 : 0);
-    if (!store || !cat) return true;
-    // The store's front page keeps its cards in another list (+0xa8, count at +0xc4) and ignores the focus
-    // index: a scroll there re-opened the store at its first card (run sw1). Its category reads 0 at +0x70 (3 on
-    // Buildings; run sn2 -- observed on those two, not read from the code). The wheel leaves it alone.
-    if (delta != 0 && ReadableHere(reinterpret_cast<const void*>(cat + 0x70), 4) &&
-        *reinterpret_cast<const int32_t*>(cat + 0x70) == 0) {
-      static int said = 0;
-      if (said++ < 2) fprintf(stderr, "[store] wheel on the store front page: not scrolled (not supported yet)\n");
-      return true;
-    }
-    ctx.sp = stack_top;
-    memset(ctx.x, 0, sizeof(ctx.x));
-    ctx.x[0] = menu;
-    EntryCall g{};
-    call_guest(ctx.image_base + 0xc03590, &g);
-    if (g.rc != 0) return false;
-    const long cur = static_cast<int32_t>(ctx.x[0]);
-    const long cards = static_cast<long>((rd(cat + 0x20) - rd(cat + 0x18)) / 8);
-    long want = cur + delta;
-    if (want > cards - 4) want = cards - 4;
-    if (want < 0) want = 0;
-    if (delta != 0 && want == cur) return true;  // already at that end
-    *reinterpret_cast<int32_t*>(cat + 0x98) = static_cast<int32_t>(want);
-    *reinterpret_cast<uint8_t*>(cat + 0xc9) = 1;  // selected, as the game's own category switch sets it
-    ctx.sp = stack_top;
-    memset(ctx.x, 0, sizeof(ctx.x));
-    ctx.x[0] = store;
-    ctx.x[1] = cat;
-    EntryCall s{};
-    g_store_focus = static_cast<int>(want);  // the display builder override keeps this card (not "open at left")
-    call_guest(ctx.image_base + 0x8f0d28, &s);
-    g_store_focus = -1;
-    fprintf(stderr, "[store] show_category: first card %ld -> %ld of %ld: %s\n", cur, want, cards,
-            s.rc == 0 ? "done" : "FAILED");
-    *moved = true;
-    return s.rc == 0;
-  };
-
   // Before the engine's constructors, in load order: on Android each library
   // gets this when Java loads it by name, and a dependency is loaded first.
   for (const Mapping& m : g_mappings)
@@ -3264,27 +2416,38 @@ int main(int argc, char** argv) {
     std::vector<char> issued(entries.size(), 0);
     std::string pending_shot;  // set by an ARC_WINDOW_SCRIPT shot= step, saved after that frame is drawn
     NoteScreenSize(window.width(), window.height());
+    // The game mods (androidrecomp\mods, 2026-12-02): game.h is all they see of the game, mods.h is what this host
+    // calls. Their calls into the game from the frame loop go through this loop's guarded guest call.
+    game::pc::Bind(ctx.image_base, &ReadableHere,
+                   [&](uint64_t addr, const game::Regs& regs, game::Result* out) -> bool {
+                     ctx.sp = stack_top;
+                     memset(ctx.x, 0, sizeof(ctx.x));
+                     game::pc::FillRegs(&ctx, regs);
+                     EntryCall c{};
+                     call_guest(addr, &c);
+                     game::pc::TakeResult(&ctx, out);
+                     if (c.rc != 0) {
+                       fprintf(stderr, "[mods] game call +%#llx failed: rc %d, code %#lx, %s\n",
+                               static_cast<unsigned long long>(addr - ctx.image_base), c.rc, c.code,
+                               c.trap[0] ? c.trap : "(no trap text)");
+                       ReportFrames();
+                       ReportRegisters(&ctx);
+                     }
+                     return c.rc == 0;
+                   });
+    mods::Install();
     {
       const char* e = getenv("ARC_SCISSOR_FIX");
       if (!(e && *e == '0')) arc_register_override(ctx.image_base + 0x1461558, ScissorOverride);
-      const char* w = getenv("ARC_WEATHER_FIX");
-      if (!(w && *w == '0'))
-        for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
-          arc_register_override(ctx.image_base + at, WeatherGridOverride);
       arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
       if (const char* t = getenv("ARC_TLS_TRACE"); t && *t && *t != '0') {
         arc_register_override(ctx.image_base + 0x151c20c, SslWriteOverride);
         arc_register_override(ctx.image_base + 0x151bc94, SslReadOverride);
       }
-      arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
-      arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
-      arc_register_override(ctx.image_base + 0x125c32c, HudImageOverride);
-      arc_register_override(ctx.image_base + 0xc0146c, StoreMenuBuildOverride);
-      arc_register_override(ctx.image_base + 0x8f6374, StorePressOverride);
       // ARC_TRACE_OVR=OFFSET,... (test tooling, 2026-12-02): log each call of these guest functions (x0 to x6 in,
       // x0 out, and the text x0 points to when it is readable) through an override. ARC_WATCH misses repeat
       // virtual calls (the per-thread dispatch cache goes past arc_dispatch); an override sees them. Registered
-      // last, so an address the port already overrides is replaced for that run: trace only free addresses.
+      // after the mods, so an address a mod hooks is replaced for that run: trace only free addresses.
       if (const char* t = getenv("ARC_TRACE_OVR"); t && *t) {
         for (const char* p = t; *p;) {
           char* end = nullptr;
@@ -3296,12 +2459,6 @@ int main(int argc, char** argv) {
           while (*p == ',') ++p;
         }
       }
-      {
-        const char* is = getenv("ARC_INDICATOR_SCALE");
-        if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
-        arc_register_override(ctx.image_base + 0x805a04, BuildingStateUpdateOverride);
-      }
-      arc_register_override(ctx.image_base + 0xdd66d0, LandSessionUpdateOverride);
       if (const char* wc = getenv("ARC_WHO_CALLS"))
         arc_register_override(ctx.image_base + strtoull(wc, nullptr, 16), WhoCallsOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
@@ -3458,13 +2615,7 @@ int main(int argc, char** argv) {
           // So the byte is set here and the game rebuilds the panel at the new size on the next frame.
           bool panel_hidden = false;
           if (other < 0 && panel_open && any_hud && handler) {
-            const uint64_t st = g_building_state.load();
-            uint64_t svt = 0;
-            if (st && ReadableHere(reinterpret_cast<const void*>(st), 0x2d8)) memcpy(&svt, reinterpret_cast<const void*>(st), 8);
-            if (svt == ctx.image_base + 0x19ed378) {
-              *reinterpret_cast<uint8_t*>(st + 0x2d5) = 1;
-              panel_hidden = true;
-            }
+            panel_hidden = mods::RequestBuildingPanelRefresh();  // mods\town.cpp
             fprintf(stderr, "[window] building panel (menu 19): %s\n",
                     panel_hidden ? "refresh requested from GameState_BuildingSelected (+0x2d5)" : "state not found, left as is");
           }
@@ -3629,7 +2780,7 @@ int main(int argc, char** argv) {
               // switch entry, which calls the page-open routine itself; the page stays where it was scrolled.
               bool reshown = false;
               if (store_rebuild && rd8(s.menu, &mvt) && mvt == base + 0x1a08098) {
-                if (!store_show(s.menu, 0, &reshown)) {
+                if (!mods::StoreReshow(s.menu, &reshown)) {  // mods\store.cpp
                   ReportFrames();
                   ReportRegisters(&ctx);
                   alive = false;
@@ -3667,332 +2818,25 @@ int main(int argc, char** argv) {
         }
         fflush(stderr);
       }
-      // Wheel mode for the next frame's events (local, 2026-11-30): zoom (a two-finger pinch) when the town is
-      // what is on screen -- the MenuManager (global 0x1ae0128) shows only HUD-family menus -- otherwise scroll,
-      // which menus with lists need. Menu ids are slots at +0x80 + id*8; a menu's showing flag is +0xa5.
-      // ARC_WHEEL_ZOOM=0 keeps the wheel as a scroll everywhere.
+      // The game mods' frame (androidrecomp\mods\mods.cpp: the Kwik-E-Mart wait cut, the store's wheel, zoom limits,
+      // wheel zoom, zoom memory, key panning, the town's lists for the wheel). In: this frame's wheel notches and
+      // pan keys (a test's pan= when no key is held). Out: the window's wheel mode for the next frame's events.
       {
-        static const bool zoom_allowed = [] {
-          const char* e = getenv("ARC_WHEEL_ZOOM");
-          return !(e && *e == '0');
-        }();
-        bool town = false;
-        uint64_t mgr = 0;
-        if (zoom_allowed) memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
-        if (mgr) {
-          bool hud = false, other = false;
-          for (int id = 0; id <= 0x9a && !other; ++id) {
-            const uint64_t menu = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
-            if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
-            // Also the town's own panels (local, 2026-12-01, Nick: in move mode the wheel panned instead of
-            // zooming): 19, eMenu_Status (a selected building's or character's panel), and 7, eMenu_PlaceLand
-            // (placing a land expansion). The town is still what is on screen with these up.
-            // And (2026-12-01 late, Nick: no wheel zoom in move mode or in the friend town; menus from his log):
-            // move mode (GameState_Rearrange) shows 5 eMenu_Decoration, 123 eMenu_TipText and, with a building
-            // picked up, 6 eMenu_ReorganizeOptions; a friend's town (FriendState) shows 4 eMenu_FriendHUD.
-            const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 ||
-                                    id == 19 || id == 7 || id == 4 || id == 5 || id == 6 || id == 123;
-            (hud_family ? hud : other) = true;
-          }
-          town = hud && !other;
+        mods::FrameIn in;
+        in.frame = frames;
+        in.zoom_notches = window.TakeZoomNotches();
+        in.store_notches = window.TakeStoreNotches();
+        window.PanKeys(&in.pan_x, &in.pan_y);
+        if (!in.pan_x && !in.pan_y) {
+          in.pan_x = g_script_pan_dx;
+          in.pan_y = g_script_pan_dy;
         }
-        window.SetWheelZoom(town);
-        // Lists inside the town's own panels (local, 2026-12-02, Nick: the wheel must scroll the task list and a
-        // character's list of jobs). The task sidebar (menu 3, CustomHUDSidebar) and a selected character's or
-        // building's panel (menu 19, eMenu_Status) count as town for the zoom; over them the wheel now scrolls
-        // (the window's drag, as in every other list). Their areas are measured each frame from what they draw.
-        {
-          std::vector<std::array<int, 4>> areas;
-          if (town && mgr) {
-            for (int id : {3, 19}) {
-              const uint64_t menu = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
-              if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
-              std::array<int, 4> r;
-              if (MenuDrawnArea(ctx.image_base, menu, &r)) areas.push_back(r);
-            }
-          }
-          static std::vector<std::array<int, 4>> last_areas{{-1, -1, -1, -1}};
-          if (areas != last_areas) {
-            last_areas = areas;
-            static int said = 0;
-            if (said++ < 60) {
-              fprintf(stderr, "[wheel] list areas:");
-              for (const auto& a : areas) fprintf(stderr, " %d,%d-%d,%d", a[0], a[1], a[2], a[3]);
-              fprintf(stderr, "%s\n", areas.empty() ? " none" : "");
-            }
-          }
-          window.SetWheelScrollAreas(areas);
-        }
-        // Kwik-E-Mart without the wait (local, 2026-11-30, Nick: "cut out all the logic of checking the store").
-        // The store's show_category (0x8f0d28) starts a fetch of the Google Play item catalogue on the MTX
-        // purchase controller (global 0x1adf388) with 0xd8fb50, which shows "Retrieving items...." and waits
-        // (+0xac set) until its countdown (+0xa0, 0xd8ce9c) calls the failure routine 0xd8efa8 -- there is no
-        // catalogue on PC, so it always ends there, 5 to 10 s later. The host calls that failure routine at once
-        // (reason "Timeout", the game's own string at 0x3aabb1); it sets failed (+0xab) and clears waiting (+0xac)
-        // and the game goes on as after the timeout. ARC_STORE_WAIT=1 keeps the wait.
-        {
-          static const bool keep_wait = [] {
-            const char* e = getenv("ARC_STORE_WAIT");
-            return e && *e == '1';
-          }();
-          uint64_t ctrl = 0;
-          if (!keep_wait && alive && ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adf388), 8))
-            memcpy(&ctrl, reinterpret_cast<const void*>(ctx.image_base + 0x1adf388), 8);
-          if (ctrl && ReadableHere(reinterpret_cast<const void*>(ctrl + 0xab), 2) &&
-              *reinterpret_cast<const uint8_t*>(ctrl + 0xac) && !*reinterpret_cast<const uint8_t*>(ctrl + 0xab)) {
-            ctx.sp = stack_top;
-            memset(ctx.x, 0, sizeof(ctx.x));
-            ctx.x[0] = ctrl;
-            ctx.x[1] = ctx.image_base + 0x3aabb1;  // "Timeout"
-            EntryCall fc{};
-            call_guest(ctx.image_base + 0xd8efa8, &fc);
-            fprintf(stderr, "[store] Kwik-E-Mart catalogue wait cut: failure path 0xd8efa8 called: %s\n",
-                    fc.rc == 0 ? "done" : "FAILED");
-            // The failure path opens "D'oh! A connection problem occurred." (0xd900b0); its OK callback 0xd963f8
-            // closes that popup and carries on (0xd96758 on the controller, on to the Scratch-R screen). Called
-            // here, as a press of OK would, so no popup is left to dismiss.
-            if (fc.rc == 0) {
-              ctx.sp = stack_top;
-              memset(ctx.x, 0, sizeof(ctx.x));
-              call_guest(ctx.image_base + 0xd963f8, &fc);
-              fprintf(stderr, "[store] connection-error popup answered with its OK callback 0xd963f8: %s\n",
-                      fc.rc == 0 ? "done" : "FAILED");
-            }
-            if (fc.rc != 0) {
-              ReportFrames();
-              ReportRegisters(&ctx);
-              alive = false;
-            }
-          }
-        }
-        // The store open (menu 91, CustomStoreMenus): wheel notches scroll its cards with the store's own
-        // routine (store_show), one card per notch; wheel towards the user moves to later cards.
-        {
-          uint64_t sm = 0, svt = 0;
-          if (mgr) sm = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 91 * 8);
-          const bool store_open = sm && *reinterpret_cast<const uint8_t*>(sm + 0xa5) &&
-                                  ReadableHere(reinterpret_cast<const void*>(sm), 8) &&
-                                  (svt = *reinterpret_cast<const uint64_t*>(sm)) == ctx.image_base + 0x1a08098;
-          window.SetWheelStore(store_open && zoom_allowed);
-          if (!store_open) g_store_last_cat = 0;  // the next category built is a fresh open (open at left)
-          const int sn = window.TakeStoreNotches();
-          bool moved = false;
-          StoreSortButtonFrame(sm, store_open);
-          if (store_open && sn && alive && !store_show(sm, -sn, &moved)) {
-            ReportFrames();
-            ReportRegisters(&ctx);
-            alive = false;
-          }
-          (void)svt;
-        }
-        // Zoom limits (local, 2026-11-30; CODE-MAP "Zoom"). The town camera (global 0x1adfb90, object at +0xb8)
-        // keeps its zoom at +0x84 and its limits at +0x44 (zoom-out) and +0x48 (zoom-in): 0.6 and 1.4 from the
-        // camera init fallback, as on the phone. Set every frame to ARC_ZOOM_MIN / ARC_ZOOM_MAX (default 0.3 /
-        // 1.5, Nick's MuMu setting) -- the camera is rebuilt on every town entry. The weather sprite-grid fix
-        // (WeatherGridOverride) is what makes a deeper zoom-out safe. The window is told which limit the zoom
-        // is at, so wheel notches past it are dropped instead of turning into a pan.
-        {
-          static const float zmin = getenv("ARC_ZOOM_MIN") ? static_cast<float>(atof(getenv("ARC_ZOOM_MIN"))) : 0.3f;
-          static const float zmax = getenv("ARC_ZOOM_MAX") ? static_cast<float>(atof(getenv("ARC_ZOOM_MAX"))) : 1.5f;
-          int at = 0;
-          uint64_t holder = 0, cam = 0;
-          if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8))
-            memcpy(&holder, reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8);
-          if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8))
-            memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
-          if (cam && ReadableHere(reinterpret_cast<const void*>(cam + 0x44), 0x44)) {
-            float* lim = reinterpret_cast<float*>(cam + 0x44);
-            const float zoom = *reinterpret_cast<const float*>(cam + 0x84);
-            // Only a camera that looks initialised (sane limits) is touched.
-            if (lim[0] > 0.05f && lim[0] < 5.0f && lim[1] > lim[0] && lim[1] < 10.0f && zmin > 0 && zmax > zmin) {
-              if (lim[0] != zmin || lim[1] != zmax) {
-                static int said = 0;
-                if (said++ < 4)
-                  fprintf(stderr, "[zoom] camera %#llx limits %.2f..%.2f set to %.2f..%.2f (zoom %.3f)\n",
-                          static_cast<unsigned long long>(cam), lim[0], lim[1], zmin, zmax, zoom);
-                lim[0] = zmin;
-                lim[1] = zmax;
-              }
-              // Wheel notches since last frame (town only): the zoom moves by ARC_ZOOM_STEP (default 0.1) per
-              // notch, clamped to the limits -- the camera's own zoom field, as the MuMu wheel set it. No
-              // synthetic fingers, so nothing for the game to read as a drag.
-              static const float zstep = getenv("ARC_ZOOM_STEP") ? static_cast<float>(atof(getenv("ARC_ZOOM_STEP"))) : 0.1f;
-              const int notches = window.TakeZoomNotches();
-              float z = zoom;
-              if (notches) {
-                z = zoom + notches * zstep;
-                if (z < zmin) z = zmin;
-                if (z > zmax) z = zmax;
-                // What the game's own pinch does (gesture handler 0x123fea8): store the clamped zoom at +0x84,
-                // then call the zoom routine 0x71bc4c(zoom) -- it caches the screen diagonal, stores the global
-                // zoom 0x1adfba8, tells the renderer and broadcasts the zoom-changed event (0xd7). Writing the
-                // field alone changed nothing on screen (run wz1).
-                *reinterpret_cast<float*>(cam + 0x84) = z;
-                ctx.sp = stack_top;
-                memset(ctx.x, 0, sizeof(ctx.x));
-                arc_s_w(&ctx, 0, z);
-                EntryCall zc{};
-                call_guest(ctx.image_base + 0x71bc4c, &zc);
-                if (zc.rc != 0) {
-                  fprintf(stderr, "[zoom] zoom routine 0x71bc4c FAILED\n");
-                  ReportFrames();
-                  ReportRegisters(&ctx);
-                  alive = false;
-                }
-              }
-              // Zoom memory (local, 2026-12-02, Nick: "current zoom should persist between sessions"). In his own
-              // town (the HUD, menu 2, showing and no friend HUD, menu 4) the zoom is written to view.ini when it
-              // changed, checked once a second, so it survives a crash too. Each new town camera of his (the town
-              // load, or back from a friend's town) gets the saved zoom through the game's zoom routine (see below).
-              // File: ARC_VIEW_STATE, else view.ini beside
-              // ARC_WINDOW_STATE; never in a hidden test window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off.
-              {
-                static const std::string vpath = [] {
-                  const char* v = getenv("ARC_VIEW_STATE");
-                  if (v && *v) return std::string(v);
-                  const char* off = getenv("ARC_ZOOM_MEMORY");
-                  const char* hid = getenv("ARC_HIDDEN_WINDOW");
-                  const char* w = getenv("ARC_WINDOW_STATE");
-                  if ((off && *off == '0') || (hid && *hid == '1') || !w || !*w) return std::string();
-                  std::string p(w);
-                  const size_t slash = p.find_last_of("\\/");
-                  return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) + "view.ini";
-                }();
-                static float saved = [] {
-                  float v = 0;
-                  if (vpath.empty()) return v;
-                  if (FILE* f = fopen(vpath.c_str(), "rb")) {
-                    char line[128];
-                    while (fgets(line, sizeof line, f))
-                      if (sscanf(line, " zoom = %f", &v) == 1) break;
-                    fclose(f);
-                  }
-                  fprintf(stderr, "[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
-                  return v;
-                }();
-                // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame
-                // the new camera exists, still behind the loading screen. Whether the camera is his town's: the
-                // session's first camera is (a load always lands there), and so is a new camera after a friend's
-                // town was showing (menu 4, the friend HUD). For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a
-                // zoom the game sets by itself (its camera start-up undid an early zoom, run zb2) is set back to the
-                // saved one, unless the wheel or a zoom button moved it in the meantime.
-                static uint64_t seen_cam = 0;
-                static int cams = 0;
-                static bool friend_seen = false;
-                static long guard = 0;
-                static float guard_z = 0;
-                static const long guard_frames =
-                    getenv("ARC_ZOOM_GUARD_FRAMES") ? atol(getenv("ARC_ZOOM_GUARD_FRAMES")) : 300;
-                auto set_zoom = [&](float to) {
-                  *reinterpret_cast<float*>(cam + 0x84) = to;
-                  ctx.sp = stack_top;
-                  memset(ctx.x, 0, sizeof(ctx.x));
-                  arc_s_w(&ctx, 0, to);
-                  EntryCall rc{};
-                  call_guest(ctx.image_base + 0x71bc4c, &rc);
-                  return rc.rc == 0;
-                };
-                if (!vpath.empty()) {
-                  bool own = false, friend_hud = false;
-                  uint64_t m2 = 0, m4 = 0;
-                  if (mgr) {
-                    m2 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 2 * 8);
-                    m4 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 4 * 8);
-                    friend_hud = m4 && *reinterpret_cast<const uint8_t*>(m4 + 0xa5);
-                    own = m2 && *reinterpret_cast<const uint8_t*>(m2 + 0xa5) && !friend_hud;
-                  }
-                  if (cam != seen_cam) {
-                    const bool home = cams == 0 || friend_seen;
-                    seen_cam = cam;
-                    ++cams;
-                    friend_seen = false;
-                    guard = 0;
-                    if (home && saved >= zmin && saved <= zmax) {
-                      const bool ok = fabsf(saved - z) <= 0.001f || set_zoom(saved);
-                      z = saved;
-                      guard = guard_frames;
-                      guard_z = saved;
-                      fprintf(stderr, "[zoom] new town camera at frame %ld: saved zoom %.3f set at once: %s\n", frames,
-                              saved, ok ? "done" : "FAILED");
-                    }
-                  }
-                  if (friend_hud) friend_seen = true;
-                  if (guard > 0) {
-                    --guard;
-                    if (notches) {
-                      guard = 0;  // the player zoomed: theirs from now on
-                    } else if (fabsf(z - guard_z) > 0.001f) {
-                      static int said = 0;
-                      if (said++ < 10)
-                        fprintf(stderr, "[zoom] the game set zoom %.3f %ld frames after the restore; set back to %.3f\n", z,
-                                guard_frames - guard, guard_z);
-                      if (set_zoom(guard_z)) z = guard_z;
-                    }
-                  } else if (own && (frames % 60) == 0 && fabsf(z - saved) > 0.001f) {
-                    const std::string tmp = vpath + ".tmp";
-                    if (FILE* f = fopen(tmp.c_str(), "wb")) {
-                      fprintf(f, "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);
-                      fclose(f);
-                      if (MoveFileExA(tmp.c_str(), vpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                        static int said = 0;
-                        if (said++ < 20) fprintf(stderr, "[zoom] saved zoom %.3f\n", z);
-                        saved = z;
-                      }
-                    }
-                  }
-                }
-              }
-              if (z <= zmin + 0.001f) at = -1;
-              else if (z >= zmax - 0.001f) at = 1;
-              // WASD / arrow keys pan the town (local, 2026-12-02, Nick). The camera update 0x12404c0 (every
-              // frame, no finger down: +0xd8 clear) moves the position +0x3c/+0x40 by the velocity +0x24/+0x28
-              // divided by the zoom, decays the velocity by powf(0.03, dt) and clamps to the town's edges -- the
-              // glide after a flick. While a key is held the host sets that velocity each frame, so the game's own
-              // update moves, clamps and, on release, glides to a stop. A drag to the left lowered +0x3c (run
-              // pan1), so looking right is a negative x velocity. ARC_PAN_SPEED (screen pixels a second, default
-              // 1400); ARC_PAN=0 turns it off. Only in town (the wheel-zoom test above) and never during a drag.
-              {
-                static const bool pan_on = [] {
-                  const char* e = getenv("ARC_PAN");
-                  return !(e && *e == '0');
-                }();
-                static const float pan_speed =
-                    getenv("ARC_PAN_SPEED") ? static_cast<float>(atof(getenv("ARC_PAN_SPEED"))) : 1400.f;
-                static auto pan_last = std::chrono::steady_clock::now();
-                const auto pan_now = std::chrono::steady_clock::now();
-                float dt = std::chrono::duration<float>(pan_now - pan_last).count();
-                pan_last = pan_now;
-                if (dt > 0.1f) dt = 0.1f;
-                int kx = 0, ky = 0;
-                window.PanKeys(&kx, &ky);
-                if (!kx && !ky) {
-                  kx = g_script_pan_dx;
-                  ky = g_script_pan_dy;
-                }
-                const bool finger_down = !ReadableHere(reinterpret_cast<const void*>(cam), 0xe0) || *reinterpret_cast<const uint8_t*>(cam + 0xd8) != 0;
-                static bool was_panning = false;
-                if (pan_on && town && (kx || ky) && !finger_down) {
-                  const float norm = (kx && ky) ? 0.70710678f : 1.f;
-                  float* vel = reinterpret_cast<float*>(cam + 0x24);
-                  vel[0] = -static_cast<float>(kx) * pan_speed * dt * norm;
-                  vel[1] = -static_cast<float>(ky) * pan_speed * dt * norm;
-                  was_panning = true;
-                } else if (was_panning) {
-                  // Key released: a quarter of the speed is left to glide on (the full glide carried the town
-                  // about 360 px past the release in run pan2), so it eases to a stop rather than drifting.
-                  if (!finger_down) {
-                    float* vel = reinterpret_cast<float*>(cam + 0x24);
-                    vel[0] *= 0.25f;
-                    vel[1] *= 0.25f;
-                  }
-                  was_panning = false;
-                }
-              }
-            }
-          }
-          window.TakeZoomNotches();  // none kept for later when there is no town camera
-          window.SetZoomLimit(at);
-        }
+        mods::FrameOut out;
+        if (alive && !mods::Frame(in, &out)) alive = false;
+        window.SetWheelZoom(out.town);
+        window.SetWheelScrollAreas(out.scroll_areas);
+        window.SetWheelStore(out.store_open);
+        window.SetZoomLimit(out.zoom_limit);
       }
       // The game's keyboard (local, 2026-12-01; CODE-MAP "Text entry"): the JNI layer notes ScorpioJNI.showKeyboard;
       // the window then collects typing, and each change goes to the game the way Android's text field sends it,
@@ -4734,7 +3578,7 @@ int main(int argc, char** argv) {
               int idx = -1, len = 0;
               unsigned off = 0;
               if (sscanf(item.c_str(), "%d:%x:%d", &idx, &off, &len) != 3 || idx < 0 || idx >= 146) continue;
-              const uint64_t e = StoreElem(m, idx);
+              const uint64_t e = mods::StoreElement(m, idx);
               if (!e) continue;
               at[n] = e + off;
               lens[n] = len;
@@ -5691,9 +4535,9 @@ int main(int argc, char** argv) {
       const int64_t sent0 = arc::ShimNetBytesSent(), recv0 = arc::ShimNetBytesReceived();
       window.Hide();
       arc::ShimAudioMute();
-      // Save now rather than waiting for the timer (2026-12-01; see LandSessionSaveNow). ARC_NO_EXIT_SAVE_NOW=1
+      // Save now rather than waiting for the timer (2026-12-01; see mods::SaveNow in mods\town.cpp). ARC_NO_EXIT_SAVE_NOW=1
       // goes back to only waiting.
-      if (!getenv("ARC_NO_EXIT_SAVE_NOW") && !LandSessionSaveNow())
+      if (!getenv("ARC_NO_EXIT_SAVE_NOW") && !mods::SaveNow())
         fprintf(stderr, "[save] exit: land session not known; waiting for the timer only\n");
       fprintf(stderr, "[boot] exit: window hidden, sound muted; running until the next server save (up to %ld s)\n", flush_s);
       const auto t0 = std::chrono::steady_clock::now();

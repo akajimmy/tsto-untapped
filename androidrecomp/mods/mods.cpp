@@ -1,0 +1,57 @@
+// mods.cpp -- the game mods' entry points (local, 2026-12-02): install the hooks, run the per-frame steps.
+//
+// Where each mod lives:
+//   store.cpp       sort / filter / hide-locked, open at the left, the sort-and-filter button in the title bar, the
+//                   store's own scroll (wheel, resize), the Kwik-E-Mart catalogue wait cut
+//   camera.cpp      zoom limits, wheel zoom, zoom memory (view.ini), the HUD zoom buttons and zoom bar image, WASD pan
+//   indicators.cpp  floating indicators shrink with the zoom
+//   weather.cpp     the weather sprite grid grows with the screen (a game bug a bigger window or zoom-out triggers)
+//   town.cpp        whether the town is on screen, the town's lists for the wheel, the building panel refresh, the
+//                   save-now at exit
+
+#include "mods.h"
+
+#include "game.h"
+#include "mods_internal.h"
+
+namespace mods {
+
+using namespace game;
+
+namespace detail {
+
+uint64_t Menu(uint64_t mgr, int id) {
+  if (!mgr || id < 0 || id >= kMenuCount) return 0;
+  static uint64_t checked = 0;  // the manager is a singleton: its slot table is checked once
+  if (checked != mgr) {
+    if (!Readable(mgr + 0x80, kMenuCount * 8)) return 0;
+    checked = mgr;
+  }
+  return Ref<uint64_t>(mgr + 0x80 + id * 8);
+}
+
+bool Showing(uint64_t menu) { return menu && Get<uint8_t>(menu + 0xa5) != 0; }
+
+}  // namespace detail
+
+void Install() {
+  detail::InstallWeather();
+  detail::InstallStore();
+  detail::InstallCamera();
+  detail::InstallIndicators();
+  detail::InstallTown();
+}
+
+bool Frame(const FrameIn& in, FrameOut* out) {
+  *out = FrameOut();
+  // ARC_WHEEL_ZOOM=0 keeps the wheel a scroll everywhere: no town, no store wheel.
+  static const bool wheel_modes = !SettingOff("ARC_WHEEL_ZOOM");
+  const uint64_t mgr = wheel_modes ? Ptr(At(detail::kMenuManager)) : 0;
+  out->town = mgr && detail::TownShowing(mgr);
+  detail::ListAreas(out->town ? mgr : 0, &out->scroll_areas);
+  if (!detail::KwikWaitFrame()) return false;
+  if (!detail::StoreFrame(mgr, in, out)) return false;
+  return detail::CameraFrame(mgr, in, out);
+}
+
+}  // namespace mods

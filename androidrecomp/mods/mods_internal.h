@@ -1,0 +1,43 @@
+// mods_internal.h -- what the mod files share among themselves (local, 2026-12-02). Not for the host.
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "game.h"
+#include "mods.h"
+
+namespace mods::detail {
+
+// ---- the game's menus (CODE-MAP "UI menus") -------------------------------------------------------------------------
+// MenuManager is the global at 0x1ae0128; its menus sit at +0x80 + id * 8; a menu's "showing" flag is +0xa5.
+constexpr uint64_t kMenuManager = 0x1ae0128;
+constexpr int kMenuCount = 0x9b;  // ids 0 .. 0x9a
+// The menu slot for an id (0 when empty or the manager's table is unreadable).
+uint64_t Menu(uint64_t mgr, int id);
+bool Showing(uint64_t menu);
+
+// ---- the town camera (CODE-MAP "Zoom") ------------------------------------------------------------------------------
+// The camera object: [0x1adfb90] + 0xb8. Zoom at +0x84.
+uint64_t TownCamera();
+// Set the zoom the way the game's pinch does: the field, then the zoom routine 0x71bc4c(s0 = zoom).
+bool SetZoom(uint64_t cam, float zoom);
+float ZoomMin();  // ARC_ZOOM_MIN, default 0.3
+float ZoomMax();  // ARC_ZOOM_MAX, default 1.5
+
+// ---- per mod: install and frame steps (called by mods.cpp in this order) --------------------------------------------
+void InstallWeather();
+void InstallStore();
+void InstallCamera();
+void InstallIndicators();
+void InstallTown();
+
+bool TownShowing(uint64_t mgr);                                         // town.cpp
+void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas);   // town.cpp
+bool KwikWaitFrame();                                                   // store.cpp
+bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out);        // store.cpp
+bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out);       // camera.cpp
+
+}  // namespace mods::detail

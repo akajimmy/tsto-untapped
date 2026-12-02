@@ -116,7 +116,12 @@ if(ARC_LIFTED_DIR)
   # The boot attempt: runs the lifted program's static constructors, then an
   # entry point. Links the lifted code directly rather than through the shared
   # library, so a fault lands in this process with a usable stack.
-  add_executable(arc_boot tools/arc_boot.cpp ${ARC_LIFTED_SOURCES})
+  # mods/ (local, 2026-12-02): the game mods, which reach the game only through mods/game.h; game_pc.cpp is the
+  # PC port's implementation of it. arc_boot.cpp includes them by relative path: an include directory added to the
+  # target would change the compile command of every lifted unit and rebuild them all.
+  set(ARC_MODS_SOURCES mods/game_pc.cpp mods/mods.cpp mods/store.cpp mods/camera.cpp mods/indicators.cpp
+                       mods/weather.cpp mods/town.cpp)
+  add_executable(arc_boot tools/arc_boot.cpp ${ARC_MODS_SOURCES} ${ARC_LIFTED_SOURCES})
   target_include_directories(arc_boot PRIVATE runtime "${ARC_LIFTED_DIR}")
   target_link_libraries(arc_boot PRIVATE androidrecomp)
   # ARC_BOOT_OPT (local, 2026-11-29): the optimisation flag for arc_boot's lifted code. /Od by default as

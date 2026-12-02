@@ -857,6 +857,12 @@ const MethodFlag kMethodFlags[] = {
     // no request is made, so nothing can fail informatively. Here the
     // environment is a fixed loopback address that is always available.
     {"isDataAvailable", true},
+    // The same question asked through ScorpioJNI (local, 2026-12-01): Java's getIsNimbleSynergyDataAvailable is
+    // `return component.isDataAvailable();` on the Synergy environment (ScorpioJNI.java 336-343), true once the
+    // environment data exists. Unanswered it read as false, and InstallEventDataTask (0x7aa9ac, the gate is
+    // TSTONimbleTrackingAndroid method 8) then skipped its step and the town
+    // load looped.
+    {"getIsNimbleSynergyDataAvailable", true},
 };
 
 // Tri-state on purpose: "not in the table" has to stay distinguishable from

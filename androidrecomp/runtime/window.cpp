@@ -1,6 +1,8 @@
 #include "window.h"
 #include "shim.h"
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #if defined(ARC_HAVE_SDL2)
 #include <SDL.h>
@@ -27,6 +29,22 @@ constexpr int kPinchStart = 150;
 constexpr int kPinchNotch = 60;
 constexpr int kPinchStep = 15;
 constexpr int kPinchMinHalf = 40;
+
+// The window state file (ARC_WINDOW_STATE, local 2026-12-01), never for a hidden test window.
+const char* WindowStatePath() {
+  const char* p = getenv("ARC_WINDOW_STATE");
+  const char* h = getenv("ARC_HIDDEN_WINDOW");
+  if (!p || !*p || (h && *h && *h != '0')) return nullptr;
+  return p;
+}
+#if defined(_WIN32)
+HWND NativeWindow(void* w) {
+  if (!w) return nullptr;
+  SDL_SysWMinfo info;
+  SDL_VERSION(&info.version);
+  return SDL_GetWindowWMInfo(static_cast<SDL_Window*>(w), &info) ? info.info.win.window : nullptr;
+}
+#endif
 }  // namespace
 
 void Window::StartTextEntry(const std::string& initial) {
@@ -148,6 +166,7 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
 
   window_ = w;
   context_ = ctx;
+  if (!hidden) LoadWindowState();  // fullscreen / size / place from the last session (ARC_WINDOW_STATE)
   SDL_GL_GetDrawableSize(w, &width_, &height_);
   return true;
 }
@@ -256,6 +275,21 @@ bool Window::PumpEvents() {
         if (e.key.keysym.sym == SDLK_F11 && !e.key.repeat) {
           SDL_Window* w = static_cast<SDL_Window*>(window_);
           const bool full = (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
+#if defined(_WIN32)
+          // Going fullscreen: keep the windowed placement for the window state file (SaveWindowState).
+          if (!full) {
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof wp;
+            if (HWND hw = NativeWindow(window_); hw && GetWindowPlacement(hw, &wp)) {
+              pre_full_[0] = wp.rcNormalPosition.left;
+              pre_full_[1] = wp.rcNormalPosition.top;
+              pre_full_[2] = wp.rcNormalPosition.right;
+              pre_full_[3] = wp.rcNormalPosition.bottom;
+              pre_full_[4] = wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
+              have_pre_full_ = true;
+            }
+          }
+#endif
           const int rc = SDL_SetWindowFullscreen(w, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
           fprintf(stderr, "[window] +%.1fs F11: %s%s\n", ShimSecondsSinceLaunch(),
                   full ? "windowed" : "borderless fullscreen", rc == 0 ? "" : " (SDL refused)");
@@ -435,10 +469,97 @@ void Window::Present() {
 }
 
 void Window::Hide() {
+  SaveWindowState();  // before hiding: a hidden window's placement still reads, but its flags may not
   if (window_) SDL_HideWindow(static_cast<SDL_Window*>(window_));
 }
 
+// window state file: "Key = value" lines -- fullscreen, maximized, left, top, right, bottom (the normal window's
+// outer rectangle, in Windows' placement coordinates).
+void Window::SaveWindowState() {
+#if defined(_WIN32)
+  const char* path = WindowStatePath();
+  if (!path || state_saved_ || !window_) return;
+  HWND hwnd = NativeWindow(window_);
+  if (!hwnd) return;
+  const bool full = (SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_FULLSCREEN_DESKTOP) ==
+                    SDL_WINDOW_FULLSCREEN_DESKTOP;
+  int r[5];
+  if (full && have_pre_full_) {
+    memcpy(r, pre_full_, sizeof r);  // fullscreen: the window as it was before F11
+  } else {
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof wp;
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    r[0] = wp.rcNormalPosition.left;
+    r[1] = wp.rcNormalPosition.top;
+    r[2] = wp.rcNormalPosition.right;
+    r[3] = wp.rcNormalPosition.bottom;
+    r[4] = wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
+  }
+  FILE* f = fopen(path, "w");
+  if (!f) return;
+  fprintf(f, "# The game window as it was when the game last closed (written by the game; delete to reset).\n");
+  fprintf(f, "fullscreen = %d\nmaximized = %d\nleft = %d\ntop = %d\nright = %d\nbottom = %d\n", full ? 1 : 0, r[4],
+          r[0], r[1], r[2], r[3]);
+  fclose(f);
+  state_saved_ = true;
+  fprintf(stderr, "[window] state saved: %s, %dx%d at %d,%d%s\n", full ? "fullscreen" : "windowed", r[2] - r[0],
+          r[3] - r[1], r[0], r[1], r[4] ? ", maximized" : "");
+#endif
+}
+
+void Window::LoadWindowState() {
+#if defined(_WIN32)
+  const char* path = WindowStatePath();
+  if (!path || !window_) return;
+  FILE* f = fopen(path, "r");
+  if (!f) return;
+  int full = 0, maxi = 0, l = 0, t = 0, r = 0, b = 0;
+  char line[256];
+  while (fgets(line, sizeof line, f)) {
+    sscanf(line, " fullscreen = %d", &full);
+    sscanf(line, " maximized = %d", &maxi);
+    sscanf(line, " left = %d", &l);
+    sscanf(line, " top = %d", &t);
+    sscanf(line, " right = %d", &r);
+    sscanf(line, " bottom = %d", &b);
+  }
+  fclose(f);
+  HWND hwnd = NativeWindow(window_);
+  if (!hwnd) return;
+  // The rectangle only if it is a sane size and still on a monitor (one may have been unplugged since).
+  RECT rc{l, t, r, b};
+  const bool rect_ok = r - l >= 320 && b - t >= 200 && MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr;
+  if (rect_ok || maxi) {
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof wp;
+    if (GetWindowPlacement(hwnd, &wp)) {
+      if (rect_ok) wp.rcNormalPosition = rc;
+      wp.showCmd = maxi ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+      SetWindowPlacement(hwnd, &wp);
+    }
+  }
+  if (full) {
+    // Remember the windowed placement for the next save, as F11 does, then go fullscreen.
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof wp;
+    if (GetWindowPlacement(hwnd, &wp)) {
+      pre_full_[0] = wp.rcNormalPosition.left;
+      pre_full_[1] = wp.rcNormalPosition.top;
+      pre_full_[2] = wp.rcNormalPosition.right;
+      pre_full_[3] = wp.rcNormalPosition.bottom;
+      pre_full_[4] = wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
+      have_pre_full_ = true;
+    }
+    SDL_SetWindowFullscreen(static_cast<SDL_Window*>(window_), SDL_WINDOW_FULLSCREEN_DESKTOP);
+  }
+  fprintf(stderr, "[window] state restored from %s: %s%s%s\n", path, full ? "fullscreen" : "windowed",
+          maxi ? ", maximized" : "", rect_ok ? "" : " (saved rectangle not used: off every monitor)");
+#endif
+}
+
 void Window::Close() {
+  SaveWindowState();
   if (context_) {
     SDL_GL_DeleteContext(static_cast<SDL_GLContext>(context_));
     context_ = nullptr;

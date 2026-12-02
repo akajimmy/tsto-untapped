@@ -420,6 +420,7 @@ int64_t Read(int fd, void* buf, uint64_t n) {
     const int rc = ::recv(static_cast<SOCKET>(fd), static_cast<char*>(buf),
                           static_cast<int>(n), 0);
     if (rc < 0) ShimNetErrno();
+    ShimNoteNetIo(false, rc);
     return rc;
   }
   return _read(fd, buf, static_cast<unsigned>(n));
@@ -436,6 +437,7 @@ int64_t Write(int fd, const void* buf, uint64_t n) {
     const int rc = ::send(static_cast<SOCKET>(fd), static_cast<const char*>(buf),
                           static_cast<int>(n), 0);
     if (rc < 0) ShimNetErrno();
+    ShimNoteNetIo(true, rc);
     return rc;
   }
   return _write(fd, buf, static_cast<unsigned>(n));

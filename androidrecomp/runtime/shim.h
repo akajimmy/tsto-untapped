@@ -85,6 +85,15 @@ bool ShimTakeAligned(void* p);
 void ShimMemReport(FILE* out);
 void ShimGLReport(FILE* out);  // texture traffic counters (shim_gl.cpp)
 long ShimSavesStarted();  // "Server save on thread!" -- a save in flight when started > done
+// Socket traffic of the game (local, 2026-12-01): bytes sent and received on its sockets (send/recv and read/write
+// on a socket fd) and the time of the last such transfer, in ms since launch. "Server save Done!" only means the
+// save was handed to the network code; the exit waits on these until the upload has actually gone out and been
+// answered.
+void ShimNoteNetIo(bool sent, int64_t bytes);
+int64_t ShimNetBytesSent();
+int64_t ShimNetBytesReceived();
+int64_t ShimNetLastIoMs();
+int64_t ShimMsSinceLaunch();
 // The same, for the title screen's FrontEndState_TapToContinue (ARC_AUTO_CONTINUE in arc_boot).
 void ShimNoteTapToContinue();
 bool ShimTapToContinueSeen();

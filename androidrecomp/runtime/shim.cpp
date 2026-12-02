@@ -810,6 +810,18 @@ long ShimLastButton(int* id) {
 }
 long ShimSavesDone() { return g_saves_done.load(); }
 long ShimSavesStarted() { return g_saves_started.load(); }
+
+// Socket traffic (see shim.h, local 2026-12-01).
+std::atomic<int64_t> g_net_sent{0}, g_net_recv{0}, g_net_last_ms{0};
+int64_t ShimMsSinceLaunch() { return static_cast<int64_t>(ShimSecondsSinceLaunch() * 1000.0); }
+void ShimNoteNetIo(bool sent, int64_t bytes) {
+  if (bytes <= 0) return;
+  (sent ? g_net_sent : g_net_recv).fetch_add(bytes);
+  g_net_last_ms.store(ShimMsSinceLaunch());
+}
+int64_t ShimNetBytesSent() { return g_net_sent.load(); }
+int64_t ShimNetBytesReceived() { return g_net_recv.load(); }
+int64_t ShimNetLastIoMs() { return g_net_last_ms.load(); }
 // Startup stages and frame numbers (local, 2026-11-30). The host reports each frame; the game's state changes
 // are printed as "[stage] +12.3s frame 845  LoadingState > DLCTask", which is the console's view of the load.
 std::atomic<long> g_frame_no{0};

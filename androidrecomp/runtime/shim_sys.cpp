@@ -491,6 +491,7 @@ int64_t Send(int fd, const void* buf, uint64_t n, int flags) {
                             static_cast<int>(n), MsgFlagsToHost(flags));
   if (rc < 0) ShimNetErrno();
   TraceIo("send", fd, static_cast<int64_t>(n), rc);
+  ShimNoteNetIo(true, rc);
   TraceBody("send", buf, rc);
   return rc;
 }
@@ -499,6 +500,7 @@ int64_t Recv(int fd, void* buf, uint64_t n, int flags) {
                             MsgFlagsToHost(flags));
   if (rc < 0) ShimNetErrno();
   TraceIo("recv", fd, static_cast<int64_t>(n), rc);
+  ShimNoteNetIo(false, rc);
   TraceBody("recv", buf, rc);
   return rc;
 }
@@ -514,6 +516,7 @@ int64_t Sendto(int fd, const void* buf, uint64_t n, int flags,
                have ? static_cast<int>(len) : 0);
   if (rc < 0) ShimNetErrno();
   TraceIo("sendto", fd, static_cast<int64_t>(n), rc);
+  ShimNoteNetIo(true, rc);
   return rc;
 }
 int64_t Recvfrom(int fd, void* buf, uint64_t n, int flags, void* addr,
@@ -526,6 +529,7 @@ int64_t Recvfrom(int fd, void* buf, uint64_t n, int flags, void* addr,
   // The family goes back in the guest's numbering, as it does from accept.
   if (rc >= 0 && addr && len) SockaddrToGuest(addr, *len);
   TraceIo("recvfrom", fd, static_cast<int64_t>(n), rc);
+  ShimNoteNetIo(false, rc);
   return rc;
 }
 int Shutdown(int fd, int how) { return ::shutdown(fd, how); }

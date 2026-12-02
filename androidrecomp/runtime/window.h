@@ -112,6 +112,15 @@ class Window {
   std::string Describe() const;
 
  private:
+  // Window memory (local, 2026-12-01, Nick: F11 fullscreen was forgotten at the next start): ARC_WINDOW_STATE names
+  // a file holding fullscreen, maximized and the normal window rectangle, read at Open and written at Hide/Close.
+  // Never for a hidden test window. Windows only.
+  void LoadWindowState();
+  void SaveWindowState();
+  bool state_saved_ = false;
+  bool have_pre_full_ = false;    // the placement from just before F11 went fullscreen
+  int pre_full_[5] = {0, 0, 0, 0, 0};  // left, top, right, bottom, maximized
+
   void* window_ = nullptr;
   void* context_ = nullptr;
   int width_ = 0;

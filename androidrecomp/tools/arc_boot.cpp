@@ -3411,8 +3411,11 @@ int main(int argc, char** argv) {
             // Also the town's own panels (local, 2026-12-01, Nick: in move mode the wheel panned instead of
             // zooming): 19, eMenu_Status (a selected building's or character's panel), and 7, eMenu_PlaceLand
             // (placing a land expansion). The town is still what is on screen with these up.
+            // And (2026-12-01 late, Nick: no wheel zoom in move mode or in the friend town; menus from his log):
+            // move mode (GameState_Rearrange) shows 5 eMenu_Decoration, 123 eMenu_TipText and, with a building
+            // picked up, 6 eMenu_ReorganizeOptions; a friend's town (FriendState) shows 4 eMenu_FriendHUD.
             const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 ||
-                                    id == 19 || id == 7;
+                                    id == 19 || id == 7 || id == 4 || id == 5 || id == 6 || id == 123;
             (hud_family ? hud : other) = true;
           }
           town = hud && !other;
@@ -5026,6 +5029,7 @@ int main(int argc, char** argv) {
       const char* fs = getenv("ARC_EXIT_FLUSH_SECONDS");
       const long flush_s = fs ? strtol(fs, nullptr, 10) : 15;
       const long before = arc::ShimSavesDone();
+      const int64_t sent0 = arc::ShimNetBytesSent(), recv0 = arc::ShimNetBytesReceived();
       window.Hide();
       arc::ShimAudioMute();
       // Save now rather than waiting for the timer (2026-12-01; see LandSessionSaveNow). ARC_NO_EXIT_SAVE_NOW=1
@@ -5046,6 +5050,35 @@ int main(int argc, char** argv) {
         fprintf(stderr, "[boot] exit: server save done after %.1f s\n", took);
       else
         fprintf(stderr, "[boot] exit: no server save within %ld s\n", flush_s);
+      // "Server save Done!" only means the save was handed to the network code (Nick's session 2026-12-01 23:39:
+      // Done 0.1 s after the start, the connection to the server only just open, then the process ended -- the
+      // upload never went out). Keep the game running until its sockets have sent and received since the save
+      // began and then been quiet for ARC_EXIT_NET_QUIET_MS (default 1500), at most ARC_EXIT_UPLOAD_SECONDS
+      // (default 30).
+      if (alive && arc::ShimSavesDone() > before) {
+        const char* qe = getenv("ARC_EXIT_NET_QUIET_MS");
+        const int64_t quiet_ms = qe ? strtoll(qe, nullptr, 10) : 1500;
+        const char* ue = getenv("ARC_EXIT_UPLOAD_SECONDS");
+        const long up_s = ue ? strtol(ue, nullptr, 10) : 30;
+        const auto u0 = std::chrono::steady_clock::now();
+        bool settled = false;
+        while (alive && std::chrono::steady_clock::now() - u0 < std::chrono::seconds(up_s)) {
+          const bool exchanged = arc::ShimNetBytesSent() > sent0 && arc::ShimNetBytesReceived() > recv0;
+          if (exchanged && arc::ShimMsSinceLaunch() - arc::ShimNetLastIoMs() >= quiet_ms) {
+            settled = true;
+            break;
+          }
+          alive = call(render, {});
+          std::string err;
+          window.MakeCurrent(&err);
+          window.ReleaseCurrent();
+        }
+        const double ut = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();
+        fprintf(stderr, "[save] exit: upload %s after %.1f s (sent %lld bytes, received %lld since the save began)\n",
+                settled ? "answered" : "NOT confirmed", ut,
+                static_cast<long long>(arc::ShimNetBytesSent() - sent0),
+                static_cast<long long>(arc::ShimNetBytesReceived() - recv0));
+      }
     }
     if (alive && arc::ShimLoadCompleted() && !getenv("ARC_NO_SAVE_ON_EXIT")) {
       const uint64_t pause_fn = g_image.Lookup((std::string(kBridge) + "pause").c_str());

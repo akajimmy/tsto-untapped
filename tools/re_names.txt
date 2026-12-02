@@ -124,3 +124,10 @@
 0x140edec Layout_ParseSetDirective
 0x1414990 Layout_CreateRootGroup
 0x13fc224 MenuElement_RenderWalk
+0x10e52e8 FocusOnMenuItemAction_Execute
+0x10e5024 FocusOnMenuItemAction_Create
+0x8fbeb4 Store_SetWantedCategory
+0x1200318 RunScriptAction_Execute
+0xf78110 ScriptManager_Run
+0x106def8 Script_FindByName
+0x1265884 RunNamedScriptAfterPopup

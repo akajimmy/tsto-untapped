@@ -20,6 +20,8 @@ Mods:
     (storemenu_perm_settings.xml and each language's category list), toggle scripts in miscscripts.xml, the
     variables declared in specialevents.xml. arc_boot StoreBuildOverride reads them. CODE-MAP "Store sort / filter
     controls".
+  store settings button (2026-12-02, with --store-settings): a round button in the top-right row (the game's
+    SpecialButtons) that opens the store at General Settings. See store_button_block.
 """
 import glob
 import io
@@ -120,8 +122,50 @@ def store_settings_refs(indent):
                    for s in ("ON", "OFF"))
 
 
+# Store settings button (Nick, 2026-12-02: "a button to the top right ... that brings you to the store settings page
+# instead of having to go through categories"). The round buttons at the top right of the town are the game's
+# SpecialButtons (menu 25, CustomSpecialEventsButtons): each is a Button in a SpecialEvent with an icon, requirements
+# and a RunScript. So the button is data: one Button whose script runs the game's own focusOnMenuItem action on
+# GlobalSettings_Category, the same action the settings cards use to come back to the page (and the one the game's
+# own disabled DebugButton script used from the HUD). It goes in the game's GlobalVariables event (1999), which is
+# always active and already holds the store setting variables: a SpecialEvent of its own (id 1990, also listed in
+# specialeventlist.xml) never became active and its button never showed (runs sb1, sb2); inside 1999 it did (sb4).
+# Icon: the game's ICO_AZ_Sort, the A-Z sort card's icon (a standalone image, CODE-MAP "Store card icons").
+STORE_BUTTON_SCRIPT = "MOD_OpenStoreSettings"
+STORE_BUTTON_ICON = "ICO_AZ_Sort"
+
+
+def store_button_block():
+    return ('\t\t<SpecialButtons>\n'
+            '\t\t\t<Button mode="game" icon="%s">\n'
+            '\t\t\t\t<Requirements>\n'
+            '\t\t\t\t\t<Requirement type="land" land="Springfield" />\n'
+            '\t\t\t\t</Requirements>\n'
+            '\t\t\t\t<RunScript>\n'
+            '\t\t\t\t\t<Script name="%s" package="MiscScripts" />\n'
+            '\t\t\t\t</RunScript>\n'
+            '\t\t\t</Button>\n'
+            '\t\t</SpecialButtons>\n') % (STORE_BUTTON_ICON, STORE_BUTTON_SCRIPT)
+
+
+def mod_specialevents_button(text):
+    """Put the button at the start of the GlobalVariables event (1999), which has no SpecialButtons of its own."""
+    head = '<SpecialEvent id="1999" name="GlobalVariables">'
+    i = text.find(head)
+    end = text.find("</SpecialEvent>", i)
+    assert i > 0 and STORE_BUTTON_SCRIPT not in text and "<SpecialButtons>" not in text[i:end], \
+        "specialevents.xml: GlobalVariables event not as expected"
+    j = text.find("\n", i) + 1
+    return text[:j] + store_button_block() + text[j:]
+
+
+def store_button_script():
+    return ('\t<%s>\n\t\t<Action type="focusOnMenuItem" menuCategory="GlobalSettings_Category" />\n\t</%s>\n'
+            ) % (STORE_BUTTON_SCRIPT, STORE_BUTTON_SCRIPT)
+
+
 def store_settings_scripts():
-    out = ""
+    out = store_button_script()
     for var, _, _, _ in STORE_SETTINGS:
         out += ('\t<%s_Toggle>\n\t\t<Action type="setVariable" intVariable="%s" intValue="1 - %s" />\n'
                 '\t\t<Action type="returnToInGameState" />\n\t\t<Action type="reparseBuildMenu" />\n'
@@ -287,7 +331,7 @@ def main():
         write_package(scripts[0], out_root, changed, {"mod_zoombar.rgb": png_to_rgb(art)})
         return 0
     changed["miscscripts.xml"] = mod_miscscripts(rd("miscscripts.xml")).encode("utf-8")
-    changed["specialevents.xml"] = mod_specialevents(rd("specialevents.xml")).encode("utf-8")
+    changed["specialevents.xml"] = mod_specialevents_button(mod_specialevents(rd("specialevents.xml"))).encode("utf-8")
     base = "storemenu_perm_settings.xml"
     changed[base] = mod_settings_objects(mod_settings_category(rd(base))).encode("utf-8")
     for n in zin.namelist():

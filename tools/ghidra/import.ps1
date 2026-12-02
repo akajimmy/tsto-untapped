@@ -10,12 +10,19 @@ param([int]$Cpus = 6)
 $T = Split-Path (Split-Path $PSScriptRoot)
 $G = "$T\_deps\ghidra\ghidra_12.2_PUBLIC"
 $env:JAVA_HOME = (Get-ChildItem "$T\_deps\jdk25" -Directory | Select-Object -First 1).FullName
+# Ghidra's settings and cache folders go in _deps, not AppData: when started from the Claude desktop app (a packaged
+# app), AppData\Roaming is redirected into the app's package folder, and Ghidra's script host (Felix) then refuses
+# to start ("The data file must be inside the data dir", 2026-12-02). Ghidra reads APPDATA and LOCALAPPDATA for these.
+$env:APPDATA = "$T\_deps\ghidra-user\Roaming"
+$env:LOCALAPPDATA = "$T\_deps\ghidra-user\Local"
+New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
 $proj = "$T\_deps\ghidra-proj"
 New-Item -ItemType Directory -Force $proj | Out-Null
 $lib = "$T\lib-shipped\arm64-v8a\libscorpio.so"
 $common = @('-scriptPath', "$T\tools\ghidra", '-postScript', 'ImportTstoNames.java', "$T\tools\re_names.txt",
   '-log', "$T\_deps\ghidra-import.log", '-scriptlog', "$T\_deps\ghidra-import-script.log",
-  '-max-cpu', "$Cpus", '-analysisTimeoutPerFile', '0')
+  '-max-cpu', "$Cpus")
+# No -analysisTimeoutPerFile: 0 there means a 0-second limit (analysis skipped), not "no limit" (2026-12-02).
 if (Test-Path "$proj\tsto.rep") {
   & "$G\support\analyzeHeadless.bat" $proj tsto -process libscorpio.so @common
 } else {

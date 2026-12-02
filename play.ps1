@@ -37,6 +37,10 @@ if ($p.Contains("TlsTrace") -and $p.TlsTrace -eq "yes") { $envs.ARC_TLS_TRACE = 
 if ($p.Contains("AppVersion") -and $p.AppVersion) { $envs.ARC_APP_VERSION = $p.AppVersion }
 # Any key spelled ARC_... is passed to the game as that environment variable (2026-12-01).
 foreach ($k in @($p.Keys)) { if ($k -like 'ARC_*') { $envs[$k] = $p[$k] } }
+# A relative ARC_INIT_META is beside this script, so a copied folder works anywhere (2026-12-01).
+if ($envs.Contains("ARC_INIT_META") -and -not [IO.Path]::IsPathRooted($envs.ARC_INIT_META)) {
+    $envs.ARC_INIT_META = Join-Path $T $envs.ARC_INIT_META
+}
 if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PROBE = "1"; $envs.ARC_TRACE_PLAYERID = "1" }
 # Port settings (2026-12-01): settings.ini beside this script, "Key = yes / no" lines, the same for every server
 # profile. A missing file or key leaves the port's own default.

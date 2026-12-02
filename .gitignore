@@ -98,3 +98,5 @@ mumucap/
 # The game init text built from the APK manifest (game data, 2026-12-01)
 init-meta*.txt
 _deps/
+# The window icon, made from the APK by tools/make_icon.py (game art, 2026-12-01)
+tsto.ico

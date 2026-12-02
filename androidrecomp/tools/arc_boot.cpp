@@ -3843,6 +3843,21 @@ int main(int argc, char** argv) {
             }
             return ctx.x[0];
           };
+          // ARC_FONT=helvetica | game (local, 2026-12-01; settings.ini "Font"): the player's choice of font,
+          // whatever the server's CustomFontEnabled keys say (Project Springfield sets them all to 1, the local
+          // server to 0). The choice is the byte FontChooser 0x9d965c reads, settings object *0x1adea98 + 0x6e
+          // (0 = helveticaneue.ttf, 1 = comiccrazyrevised.otf); it is set here, just before the game's own
+          // rebuild below registers the fonts again. Unset: the server decides, as before.
+          if (const char* font = getenv("ARC_FONT"); font && *font) {
+            uint64_t settings = 0;
+            memcpy(&settings, reinterpret_cast<const void*>(ctx.image_base + 0x1adea98), 8);
+            if (settings && ReadableHere(reinterpret_cast<const void*>(settings + 0x6e), 1)) {
+              auto* flag = reinterpret_cast<volatile uint8_t*>(settings + 0x6e);
+              const uint8_t want = strcmp(font, "game") == 0 ? 1 : 0;
+              fprintf(stderr, "[boot] font choice %s: flag was %d, set to %d\n", font, *flag, want);
+              *flag = want;
+            }
+          }
           bool ok = true;
           const uint64_t x = plain(0x13c86c8, 0, &ok);
           if (ok) plain(0x9d55cc, x, &ok);

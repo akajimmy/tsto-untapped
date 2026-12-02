@@ -13,7 +13,8 @@ WHAT YOU NEED
 - Windows 10 or 11, 64-bit
 - A graphics card with up-to-date drivers (it uses OpenGL)
 - About 5 GB of free disk space, and about 6 GB of free memory while it runs
-- A Project Springfield account (the email address you signed up with)
+- A Project Springfield account (the email address you signed up with). If you
+  do not have one, register at https://teamtsto.org/
 
 
 SETTING IT UP

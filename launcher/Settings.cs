@@ -32,7 +32,7 @@ class SettingsForm : Form
     readonly string app;
     readonly List<string> ids;
     readonly ComboBox server = new ComboBox();
-    readonly Label serverInfo = new Label();
+    readonly LinkLabel serverInfo = new LinkLabel();
     readonly CheckBox shrink = new CheckBox();
     readonly ComboBox font = new ComboBox();
     readonly Label status = new Label();
@@ -65,6 +65,7 @@ class SettingsForm : Form
         serverInfo.SetBounds(150, y, 336, 58);
         serverInfo.ForeColor = Color.DimGray;
         Controls.Add(serverInfo);
+        serverInfo.LinkClicked += (s, e) => { string u = e.Link.LinkData as string; if (u != null) Process.Start(u); };
         server.SelectedIndexChanged += (s, e) => ShowServerInfo();
 
         y += 66;
@@ -123,8 +124,13 @@ class SettingsForm : Form
         var p = Port.ReadIni(Path.Combine(app, "profiles", ids[server.SelectedIndex] + ".ini"));
         string d, url;
         p.TryGetValue("Description", out d);
-        p.TryGetValue("Server", out url);
+        // A profile's Website (for people) wins over its Server (where the game connects, not a page to visit).
+        if (!p.TryGetValue("Website", out url) || url.Length == 0) p.TryGetValue("Server", out url);
         serverInfo.Text = (d ?? "") + (string.IsNullOrEmpty(url) ? "" : "\n" + url);
+        serverInfo.Links.Clear();
+        // Only a web address is a link (the local server's address is not a page).
+        if (!string.IsNullOrEmpty(url) && url.StartsWith("https://"))
+            serverInfo.Links.Add(serverInfo.Text.Length - url.Length, url.Length, url);
     }
 
     void LoadValues()

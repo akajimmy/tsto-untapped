@@ -3842,10 +3842,9 @@ int main(int argc, char** argv) {
               }
               // Zoom memory (local, 2026-12-02, Nick: "current zoom should persist between sessions"). In his own
               // town (the HUD, menu 2, showing and no friend HUD, menu 4) the zoom is written to view.ini when it
-              // changed, checked once a second, so it survives a crash too. Each new town camera (the town load, or
-              // back from a friend's town) gets the saved zoom through the game's zoom routine, ARC_ZOOM_RESTORE_FRAMES
-              // (default 90) frames after it appears in his own town, past the camera's own start-up (a zoom set in the
-              // first second after the load was undone, run zb2). File: ARC_VIEW_STATE, else view.ini beside
+              // changed, checked once a second, so it survives a crash too. Each new town camera of his (the town
+              // load, or back from a friend's town) gets the saved zoom through the game's zoom routine (see below).
+              // File: ARC_VIEW_STATE, else view.ini beside
               // ARC_WINDOW_STATE; never in a hidden test window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off.
               {
                 static const std::string vpath = [] {
@@ -3871,38 +3870,65 @@ int main(int argc, char** argv) {
                   fprintf(stderr, "[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
                   return v;
                 }();
+                // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame
+                // the new camera exists, still behind the loading screen. Whether the camera is his town's: the
+                // session's first camera is (a load always lands there), and so is a new camera after a friend's
+                // town was showing (menu 4, the friend HUD). For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a
+                // zoom the game sets by itself (its camera start-up undid an early zoom, run zb2) is set back to the
+                // saved one, unless the wheel or a zoom button moved it in the meantime.
                 static uint64_t seen_cam = 0;
-                static long since = 0;
-                static bool applied = true;
-                static const long wait_frames =
-                    getenv("ARC_ZOOM_RESTORE_FRAMES") ? atol(getenv("ARC_ZOOM_RESTORE_FRAMES")) : 90;
+                static int cams = 0;
+                static bool friend_seen = false;
+                static long guard = 0;
+                static float guard_z = 0;
+                static const long guard_frames =
+                    getenv("ARC_ZOOM_GUARD_FRAMES") ? atol(getenv("ARC_ZOOM_GUARD_FRAMES")) : 300;
+                auto set_zoom = [&](float to) {
+                  *reinterpret_cast<float*>(cam + 0x84) = to;
+                  ctx.sp = stack_top;
+                  memset(ctx.x, 0, sizeof(ctx.x));
+                  arc_s_w(&ctx, 0, to);
+                  EntryCall rc{};
+                  call_guest(ctx.image_base + 0x71bc4c, &rc);
+                  return rc.rc == 0;
+                };
                 if (!vpath.empty()) {
-                  bool own = false;
+                  bool own = false, friend_hud = false;
                   uint64_t m2 = 0, m4 = 0;
                   if (mgr) {
                     m2 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 2 * 8);
                     m4 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 4 * 8);
-                    own = m2 && *reinterpret_cast<const uint8_t*>(m2 + 0xa5) &&
-                          !(m4 && *reinterpret_cast<const uint8_t*>(m4 + 0xa5));
+                    friend_hud = m4 && *reinterpret_cast<const uint8_t*>(m4 + 0xa5);
+                    own = m2 && *reinterpret_cast<const uint8_t*>(m2 + 0xa5) && !friend_hud;
                   }
                   if (cam != seen_cam) {
+                    const bool home = cams == 0 || friend_seen;
                     seen_cam = cam;
-                    since = 0;
-                    applied = false;
-                  }
-                  if (own && !applied && ++since >= wait_frames) {
-                    applied = true;
-                    if (saved >= zmin && saved <= zmax && fabsf(saved - z) > 0.001f) {
+                    ++cams;
+                    friend_seen = false;
+                    guard = 0;
+                    if (home && saved >= zmin && saved <= zmax) {
+                      const bool ok = fabsf(saved - z) <= 0.001f || set_zoom(saved);
                       z = saved;
-                      *reinterpret_cast<float*>(cam + 0x84) = z;
-                      ctx.sp = stack_top;
-                      memset(ctx.x, 0, sizeof(ctx.x));
-                      arc_s_w(&ctx, 0, z);
-                      EntryCall rc{};
-                      call_guest(ctx.image_base + 0x71bc4c, &rc);
-                      fprintf(stderr, "[zoom] restored saved zoom %.3f: %s\n", z, rc.rc == 0 ? "done" : "FAILED");
+                      guard = guard_frames;
+                      guard_z = saved;
+                      fprintf(stderr, "[zoom] new town camera at frame %ld: saved zoom %.3f set at once: %s\n", frames,
+                              saved, ok ? "done" : "FAILED");
                     }
-                  } else if (own && applied && (frames % 60) == 0 && fabsf(z - saved) > 0.001f) {
+                  }
+                  if (friend_hud) friend_seen = true;
+                  if (guard > 0) {
+                    --guard;
+                    if (notches) {
+                      guard = 0;  // the player zoomed: theirs from now on
+                    } else if (fabsf(z - guard_z) > 0.001f) {
+                      static int said = 0;
+                      if (said++ < 10)
+                        fprintf(stderr, "[zoom] the game set zoom %.3f %ld frames after the restore; set back to %.3f\n", z,
+                                guard_frames - guard, guard_z);
+                      if (set_zoom(guard_z)) z = guard_z;
+                    }
+                  } else if (own && (frames % 60) == 0 && fabsf(z - saved) > 0.001f) {
                     const std::string tmp = vpath + ".tmp";
                     if (FILE* f = fopen(tmp.c_str(), "wb")) {
                       fprintf(f, "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);

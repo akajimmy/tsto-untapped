@@ -916,6 +916,7 @@ struct IndicatorFix {
   float x, y, s;  // what was written last frame, so a frame the game skips is not offset twice
 };
 std::unordered_map<uint64_t, IndicatorFix> g_indicator_fix;
+std::map<std::string, std::pair<int, std::string>> g_indicator_kinds;  // ARC_INDICATOR_DUMP, one walk's tally
 
 void ScaleIndicators(uint64_t base, uint64_t game) {
   static const float ref = [] {
@@ -942,6 +943,21 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
   for (int guard = 0; node && node != header && guard < 4096; ++guard) {
     const uint64_t item = rd(node + 0x28);
     const uint64_t vt = rd(item);
+    // ARC_INDICATOR_DUMP=1 (local, 2026-12-01): every 300 frames, one line per kind of item in the manager's
+    // tree (class, type, size, how many, one position), scaled or not -- to see which icons the scaling misses.
+    static const bool dump = getenv("ARC_INDICATOR_DUMP") != nullptr;
+    auto& kinds = g_indicator_kinds;
+    if (dump && arc::ShimFrameNumber() % 300 == 0 && item && ReadableHere(reinterpret_cast<const void*>(item), 0x180)) {
+      char key[96], where[64];
+      snprintf(key, sizeof key, "vtable +%#llx type %d size %dx%d", static_cast<unsigned long long>(vt - base),
+               *reinterpret_cast<const int32_t*>(item + 0x164), *reinterpret_cast<const int32_t*>(item + 0xb8),
+               *reinterpret_cast<const int32_t*>(item + 0xbc));
+      snprintf(where, sizeof where, "at %.0f,%.0f m00 %.2f", *reinterpret_cast<const float*>(item + 0x14),
+               *reinterpret_cast<const float*>(item + 0x24), *reinterpret_cast<const float*>(item + 0x8));
+      auto& k = kinds[key];
+      k.first++;
+      k.second = where;
+    }
     if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) {
       if (ReadableHere(reinterpret_cast<const void*>(item), 0x180)) {
         float* m = reinterpret_cast<float*>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
@@ -954,7 +970,23 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
         // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
         // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
         // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
-        if ((w == 0 && h == 0) || type == 11) {
+        // Zero-size types that DO draw through their own matrix and so can be scaled (local, 2026-12-01):
+        // ARC_INDICATOR_ZERO_TYPES=43,NN lists them (default below, once confirmed by runs).
+        static const std::set<int> zero_ok = [] {
+          std::set<int> out;
+          // Default 43 (job done, the thumbs up) and 44 (quest mark): runs ind21 / ind22 / ind23, 2026-12-01.
+          const char* e = getenv("ARC_INDICATOR_ZERO_TYPES");
+          if (!e) e = "43,44";
+          for (const char* p = e; *p;) {
+            char* end = nullptr;
+            const long v = strtol(p, &end, 10);
+            if (end == p) break;
+            out.insert(static_cast<int>(v));
+            p = *end == ',' ? end + 1 : end;
+          }
+          return out;
+        }();
+        if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) {
           g_indicator_fix.erase(item);
           goto next;
         }
@@ -1003,6 +1035,12 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
     node = x;
   }
   if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
+  if (!g_indicator_kinds.empty()) {
+    fprintf(stderr, "[indicators] frame %ld, zoom %.2f, scale %.2f:\n", arc::ShimFrameNumber(), zoom, s);
+    for (const auto& k : g_indicator_kinds)
+      fprintf(stderr, "[indicators]   %3d x %s, e.g. %s\n", k.second.first, k.first.c_str(), k.second.second.c_str());
+    g_indicator_kinds.clear();
+  }
 }
 
 // GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the

@@ -43,10 +43,11 @@ if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PR
 $settings = @{}
 if (Test-Path "$T\settings.ini") {
     foreach ($line in Get-Content "$T\settings.ini") {
-        $t = $line.Trim()
-        if (-not $t -or $t.StartsWith("#")) { continue }
-        $i = $t.IndexOf("=")
-        if ($i -gt 0) { $settings[$t.Substring(0, $i).Trim()] = $t.Substring($i + 1).Trim() }
+        # Not $t: PowerShell names ignore case, so $t would overwrite $T, the game folder (2026-12-01 launch failure).
+        $entry = $line.Trim()
+        if (-not $entry -or $entry.StartsWith("#")) { continue }
+        $i = $entry.IndexOf("=")
+        if ($i -gt 0) { $settings[$entry.Substring(0, $i).Trim()] = $entry.Substring($i + 1).Trim() }
     }
 }
 # ShrinkIndicatorsWithZoom: the icons over buildings and characters shrink as you zoom out (ARC_INDICATOR_SCALE).

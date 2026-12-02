@@ -45,6 +45,9 @@ class Window {
   // between. Wheel notches towards a limit the zoom is already at are dropped, and a pinch in progress stops
   // there: past the limit the game would take the two fingers' moves as a pan.
   void SetZoomLimit(int at) { zoom_limit_ = at; }
+  // WASD (and the arrow keys) held right now, for panning the town (local, 2026-12-02): dx -1 left / +1 right,
+  // dy -1 up / +1 down. Nothing while text entry is on or the window is not focused.
+  void PanKeys(int* dx, int* dy) const;
   // Escape presses since the last call, each to be sent to the game as Android's Back key.
   int TakeBackRequests() { const int n = back_requests_; back_requests_ = 0; return n; }
   // Wheel notches in town since the last call (+ = zoom in), for the host to apply to the camera's zoom.

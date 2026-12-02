@@ -1556,6 +1556,29 @@ void Handle(size_t index, Arm64Ctx* c) {
       // Only the va_list forms carry arguments we can walk; the varargs forms
       // spread theirs across registers we were not handed.
       const bool va = index == 62 || index == 142;
+      // The volume sliders (local, 2026-12-02, Nick: levels must persist). The game saves both with
+      // ScorpioJavaUtils.setAppDefaultLevels(float music, float sfx) "(FF)V" (native caller 0x12c5ad4, through the
+      // varargs wrapper 0xdf1094, which builds a va_list and calls CallStaticVoidMethodV; floats arrive as
+      // doubles). The Java (decompiled APK) stores play_music = music > 0 and slider_music = music (0 when off),
+      // the same for play_sfx / slider_sfx; getBooleanPreference / getFloatPreference read them back at the next
+      // start. The port dropped the call, so the sliders always came back at 1.0.
+      if (name && va && c->x[3] && strcmp(name, "setAppDefaultLevels") == 0) {
+        std::vector<unsigned char> cursor(arc::ShimVaListSize());
+        memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+        const double music = arc::ShimVaNextDouble(cursor.data());
+        const double sfx = arc::ShimVaNextDouble(cursor.data());
+        char buf[32];
+        SetPreference("play_music", music > 0.0 ? "true" : "false");
+        snprintf(buf, sizeof buf, "%g", music > 0.0 ? music : 0.0);
+        SetPreference("slider_music", buf);
+        SetPreference("play_sfx", sfx > 0.0 ? "true" : "false");
+        snprintf(buf, sizeof buf, "%g", sfx > 0.0 ? sfx : 0.0);
+        SetPreference("slider_sfx", buf);
+        SyncPreferences();  // written now: the Java apply() is immediate too, and the game may be closed next
+        fprintf(stderr, "[jni] setAppDefaultLevels(music %g, sfx %g): stored\n", music, sfx);
+        c->x[0] = 0;
+        return;
+      }
       // Nimble storing an account id for getPlayerIdMap (see PlayerIdObject). Key and value are both strings.
       if (name && va && strcmp(name, "setPlayerId") == 0) {
         const std::vector<uint64_t> args = OwnedArgs(c);

@@ -1062,6 +1062,8 @@ void BuildingStateUpdateOverride(Arm64Ctx* c, uint64_t target) {
 // on switching folders (2026-12-01). At exit the port now sets both timers to 0, so the game's own update does
 // its own local save and server upload on the next frame, the way a timer would.
 std::atomic<uint64_t> g_land_session{0};
+// pan=DXxDY test action (2026-12-02): a held WASD direction for hidden runs, until pan=0x0.
+int g_script_pan_dx = 0, g_script_pan_dy = 0;
 void LandSessionUpdateOverride(Arm64Ctx* c, uint64_t target) {
   g_land_session.store(c->x[0]);
   arc_call_original(c, target);
@@ -2782,6 +2784,29 @@ int main(int argc, char** argv) {
     const char* entry = step.name.c_str();
     const char* entry_args = step.args.empty() ? nullptr
                                                : step.args.c_str();
+    // A window restored to fullscreen or another size (ARC_WINDOW_STATE, 2026-12-01) is already its real size
+    // when the game starts. OGLESInit / OGLESResize at start-up get that size instead of the script's 1920x1080,
+    // so the game lays everything out for it from the first frame -- as Android starts at the device's size.
+    // Before this, the game started at 1920x1080 and was resized at frame 0 with the loading screen up, which
+    // left its donut where 1920x1080 put it (Nick, 2026-12-02). ARC_START_AT_WINDOW_SIZE=0 turns it off.
+    std::string sized_args;
+    {
+      static const bool start_at_window = [] {
+        const char* e = getenv("ARC_START_AT_WINDOW_SIZE");
+        return !(e && *e == '0');
+      }();
+      const size_t n = step.name.size();
+      const bool surface_call = (n > 10 && step.name.compare(n - 10, 10, "_OGLESInit") == 0) ||
+                                (n > 12 && step.name.compare(n - 12, 12, "_OGLESResize") == 0);
+      int aw = 0, ah = 0;
+      if (start_at_window && surface_call && want_window && entry_args &&
+          sscanf(entry_args, "%d,%d", &aw, &ah) == 2 && window.width() > 0 && window.height() > 0 &&
+          (window.width() != aw || window.height() != ah)) {
+        sized_args = std::to_string(window.width()) + "," + std::to_string(window.height());
+        fprintf(stderr, "[window] %s at the window's size %s instead of %d,%d\n", entry, sized_args.c_str(), aw, ah);
+        entry_args = sized_args.c_str();
+      }
+    }
     // A raw offset as well as a name. Plenty of the engine is internal
     // and stripped, and an unexported function is often exactly the one
     // worth calling to find out what it gates.
@@ -3539,6 +3564,50 @@ int main(int argc, char** argv) {
               }
               if (z <= zmin + 0.001f) at = -1;
               else if (z >= zmax - 0.001f) at = 1;
+              // WASD / arrow keys pan the town (local, 2026-12-02, Nick). The camera update 0x12404c0 (every
+              // frame, no finger down: +0xd8 clear) moves the position +0x3c/+0x40 by the velocity +0x24/+0x28
+              // divided by the zoom, decays the velocity by powf(0.03, dt) and clamps to the town's edges -- the
+              // glide after a flick. While a key is held the host sets that velocity each frame, so the game's own
+              // update moves, clamps and, on release, glides to a stop. A drag to the left lowered +0x3c (run
+              // pan1), so looking right is a negative x velocity. ARC_PAN_SPEED (screen pixels a second, default
+              // 1400); ARC_PAN=0 turns it off. Only in town (the wheel-zoom test above) and never during a drag.
+              {
+                static const bool pan_on = [] {
+                  const char* e = getenv("ARC_PAN");
+                  return !(e && *e == '0');
+                }();
+                static const float pan_speed =
+                    getenv("ARC_PAN_SPEED") ? static_cast<float>(atof(getenv("ARC_PAN_SPEED"))) : 1400.f;
+                static auto pan_last = std::chrono::steady_clock::now();
+                const auto pan_now = std::chrono::steady_clock::now();
+                float dt = std::chrono::duration<float>(pan_now - pan_last).count();
+                pan_last = pan_now;
+                if (dt > 0.1f) dt = 0.1f;
+                int kx = 0, ky = 0;
+                window.PanKeys(&kx, &ky);
+                if (!kx && !ky) {
+                  kx = g_script_pan_dx;
+                  ky = g_script_pan_dy;
+                }
+                const bool finger_down = !ReadableHere(reinterpret_cast<const void*>(cam), 0xe0) || *reinterpret_cast<const uint8_t*>(cam + 0xd8) != 0;
+                static bool was_panning = false;
+                if (pan_on && town && (kx || ky) && !finger_down) {
+                  const float norm = (kx && ky) ? 0.70710678f : 1.f;
+                  float* vel = reinterpret_cast<float*>(cam + 0x24);
+                  vel[0] = -static_cast<float>(kx) * pan_speed * dt * norm;
+                  vel[1] = -static_cast<float>(ky) * pan_speed * dt * norm;
+                  was_panning = true;
+                } else if (was_panning) {
+                  // Key released: a quarter of the speed is left to glide on (the full glide carried the town
+                  // about 360 px past the release in run pan2), so it eases to a stop rather than drifting.
+                  if (!finger_down) {
+                    float* vel = reinterpret_cast<float*>(cam + 0x24);
+                    vel[0] *= 0.25f;
+                    vel[1] *= 0.25f;
+                  }
+                  was_panning = false;
+                }
+              }
             }
           }
           window.TakeZoomNotches();  // none kept for later when there is no town camera
@@ -4348,6 +4417,82 @@ int main(int argc, char** argv) {
             else window.TypeText(a.substr(5));
             fprintf(stderr, "[script] %s: %s\n", a == "typeenter" ? "typeenter" : "type",
                     active ? "done" : "no text entry open");
+            return true;
+          }
+          if (a.rfind("setvolume=", 0) == 0) {
+            // setvolume=ID:LEVEL (local, 2026-12-02, tests): what moving a volume slider does -- the settings
+            // screen's slider callback 0x9791f0(object, id, level in s0): id 5 music, 6 sound effects. It sets the
+            // sound manager's volume (Sound_SetMusicVolume / Sound_SetSfxVolume) and saves both levels through
+            // setAppDefaultLevels. The object is only read for music above 0 (to restart the music), so tests use
+            // id 6, or music 0, with a stand-in object.
+            int id = 0;
+            float level = 0;
+            bool ok = false;
+            if (sscanf(a.c_str() + 10, "%d:%f", &id, &level) == 2 && (id == 5 || id == 6)) {
+              static uint8_t standin[0x100] = {};
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = reinterpret_cast<uint64_t>(standin);
+              ctx.x[1] = static_cast<uint64_t>(id);
+              arc_s_w(&ctx, 0, level);
+              EntryCall vc{};
+              call_guest(ctx.image_base + 0x9791f0, &vc);
+              ok = vc.rc == 0;
+            }
+            uint64_t sm = 0;
+            float sfx = -1, music = -1;
+            if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adff68), 8))
+              memcpy(&sm, reinterpret_cast<const void*>(ctx.image_base + 0x1adff68), 8);
+            if (sm && ReadableHere(reinterpret_cast<const void*>(sm + 0x4c), 8)) {
+              memcpy(&sfx, reinterpret_cast<const void*>(sm + 0x4c), 4);
+              memcpy(&music, reinterpret_cast<const void*>(sm + 0x50), 4);
+            }
+            fprintf(stderr, "[script] setvolume %d to %g: %s; sound manager now sfx %g, music %g\n", id, level,
+                    ok ? "done" : "FAILED", sfx, music);
+            return true;
+          }
+          if (a.rfind("watchcam=", 0) == 0 || a.rfind("campos", 0) == 0) {
+            // watchcam=OFF (hex, tests): a hardware watch on 4 bytes of the town camera ([0x1adfb90] + 0xb8) at
+            // OFF; campos: print the camera's +0x3c / +0x40 / +0x84 (x, y, zoom). Local, 2026-12-02 (WASD pan).
+            uint64_t holder = 0, cam = 0;
+            if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8))
+              memcpy(&holder, reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8);
+            if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8))
+              memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
+            if (cam && ReadableHere(reinterpret_cast<const void*>(cam), 0x90)) {
+              const float* f = reinterpret_cast<const float*>(cam);
+              fprintf(stderr, "[script] camera %#llx: +0x3c %g, +0x40 %g, +0x84 %g\n",
+                      static_cast<unsigned long long>(cam), f[0x3c / 4], f[0x40 / 4], f[0x84 / 4]);
+              if (a.rfind("watchcam=", 0) == 0) {
+                const uint64_t at[1] = {cam + strtoull(a.c_str() + 9, nullptr, 16)};
+                const int len[1] = {4};
+                fprintf(stderr, "[script] watchcam %#llx: %s\n", static_cast<unsigned long long>(at[0]),
+                        ArmHwWatch(at, len, 1) ? "armed" : "FAILED");
+              }
+            } else {
+              fprintf(stderr, "[script] camera not found\n");
+            }
+            return true;
+          }
+          if (a.rfind("pan=", 0) == 0) {
+            // pan=DXxDY (tests): hold a WASD direction (-1, 0, 1 each, e.g. pan=1x0 = D) until pan=0x0. An x, not a
+            // comma: the script separates its steps with commas.
+            if (sscanf(a.c_str() + 4, "%dx%d", &g_script_pan_dx, &g_script_pan_dy) != 2)
+              g_script_pan_dx = g_script_pan_dy = 0;
+            fprintf(stderr, "[script] pan %d,%d\n", g_script_pan_dx, g_script_pan_dy);
+            return true;
+          }
+          if (a.rfind("volumes", 0) == 0) {
+            // volumes (tests): print the sound manager's levels (+0x4c sound effects, +0x50 music).
+            uint64_t sm = 0;
+            float sfx = -1, music = -1;
+            if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adff68), 8))
+              memcpy(&sm, reinterpret_cast<const void*>(ctx.image_base + 0x1adff68), 8);
+            if (sm && ReadableHere(reinterpret_cast<const void*>(sm + 0x4c), 8)) {
+              memcpy(&sfx, reinterpret_cast<const void*>(sm + 0x4c), 4);
+              memcpy(&music, reinterpret_cast<const void*>(sm + 0x50), 4);
+            }
+            fprintf(stderr, "[script] volumes: sfx %g, music %g\n", sfx, music);
             return true;
           }
           if (a.rfind("gotostate=", 0) == 0) {

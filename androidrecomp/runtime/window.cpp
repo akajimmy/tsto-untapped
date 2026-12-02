@@ -468,6 +468,20 @@ void Window::Present() {
   if (window_) SDL_GL_SwapWindow(static_cast<SDL_Window*>(window_));
 }
 
+void Window::PanKeys(int* dx, int* dy) const {
+  *dx = *dy = 0;
+  if (!window_ || text_active_) return;
+  if (!(SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_INPUT_FOCUS)) return;
+  const Uint8* k = SDL_GetKeyboardState(nullptr);
+  if (!k) return;
+  // No modifier held: Ctrl+A / Alt+D and the like are not pans.
+  if (SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) return;
+  if (k[SDL_SCANCODE_A] || k[SDL_SCANCODE_LEFT]) --*dx;
+  if (k[SDL_SCANCODE_D] || k[SDL_SCANCODE_RIGHT]) ++*dx;
+  if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) --*dy;
+  if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN]) ++*dy;
+}
+
 void Window::Hide() {
   SaveWindowState();  // before hiding: a hidden window's placement still reads, but its flags may not
   if (window_) SDL_HideWindow(static_cast<SDL_Window*>(window_));
@@ -662,6 +676,7 @@ bool Window::PumpEvents() { return false; }
 bool Window::NextPointer(Pointer*) { return false; }
 void Window::Present() {}
 void Window::Close() {}
+void Window::PanKeys(int* dx, int* dy) const { *dx = *dy = 0; }
 bool Window::TakeResized() { return false; }
 bool Window::Apply(const std::string&) { return false; }
 std::string Window::Describe() const { return "built without SDL2"; }

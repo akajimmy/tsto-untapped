@@ -91,6 +91,8 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
     const char* e = getenv("ARC_HIDDEN_WINDOW");
     return e && *e && *e != '0';
   }();
+  // ARC_WINDOW_TITLE (local, 2026-12-01): the title bar and taskbar text; unset, the caller's name.
+  if (const char* t = getenv("ARC_WINDOW_TITLE"); t && *t) title = t;
   SDL_Window* w = SDL_CreateWindow(
       title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
       SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (hidden ? SDL_WINDOW_HIDDEN : 0));
@@ -117,6 +119,23 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     fprintf(stderr, "[window] hidden test window at %d,%d (off the desktop, no taskbar button)\n", left, top);
+  }
+  // ARC_WINDOW_ICON (local, 2026-12-01): a .ico file for the title bar, taskbar and Alt+Tab. The port carries no
+  // game art of its own, so the file is made from the player's APK (tstorecomp tools\make_icon.py). A missing or
+  // unreadable file leaves SDL's default icon and says so in the log.
+  if (const char* ico = getenv("ARC_WINDOW_ICON"); ico && *ico) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (SDL_GetWindowWMInfo(w, &info)) {
+      HWND hwnd = info.info.win.window;
+      HICON icon_big = static_cast<HICON>(LoadImageA(nullptr, ico, IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                                GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE));
+      HICON icon_small = static_cast<HICON>(LoadImageA(nullptr, ico, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                                  GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+      if (icon_big) SendMessageA(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big));
+      if (icon_small) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small));
+      fprintf(stderr, "[window] icon %s: %s\n", ico, (icon_big && icon_small) ? "set" : "could not be loaded");
+    }
   }
 #endif
 

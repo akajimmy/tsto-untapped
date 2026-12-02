@@ -975,8 +975,10 @@ void ScaleIndicators(uint64_t base, uint64_t game) {
         static const std::set<int> zero_ok = [] {
           std::set<int> out;
           // Default 43 (job done, the thumbs up) and 44 (quest mark): runs ind21 / ind22 / ind23, 2026-12-01.
+          // And 1: the quest-giver "!" bubble over a character (IndicatorItemWithJobCompletionListener, 0 x 0), which
+          // Nick's Springfield town has and the local test town does not (run sf1, 2026-12-01).
           const char* e = getenv("ARC_INDICATOR_ZERO_TYPES");
-          if (!e) e = "43,44";
+          if (!e) e = "1,43,44";
           for (const char* p = e; *p;) {
             char* end = nullptr;
             const long v = strtol(p, &end, 10);

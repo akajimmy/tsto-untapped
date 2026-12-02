@@ -1053,6 +1053,33 @@ void BuildingStateUpdateOverride(Arm64Ctx* c, uint64_t target) {
   arc_call_original(c, target);
 }
 
+// WholeLandSession (singleton class 11BGSingletonI16WholeLandSessionE; method 5 0xdd66d0 is its per-frame update,
+// local, 2026-12-01). The update counts down two save timers by the frame time -- +0xf58 and +0xf5c (floats) --
+// and when one reaches 0 (with the byte +0xb05 set) it posts that save to the save worker (0xdcbfcc for +0xf58,
+// 0xdcc138 / 0xdcc348 for +0xf5c); one is the local save, the other the server upload ("Server save on thread!").
+// Project Springfield's config sets ServerSaveInterval 1000 (s), so between uploads progress exists only on the
+// PC, and the port's exit (which waited 15 s for a timed upload) closed without one: Nick lost 7 minutes of play
+// on switching folders (2026-12-01). At exit the port now sets both timers to 0, so the game's own update does
+// its own local save and server upload on the next frame, the way a timer would.
+std::atomic<uint64_t> g_land_session{0};
+void LandSessionUpdateOverride(Arm64Ctx* c, uint64_t target) {
+  g_land_session.store(c->x[0]);
+  arc_call_original(c, target);
+}
+
+// Zero the save timers (see above). Returns false if the session is unknown or unreadable.
+bool LandSessionSaveNow() {
+  const uint64_t s = g_land_session.load();
+  if (!s || !ReadableHere(reinterpret_cast<const void*>(s + 0xb00), 0x70)) return false;
+  float* t1 = reinterpret_cast<float*>(s + 0xf58);
+  float* t2 = reinterpret_cast<float*>(s + 0xf5c);
+  const uint8_t armed = *reinterpret_cast<const uint8_t*>(s + 0xb05);
+  fprintf(stderr, "[save] exit: save timers %.1f s and %.1f s (armed %u) set to 0\n", *t1, *t2, armed);
+  *t1 = 0.f;
+  *t2 = 0.f;
+  return true;
+}
+
 void GameUpdateOverride(Arm64Ctx* c, uint64_t target) {
   const uint64_t game = c->x[0];
   arc_call_original(c, target);
@@ -2998,6 +3025,7 @@ int main(int argc, char** argv) {
         if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
         arc_register_override(ctx.image_base + 0x805a04, BuildingStateUpdateOverride);
       }
+      arc_register_override(ctx.image_base + 0xdd66d0, LandSessionUpdateOverride);
       if (const char* wc = getenv("ARC_WHO_CALLS"))
         arc_register_override(ctx.image_base + strtoull(wc, nullptr, 16), WhoCallsOverride);
       if (const char* tm = getenv("ARC_TRACE_METHODS")) {
@@ -4991,13 +5019,19 @@ int main(int argc, char** argv) {
     // not used. So a change made in the last few seconds before closing was lost. When the user closes the
     // window, it is hidden and the game keeps running (no drawing to screen) until one more "Server save Done!"
     // lands, at most ARC_EXIT_FLUSH_SECONDS (default 15); then it is paused as before.
-    const bool window_closed = alive && !(frame_limit && frames >= frame_limit);
+    // ARC_EXIT_AS_CLOSE=1 (tests): a run that ends at its frame limit exits as if the window had been closed.
+    const bool window_closed =
+        alive && (!(frame_limit && frames >= frame_limit) || getenv("ARC_EXIT_AS_CLOSE") != nullptr);
     if (window_closed && arc::ShimLoadCompleted() && !getenv("ARC_NO_SAVE_ON_EXIT")) {
       const char* fs = getenv("ARC_EXIT_FLUSH_SECONDS");
       const long flush_s = fs ? strtol(fs, nullptr, 10) : 15;
       const long before = arc::ShimSavesDone();
       window.Hide();
       arc::ShimAudioMute();
+      // Save now rather than waiting for the timer (2026-12-01; see LandSessionSaveNow). ARC_NO_EXIT_SAVE_NOW=1
+      // goes back to only waiting.
+      if (!getenv("ARC_NO_EXIT_SAVE_NOW") && !LandSessionSaveNow())
+        fprintf(stderr, "[save] exit: land session not known; waiting for the timer only\n");
       fprintf(stderr, "[boot] exit: window hidden, sound muted; running until the next server save (up to %ld s)\n", flush_s);
       const auto t0 = std::chrono::steady_clock::now();
       while (alive && arc::ShimSavesDone() == before &&

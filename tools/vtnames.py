@@ -9,7 +9,7 @@ import sys
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIB = os.path.join(os.path.dirname(HERE), "work", "lib", "arm64-v8a", "libscorpio.so")
+LIB = os.path.join(os.path.dirname(HERE), "lib-shipped", "arm64-v8a", "libscorpio.so")
 
 
 def load():

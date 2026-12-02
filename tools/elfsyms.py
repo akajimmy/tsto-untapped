@@ -6,7 +6,7 @@ import os
 import struct
 import sys
 
-LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "work", "lib", "arm64-v8a",
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib-shipped", "arm64-v8a",
                    "libscorpio.so")
 
 

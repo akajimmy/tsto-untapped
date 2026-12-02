@@ -2778,6 +2778,24 @@ int main(int argc, char** argv) {
           p = comma ? comma + 1 : p + strlen(p);
           continue;
         }
+        // `strfile:PATH` (local, 2026-12-01): a Java String argument whose text is the contents of a file (to the
+        // end of the argument list; the path may contain commas). Made for ScorpioJNI.init, which on Android gets
+        // the app's manifest meta-data as "key=value" lines (ScorpioJNI.start in the APK's Java), not a path.
+        if (strncmp(p, "strfile:", 8) == 0) {
+          std::string text;
+          if (FILE* f = fopen(p + 8, "rb")) {
+            char buf[4096];
+            size_t got;
+            while ((got = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, got);
+            fclose(f);
+            printf("  string argument from %s (%zu bytes)\n", p + 8, text.size());
+          } else {
+            printf("  string argument file %s could not be read; passing an empty string\n", p + 8);
+          }
+          ctx.x[slot++] = arc_jni_string(text.c_str());
+          p += strlen(p);
+          continue;
+        }
         char* end = nullptr;
         const long long v = strtoll(p, &end, 0);
         if (end == p) break;

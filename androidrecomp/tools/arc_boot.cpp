@@ -853,11 +853,198 @@ void SslReadOverride(Arm64Ctx* c, uint64_t target) {
     TlsSummary("recv", reinterpret_cast<const uint8_t*>(buf), rc);
 }
 
+// ARC_TRACE_OVR's logger (test tooling, 2026-12-02): arguments in, result out, at most 400 lines per run.
+static const char* PrintableAt(uint64_t p) {
+  if (!p || !ReadableHere(reinterpret_cast<const void*>(p), 2)) return nullptr;
+  const char* s = reinterpret_cast<const char*>(p);
+  int n = 0;
+  while (n < 120 && ReadableHere(s + n, 1) && s[n] >= 0x20 && s[n] < 0x7f) ++n;
+  return (n >= 2 && ReadableHere(s + n, 1) && s[n] == 0) ? s : nullptr;
+}
+
+void ArgTraceOverride(Arm64Ctx* c, uint64_t target) {
+  static std::atomic<int> lines{0};
+  const bool show = lines.fetch_add(1) < 400;
+  const unsigned long long off = target - c->image_base;
+  if (show)
+    fprintf(stderr, "[trace] %#llx in x0 %#llx x1 %#llx x2 %#llx x3 %#llx x4 %#llx x5 %#llx x6 %#llx\n", off,
+            (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2],
+            (unsigned long long)c->x[3], (unsigned long long)c->x[4], (unsigned long long)c->x[5],
+            (unsigned long long)c->x[6]);
+  arc_call_original(c, target);
+  if (show) {
+    const char* s = PrintableAt(c->x[0]);
+    fprintf(stderr, "[trace] %#llx out x0 %#llx%s%s\n", off, (unsigned long long)c->x[0], s ? " text " : "",
+            s ? s : "");
+  }
+}
+
 // The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
 // CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
 // button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
 // ZoomMinButton / ZoomDefaultButton / ZoomMaxButton set the town zoom to ARC_ZOOM_MIN (0.3) / 0.75 / ARC_ZOOM_MAX
 // (1.5) through the game's zoom routine 0x71bc4c, as the wheel does. Every other press goes to the game.
+// Store sort-and-filter button (local, 2026-12-02, Nick: a button at the top right of the store, beside the camera
+// and the gear, that opens the store settings page). The store's screen is built by compiled code that sizes a fixed
+// element block (CODE-MAP "Store screen layout"), so no element can be added. The title bar's CloseButton (main-page
+// name-list index 44, id 0x76ab, the X) is hidden on the pages that show the camera (it shares the gear's spot), and
+// is borrowed there. All of it happens in StoreMenuBuildOverride, right after the store's build (CustomStoreMenus
+// method 2, 0xc0146c) and before the layout that turns elements into the draw list: the store does not redraw from
+// its elements, so a position or visibility changed after the layout never shows (runs sw1, ssb4 to ssb6).
+//  - which page: the build has already shown or hidden the camera (ReplayVideoButton 41; two bytes +0xcd and +0xd1,
+//    both 1 shown, both 0 hidden; run ssb7). Only camera pages get the button; other pages keep their X.
+//  - picture: the build queued the X's pictures (CloseButtonBase 42, CloseButtonHighlight 43; the provider's
+//    ICO_Close.rgb) in MenuManager's image queue (0x129468c: +0x560 entries of 0x28 bytes, count +0x590), which is
+//    worked through after the build. Their two requests get MOD_ICO_SortFilter.rgb's name instead, made by the
+//    game's own name hasher 0x13d4a1c, as 0x129468c makes it.
+//  - place: one slot left of the camera (the camera-to-gear spacing), shown; its pictures sit where the camera's
+//    pictures sit inside the camera button.
+//  - press: StorePressOverride (the store controller's press, 0x8f6374) queues MiscScripts:MOD_OpenStoreSettings
+//    (tools\mod_scripts.py: focusOnMenuItem on GlobalSettings_Category) with the script manager, as the game runs a
+//    script by name at 0x1265884, then leaves the store with a press of its own exit button; back in town the
+//    script reopens the store on General Settings.
+// Tried first and dropped: borrowing HelpButton (35): its pictures are atlas sprites, a queued file never drew, and
+// remaking them as file pictures corrupted the heap (runs ssb1 to ssb3). ARC_STORE_SORT_BUTTON=0 turns it off.
+static bool StoreSortButtonOn() {
+  static const bool on = [] { const char* e = getenv("ARC_STORE_SORT_BUTTON"); return !(e && *e == '0'); }();
+  return on;
+}
+static uint64_t StoreElem(uint64_t menu, int idx) {
+  uint64_t tab = 0, e = 0;
+  if (!menu || !ReadableHere(reinterpret_cast<const void*>(menu + 0x1f8), 8)) return 0;
+  memcpy(&tab, reinterpret_cast<const void*>(menu + 0x1f8), 8);
+  if (!tab || !ReadableHere(reinterpret_cast<const void*>(tab + 8 * idx), 8)) return 0;
+  memcpy(&e, reinterpret_cast<const void*>(tab + 8 * idx), 8);
+  return (e && ReadableHere(reinterpret_cast<const void*>(e), 0x158)) ? e : 0;
+}
+static uint64_t g_sort_button = 0;  // the borrowed X while it is ours (a camera page is showing), else 0
+
+void StoreMenuBuildOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t menu = c->x[0];
+  const uint64_t base = c->image_base;
+  arc_call_original(c, target);
+  g_sort_button = 0;
+  if (!StoreSortButtonOn()) return;
+  const uint64_t cam = StoreElem(menu, 41), gear = StoreElem(menu, 38), btn = StoreElem(menu, 44),
+                 campic = StoreElem(menu, 39), pic = StoreElem(menu, 42), pic_hl = StoreElem(menu, 43);
+  if (!cam || !gear || !btn || !campic || !pic || !pic_hl) return;
+  if (!*reinterpret_cast<const uint8_t*>(cam + 0xd1) || *reinterpret_cast<const uint8_t*>(btn + 0xd1)) return;
+  uint64_t mgr = 0;
+  memcpy(&mgr, reinterpret_cast<const void*>(base + 0x1ae0128), 8);
+  if (!mgr) return;
+  // The file's name as the queue holds it (16 bytes), from the game's hasher.
+  static char file[] = "MOD_ICO_SortFilter.rgb";
+  static uint8_t hashed[16];
+  {
+    Arm64Ctx t = *c;
+    t.x[0] = reinterpret_cast<uint64_t>(hashed);
+    t.x[1] = reinterpret_cast<uint64_t>(file);
+    arc_call_original(&t, base + 0x13d4a1c);
+  }
+  int32_t n = 0;
+  uint64_t arr = 0;
+  memcpy(&n, reinterpret_cast<const void*>(mgr + 0x590), 4);
+  memcpy(&arr, reinterpret_cast<const void*>(mgr + 0x560), 8);
+  int swapped = 0;
+  for (int i = n - 1; arr && i >= 0 && i >= n - 400; --i) {
+    uint8_t* e = reinterpret_cast<uint8_t*>(arr + 0x28 * static_cast<uint64_t>(i));
+    if (!ReadableHere(e, 0x28)) break;
+    uint64_t el = 0;
+    memcpy(&el, e + 8, 8);
+    if ((el == pic || el == pic_hl) && *reinterpret_cast<const int32_t*>(e + 4) == 91 && e[0x20] == 0) {
+      memcpy(e + 0x10, hashed, 16);
+      ++swapped;
+    }
+  }
+  if (swapped == 0) {
+    static int warned = 0;
+    if (warned++ < 3) fprintf(stderr, "[store] sort button: the X's pictures were not in the image queue; left as X\n");
+    return;
+  }
+  const float cx = *reinterpret_cast<const float*>(cam + 0x14), cy = *reinterpret_cast<const float*>(cam + 0x24);
+  const float step = *reinterpret_cast<const float*>(gear + 0x14) - cx;
+  *reinterpret_cast<float*>(btn + 0x14) = cx - step;
+  *reinterpret_cast<float*>(btn + 0x24) = cy;
+  *reinterpret_cast<uint8_t*>(btn + 0xcd) = 1;
+  *reinterpret_cast<uint8_t*>(btn + 0xd1) = 1;
+  for (uint64_t p : {pic, pic_hl}) {
+    *reinterpret_cast<float*>(p + 0x14) = *reinterpret_cast<const float*>(campic + 0x14);
+    *reinterpret_cast<float*>(p + 0x24) = *reinterpret_cast<const float*>(campic + 0x24);
+  }
+  g_sort_button = btn;
+  static int logged = 0;
+  if (logged++ < 6)
+    fprintf(stderr, "[store] sort button at %.0f,%.0f beside the camera (%d pictures set to %s)\n", cx - step, cy,
+            swapped, file);
+}
+
+// Each frame (main loop): the store closed, so no button is ours.
+void StoreSortButtonFrame(uint64_t menu, bool open) {
+  (void)menu;
+  if (!open) g_sort_button = 0;
+}
+
+// The store controller's press (0x8f6374, through the press dispatcher 0x127e3c0): our button opens the store
+// settings with the game's own script; every other press goes to the game.
+void StorePressOverride(Arm64Ctx* c, uint64_t target) {
+  const uint64_t base = c->image_base;
+  const uint64_t button = c->x[1];
+  if (!g_sort_button || button != g_sort_button) {
+    arc_call_original(c, target);
+    return;
+  }
+  uint64_t sm = 0;
+  memcpy(&sm, reinterpret_cast<const void*>(base + 0x1adf7e8), 8);
+  uint64_t script = 0;
+  static char names[2][48] = {"MiscScripts:MOD_OpenStoreSettings", "MOD_OpenStoreSettings"};
+  for (auto& n : names) {
+    Arm64Ctx t = *c;
+    t.x[0] = reinterpret_cast<uint64_t>(n);
+    arc_call_original(&t, base + 0x106def8);
+    if ((script = t.x[0]) != 0) break;
+  }
+  bool ran = false;
+  if (sm && script) {
+    static uint64_t vars[3];
+    vars[0] = vars[1] = vars[2] = 0;
+    Arm64Ctx t = *c;
+    t.x[0] = reinterpret_cast<uint64_t>(vars);
+    t.x[1] = 0;
+    arc_call_original(&t, base + 0xf76960);
+    t = *c;
+    t.x[0] = sm;
+    t.x[1] = script;
+    t.x[2] = 0;
+    t.x[3] = reinterpret_cast<uint64_t>(vars);
+    t.x[4] = 0;
+    t.x[5] = 1;
+    t.x[6] = 0;
+    t.x[7] = 0;
+    arc_call_original(&t, base + 0xf78110);
+    t = *c;
+    t.x[0] = reinterpret_cast<uint64_t>(vars);
+    arc_call_original(&t, base + 0xf77088);
+    ran = true;
+  }
+  // The script manager holds the script while the store is open and runs it once the game is back in town (run
+  // ssb4: it ran after a Back; ssb8: nothing happened without one). So the store is left the game's own way, with
+  // a press of its exit button (CollectionsExitButton, main-page index 32, id 0x7e4) handed to this same press
+  // method; the script then reopens the store on General Settings.
+  uint64_t mgr = 0, menu = 0;
+  memcpy(&mgr, reinterpret_cast<const void*>(base + 0x1ae0128), 8);
+  if (mgr) memcpy(&menu, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+  const uint64_t exit_btn = StoreElem(menu, 32);
+  if (ran && exit_btn) {
+    g_sort_button = 0;
+    Arm64Ctx t = *c;
+    t.x[1] = exit_btn;
+    arc_call_original(&t, target);
+  }
+  fprintf(stderr, "[store] sort button pressed: %s%s\n",
+          ran ? "queued MOD_OpenStoreSettings" : (script ? "no script manager" : "script MOD_OpenStoreSettings not found"),
+          ran ? (exit_btn ? ", store left by its exit button" : ", NO exit button found") : "");
+}
+
 void HudPressOverride(Arm64Ctx* c, uint64_t target) {
   const uint64_t base = c->image_base;
   const uint64_t button = c->x[1];
@@ -3045,6 +3232,23 @@ int main(int argc, char** argv) {
       arc_register_override(ctx.image_base + 0x99d1b8, StoreBuildOverride);
       arc_register_override(ctx.image_base + 0x125a36c, HudPressOverride);
       arc_register_override(ctx.image_base + 0x125c32c, HudImageOverride);
+      arc_register_override(ctx.image_base + 0xc0146c, StoreMenuBuildOverride);
+      arc_register_override(ctx.image_base + 0x8f6374, StorePressOverride);
+      // ARC_TRACE_OVR=OFFSET,... (test tooling, 2026-12-02): log each call of these guest functions (x0 to x6 in,
+      // x0 out, and the text x0 points to when it is readable) through an override. ARC_WATCH misses repeat
+      // virtual calls (the per-thread dispatch cache goes past arc_dispatch); an override sees them. Registered
+      // last, so an address the port already overrides is replaced for that run: trace only free addresses.
+      if (const char* t = getenv("ARC_TRACE_OVR"); t && *t) {
+        for (const char* p = t; *p;) {
+          char* end = nullptr;
+          const unsigned long long off = strtoull(p, &end, 16);
+          if (end == p) { ++p; continue; }
+          arc_register_override(ctx.image_base + off, ArgTraceOverride);
+          fprintf(stderr, "[trace] override on %#llx\n", off);
+          p = end;
+          while (*p == ',') ++p;
+        }
+      }
       {
         const char* is = getenv("ARC_INDICATOR_SCALE");
         if (!(is && *is == '0')) arc_register_override(ctx.image_base + 0x9d4f70, GameUpdateOverride);
@@ -3500,6 +3704,7 @@ int main(int argc, char** argv) {
           if (!store_open) g_store_last_cat = 0;  // the next category built is a fresh open (open at left)
           const int sn = window.TakeStoreNotches();
           bool moved = false;
+          StoreSortButtonFrame(sm, store_open);
           if (store_open && sn && alive && !store_show(sm, -sn, &moved)) {
             ReportFrames();
             ReportRegisters(&ctx);
@@ -4335,6 +4540,140 @@ int main(int argc, char** argv) {
                       (unsigned long long)e, (unsigned long long)(vt - ctx.image_base), *reinterpret_cast<const float*>(e + 0x14),
                       *reinterpret_cast<const float*>(e + 0x24), *reinterpret_cast<const uint8_t*>(e + 0xd1),
                       *reinterpret_cast<const uint32_t*>(e + 0xb0), (unsigned long long)id);
+            }
+            return true;
+          }
+          if (a.rfind("storewatch=", 0) == 0 && mgr) {
+            // storewatch=INDEX:OFF:LEN+INDEX:OFF:LEN... (test tooling, 2026-12-02): hardware watch (read or write,
+            // each code location logged once with its call chain) on up to four fields of store main-page elements,
+            // e.g. 41:d1:1 the camera button's drawable byte. Offsets in hex.
+            uint64_t at[4];
+            int lens[4], n = 0;
+            uint64_t m = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+            std::string rest = a.substr(11);
+            while (!rest.empty() && n < 4) {
+              const size_t plus = rest.find('+');
+              const std::string item = rest.substr(0, plus);
+              rest = plus == std::string::npos ? "" : rest.substr(plus + 1);
+              int idx = -1, len = 0;
+              unsigned off = 0;
+              if (sscanf(item.c_str(), "%d:%x:%d", &idx, &off, &len) != 3 || idx < 0 || idx >= 146) continue;
+              const uint64_t e = StoreElem(m, idx);
+              if (!e) continue;
+              at[n] = e + off;
+              lens[n] = len;
+              fprintf(stderr, "[storewatch] element %d %#llx +%#x (%d bytes) at %#llx\n", idx, (unsigned long long)e,
+                      off, len, (unsigned long long)at[n]);
+              ++n;
+            }
+            fprintf(stderr, "[storewatch] %d watches %s\n", n, n && ArmHwWatch(at, lens, n) ? "armed" : "NOT armed");
+            return true;
+          }
+          if (a.rfind("storeimg=", 0) == 0 && mgr) {
+            // storeimg=INDEX/FILE (test tooling, 2026-12-02): queue FILE (e.g. MOD_ICO_SortFilter.rgb) as the image of
+            // one store main-page element with the game's own loader 0x129468c(manager, 1, element, name, menu 91),
+            // the call the menu builder makes for a picture whose provider answer is a file (0x127f050).
+            int idx = -1;
+            static char name[96];
+            name[0] = 0;
+            if (sscanf(a.c_str() + 9, "%d/%95s", &idx, name) == 2 && idx >= 0 && idx < 146) {
+              uint64_t m = 0, tab = 0, e = 0;
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+              if (m && ReadableHere(reinterpret_cast<const void*>(m + 0x1f8), 8)) memcpy(&tab, reinterpret_cast<const void*>(m + 0x1f8), 8);
+              if (tab && ReadableHere(reinterpret_cast<const void*>(tab + 8 * idx), 8)) memcpy(&e, reinterpret_cast<const void*>(tab + 8 * idx), 8);
+              if (e) {
+                ctx.sp = stack_top;
+                memset(ctx.x, 0, sizeof(ctx.x));
+                ctx.x[0] = mgr;
+                ctx.x[1] = 1;
+                ctx.x[2] = e;
+                ctx.x[3] = reinterpret_cast<uint64_t>(name);
+                ctx.x[4] = 91;
+                EntryCall ic{};
+                call_guest(ctx.image_base + 0x129468c, &ic);
+                fprintf(stderr, "[storeimg] element %d %#llx: %s queued (%s)\n", idx, (unsigned long long)e, name,
+                        ic.rc == 0 ? "ok" : "FAILED");
+              }
+            }
+            return true;
+          }
+          if (a == "imgqueue" && mgr) {
+            // imgqueue (test tooling, 2026-12-02): MenuManager's image-load requests, queued by 0x129468c(manager,
+            // kind, element, name, group): array +0x560 of 0x28-byte entries {kind, group, element, name 16 bytes,
+            // done byte}, count +0x590.
+            int32_t n = 0;
+            uint64_t arr = 0;
+            memcpy(&n, reinterpret_cast<const void*>(mgr + 0x590), 4);
+            memcpy(&arr, reinterpret_cast<const void*>(mgr + 0x560), 8);
+            fprintf(stderr, "[imgqueue] count %d array %#llx\n", n, (unsigned long long)arr);
+            for (int i = 0; arr && i < n && i < 400; ++i) {
+              const uint8_t* e = reinterpret_cast<const uint8_t*>(arr + 0x28 * i);
+              if (!ReadableHere(e, 0x28)) break;
+              uint64_t el = 0, nm0 = 0, nm1 = 0;
+              memcpy(&el, e + 8, 8);
+              memcpy(&nm0, e + 0x10, 8);
+              memcpy(&nm1, e + 0x18, 8);
+              const char* s = PrintableAt(nm0);
+              fprintf(stderr, "[imgqueue] %3d kind %d group %d element %#llx name %#llx %#llx %s done %u\n", i,
+                      *reinterpret_cast<const int32_t*>(e), *reinterpret_cast<const int32_t*>(e + 4),
+                      (unsigned long long)el, (unsigned long long)nm0, (unsigned long long)nm1, s ? s : "", e[0x20]);
+            }
+            return true;
+          }
+          if (a == "storeprov" && mgr) {
+            // storeprov (test tooling, 2026-12-02): the store menu's resource provider (menu +0x28) and the object
+            // it forwards to (+8), with their vtables as image offsets.
+            uint64_t m = 0, p = 0, inner = 0, vp = 0, vi = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+            if (m && ReadableHere(reinterpret_cast<const void*>(m + 0x28), 8)) memcpy(&p, reinterpret_cast<const void*>(m + 0x28), 8);
+            if (p && ReadableHere(reinterpret_cast<const void*>(p), 0x10)) {
+              memcpy(&vp, reinterpret_cast<const void*>(p), 8);
+              memcpy(&inner, reinterpret_cast<const void*>(p + 8), 8);
+            }
+            if (inner && ReadableHere(reinterpret_cast<const void*>(inner), 8)) memcpy(&vi, reinterpret_cast<const void*>(inner), 8);
+            fprintf(stderr, "[storeprov] menu %#llx provider %#llx vt %#llx inner %#llx vt %#llx\n", (unsigned long long)m,
+                    (unsigned long long)p, (unsigned long long)(vp ? vp - ctx.image_base : 0), (unsigned long long)inner,
+                    (unsigned long long)(vi ? vi - ctx.image_base : 0));
+            return true;
+          }
+          if (a.rfind("storedump=", 0) == 0 && mgr) {
+            // storedump=INDEX (test tooling, 2026-12-02): the first 0x158 bytes of one store main-page element, as
+            // 8-byte words, to compare a shown element with a hidden one.
+            const int idx = atoi(a.c_str() + 10);
+            uint64_t m = 0, tab = 0, e = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+            if (m && ReadableHere(reinterpret_cast<const void*>(m + 0x1f8), 8)) memcpy(&tab, reinterpret_cast<const void*>(m + 0x1f8), 8);
+            if (idx >= 0 && idx < 146 && tab && ReadableHere(reinterpret_cast<const void*>(tab + 8 * idx), 8))
+              memcpy(&e, reinterpret_cast<const void*>(tab + 8 * idx), 8);
+            if (e && ReadableHere(reinterpret_cast<const void*>(e), 0x158)) {
+              for (int off = 0; off < 0x158; off += 0x20) {
+                const uint64_t* w = reinterpret_cast<const uint64_t*>(e + off);
+                fprintf(stderr, "[storedump] %3d +%03x %016llx %016llx %016llx %016llx\n", idx, off,
+                        (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3]);
+              }
+            }
+            return true;
+          }
+          if (a.rfind("storeset=", 0) == 0 && mgr) {
+            // storeset=INDEX/X/Y/DRAW (test tooling, 2026-12-02): moves one store main-page element (name-list index,
+            // as storeelems) to screen X / Y (+0x14 / +0x24) and sets its drawable byte +0xd1. For trying out a header
+            // button the front page hides (HelpButton, 35) next to the camera and gear.
+            int idx = -1, draw = -1;
+            float x = 0, y = 0;
+            if (sscanf(a.c_str() + 9, "%d/%f/%f/%d", &idx, &x, &y, &draw) == 4 && idx >= 0 && idx < 146) {
+              uint64_t m = 0, tab = 0, e = 0;
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + 91 * 8), 8);
+              if (m && ReadableHere(reinterpret_cast<const void*>(m + 0x1f8), 8)) memcpy(&tab, reinterpret_cast<const void*>(m + 0x1f8), 8);
+              if (tab && ReadableHere(reinterpret_cast<const void*>(tab + 8 * idx), 8)) memcpy(&e, reinterpret_cast<const void*>(tab + 8 * idx), 8);
+              if (e && ReadableHere(reinterpret_cast<const void*>(e), 0xe0)) {
+                *reinterpret_cast<float*>(e + 0x14) = x;
+                *reinterpret_cast<float*>(e + 0x24) = y;
+                *reinterpret_cast<uint8_t*>(e + 0xd1) = static_cast<uint8_t>(draw);
+                fprintf(stderr, "[storeset] element %d %#llx: x %.0f y %.0f draw %d\n", idx, (unsigned long long)e, x, y, draw);
+              } else {
+                fprintf(stderr, "[storeset] element %d: no store element\n", idx);
+              }
             }
             return true;
           }

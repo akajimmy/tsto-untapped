@@ -34,6 +34,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <tlhelp32.h>
 #include <malloc.h>
 #include <dbghelp.h>
 #endif
@@ -1519,6 +1520,52 @@ bool ArmHwWatch(const uint64_t* addr, const int* len, int n) {
   }
   ResumeThread(g_guest_thread);
   return ok;
+}
+
+// ARC_HWWATCH_ALL=1 (local, 2026-12-01): the same watches on every other thread of the process too, including
+// ones created later (called every few frames; each thread is armed once). The game's network work runs on its
+// own threads, which the guest-thread watch never sees. ARC_HWWATCH_WRITE=1 breaks on writes only.
+uint64_t g_hw_all_addr[4];
+int g_hw_all_len[4];
+int g_hw_all_n = 0;
+void ArmHwWatchOtherThreads() {
+  if (!g_hw_all_n) return;
+  static std::set<DWORD> armed;
+  static const bool write_only = getenv("ARC_HWWATCH_WRITE") != nullptr;
+  const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
+  const DWORD guest = g_guest_thread ? GetThreadId(g_guest_thread) : 0;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
+  THREADENTRY32 te;
+  te.dwSize = sizeof te;
+  for (BOOL more = Thread32First(snap, &te); more; more = Thread32Next(snap, &te)) {
+    if (te.th32OwnerProcessID != pid || te.th32ThreadID == self) continue;
+    if (te.th32ThreadID == guest && !write_only) continue;  // already armed by ArmHwWatch
+    if (armed.count(te.th32ThreadID)) continue;
+    HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, te.th32ThreadID);
+    if (!th) continue;
+    if (SuspendThread(th) != static_cast<DWORD>(-1)) {
+      CONTEXT cx;
+      memset(&cx, 0, sizeof cx);
+      cx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+      if (GetThreadContext(th, &cx)) {
+        DWORD64 dr7 = 0;
+        DWORD64* const regs[4] = {&cx.Dr0, &cx.Dr1, &cx.Dr2, &cx.Dr3};
+        for (int i = 0; i < g_hw_all_n && i < 4; ++i) {
+          *regs[i] = g_hw_all_addr[i];
+          const DWORD64 lenbits = g_hw_all_len[i] == 8 ? 2 : g_hw_all_len[i] == 4 ? 3 : g_hw_all_len[i] == 2 ? 1 : 0;
+          dr7 |= 1ull << (i * 2);
+          dr7 |= (write_only ? 1ull : 3ull) << (16 + i * 4);
+          dr7 |= lenbits << (18 + i * 4);
+        }
+        cx.Dr7 = dr7;
+        if (SetThreadContext(th, &cx)) armed.insert(te.th32ThreadID);
+      }
+      ResumeThread(th);
+    }
+    CloseHandle(th);
+  }
+  CloseHandle(snap);
 }
 
 // New watch locations since the last call, one line each, in the form logsum.py symbolizes.
@@ -3925,6 +3972,10 @@ int main(int argc, char** argv) {
               }
             }
             const bool armed = n && ArmHwWatch(addr, len, n);
+            if (armed && getenv("ARC_HWWATCH_ALL")) {
+              for (int k = 0; k < n && k < 4; ++k) { g_hw_all_addr[k] = addr[k]; g_hw_all_len[k] = len[k]; }
+              g_hw_all_n = n;
+            }
             for (int i = 0; i < n; ++i)
               fprintf(stderr, "[hwwatch] watch %d: %#llx, %d bytes, read or write -- %s\n", i,
                       static_cast<unsigned long long>(addr[i]), len[i], armed ? "armed" : "NOT armed");
@@ -4682,6 +4733,7 @@ int main(int argc, char** argv) {
       }();
       arc::ShimNoteFrame(frames);
 #if defined(_WIN32)
+      if (g_hw_all_n && frames % 5 == 0) ArmHwWatchOtherThreads();
       ReportHwWatch();  // new ARC_HWWATCH locations from the previous frame (nothing when not armed)
 #endif
       // With ARC_FN_CENSUS set, count guest function entries per frame and print the busiest after a slow frame.

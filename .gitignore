@@ -94,3 +94,7 @@ profiles/current.txt
 
 # MuMu capture: local CA keys and logs (2026-12-01)
 mumucap/
+
+# The game init text built from the APK manifest (game data, 2026-12-01)
+init-meta*.txt
+_deps/

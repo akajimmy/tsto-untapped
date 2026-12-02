@@ -38,6 +38,21 @@ if ($p.Contains("AppVersion") -and $p.AppVersion) { $envs.ARC_APP_VERSION = $p.A
 # Any key spelled ARC_... is passed to the game as that environment variable (2026-12-01).
 foreach ($k in @($p.Keys)) { if ($k -like 'ARC_*') { $envs[$k] = $p[$k] } }
 if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PROBE = "1"; $envs.ARC_TRACE_PLAYERID = "1" }
+# Port settings (2026-12-01): settings.ini beside this script, "Key = yes / no" lines, the same for every server
+# profile. A missing file or key leaves the port's own default.
+$settings = @{}
+if (Test-Path "$T\settings.ini") {
+    foreach ($line in Get-Content "$T\settings.ini") {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith("#")) { continue }
+        $i = $t.IndexOf("=")
+        if ($i -gt 0) { $settings[$t.Substring(0, $i).Trim()] = $t.Substring($i + 1).Trim() }
+    }
+}
+# ShrinkIndicatorsWithZoom: the icons over buildings and characters shrink as you zoom out (ARC_INDICATOR_SCALE).
+if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
+    $envs.ARC_INDICATOR_SCALE = $(if ($settings.ShrinkIndicatorsWithZoom -eq "no") { "0" } else { "1" })
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

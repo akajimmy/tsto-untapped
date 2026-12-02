@@ -3866,8 +3866,24 @@ int main(int argc, char** argv) {
       {
         static const char* const fr_s = getenv("ARC_FONT_REBUILD_AFTER_LOAD");
         static bool fr_done = !(fr_s && *fr_s && *fr_s != '0');
-        if (alive && !fr_done && arc::ShimLoadCompleted()) {
-          fr_done = true;
+        // Also right after each DLCTask (local, 2026-12-01; ARC_FONT_REBUILD_AFTER_DLC=0 turns it off): the
+        // remount happens at the first DLCTask, before the title screen, so text drawn in a new font size before
+        // the town load (title play bar, login screens, dialog buttons) read 0 bytes and drew nothing.
+        static const bool after_dlc = [] {
+          const char* e = getenv("ARC_FONT_REBUILD_AFTER_DLC");
+          return !(e && *e == '0');
+        }();
+        static bool in_dlc = false;
+        bool dlc_ended = false;
+        if (after_dlc && fr_s && *fr_s && *fr_s != '0') {
+          char st[64];
+          arc::ShimCurrentStage(st, sizeof st);
+          const bool now_dlc = strcmp(st, "DLCTask") == 0;
+          if (in_dlc && !now_dlc) dlc_ended = true;
+          in_dlc = now_dlc;
+        }
+        if (alive && ((!fr_done && arc::ShimLoadCompleted()) || dlc_ended)) {
+          if (arc::ShimLoadCompleted()) fr_done = true;
           auto plain = [&](uint64_t off, uint64_t x0, bool* ok) -> uint64_t {
             ctx.sp = stack_top;
             memset(ctx.x, 0, sizeof(ctx.x));
@@ -3902,7 +3918,8 @@ int main(int argc, char** argv) {
           if (ok) plain(0x9d5738, x, &ok);
           const uint64_t y = ok ? plain(0xe955ec, 0, &ok) : 0;
           if (ok) plain(0xa603bc, y, &ok);
-          fprintf(stderr, "[boot] font rebuild after load at frame %ld: %s\n", frames, ok ? "done" : "FAILED");
+          fprintf(stderr, "[boot] font rebuild (%s) at frame %ld: %s\n", dlc_ended ? "after DLCTask" : "after load",
+                  frames, ok ? "done" : "FAILED");
           if (!ok) alive = false;
         }
       }

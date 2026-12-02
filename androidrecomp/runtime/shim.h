@@ -120,6 +120,8 @@ void ShimConsoleLine(const char* fmt, ...);
 void ShimAudioReport(FILE* out);  // per-source gain / voice volume / state, for telemetry
 
 uint64_t ShimResolvePosix(const char* name);
+// The host stream behind a guest FILE* (the guest's standard streams map to stderr / stdin).
+FILE* ShimHostStream(void* stream);
 size_t ShimPosixCount();
 
 // Functions taking the guest's own va_list, which is a structure with

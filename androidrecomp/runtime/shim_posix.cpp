@@ -852,6 +852,14 @@ const Entry kTable[] = {
 
 }  // namespace
 
+// The host stream for a guest FILE* (local, 2026-12-01): the guest's three standard streams go to stderr (stdin
+// to stdin), anything else is a stream fopen handed out. For the formatted-output natives in shim_varargs.cpp,
+// which used to send everything to stderr whatever stream they were given.
+FILE* ShimHostStream(void* f) {
+  if (!f) return stderr;
+  return Stream(static_cast<FILE*>(f));
+}
+
 uint64_t ShimMonotonicMillis() {
   return static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(

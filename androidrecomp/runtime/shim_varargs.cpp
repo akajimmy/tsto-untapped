@@ -215,18 +215,24 @@ int VsnprintfChk(char* out, uint64_t cap, int, uint64_t, const char* fmt,
   return Vsnprintf(out, cap, fmt, ap);
 }
 
+// The stream formatted output goes to (local, 2026-12-01). fprintf and vfprintf used to print everything to
+// stderr, on the view that no guest FILE* was worth honouring -- but the game saves its login records
+// (cachedTntUser, CachedAnonymousUser, cacheduserinfo) with fprintf on a file it has just opened, so every one of
+// them was written empty and the XML went to the log. ARC_FPRINTF_STDERR=1 restores the old behaviour.
+FILE* FormattedOutputStream(void* stream) {
+  static const bool old_way = getenv("ARC_FPRINTF_STDERR") != nullptr;
+  return old_way ? stderr : ShimHostStream(stream);
+}
+
 int Vfprintf(void* stream, const char* fmt, GuestVaList* ap) {
   GuestVaList probe = *ap;
   Sink measure{nullptr, 0, 0};
   const int n = FormatInto(measure, fmt, &probe);
-  (void)stream;
-  // Streams route to stderr the same way the logging shim does; there is no
-  // guest FILE* worth honouring here.
   char* buffer = static_cast<char*>(malloc(static_cast<size_t>(n) + 1));
   if (!buffer) return n;
   Sink sink{buffer, static_cast<size_t>(n) + 1, 0};
   FormatInto(sink, fmt, ap);
-  fputs(buffer, stderr);
+  fputs(buffer, FormattedOutputStream(stream));
   free(buffer);
   return n;
 }
@@ -309,7 +315,7 @@ void FprintfCtx(Arm64Ctx* c) {
   int n = 0;
   char* text = FormatAlloc(reinterpret_cast<const char*>(c->x[1]), &ap, &n);
   if (text) {
-    fputs(text, stderr);
+    fputs(text, FormattedOutputStream(reinterpret_cast<void*>(c->x[0])));
     free(text);
   }
   c->x[0] = static_cast<uint64_t>(n);

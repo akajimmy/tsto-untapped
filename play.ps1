@@ -94,3 +94,7 @@ $prev = [IO.Path]::ChangeExtension($log, $null).TrimEnd(".") + "-prev.log"
 if (Test-Path $log) { Move-Item -Force $log $prev }
 Write-Host "starting the game (log: $($p.Log))..."
 & cmd /c "`"$T\run-tsto.bat`" > `"$log`" 2>&1"
+# The game's own exit code (0 closed normally, 2 a fault), for Tapped Out.exe to report (2026-12-01).
+$code = $LASTEXITCODE
+Write-Host "the game ended (exit $code)"
+exit $code

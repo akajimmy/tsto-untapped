@@ -1,5 +1,7 @@
-THE SIMPSONS: TAPPED OUT on Windows (a native port, test copy)
-==============================================================
+THE SIMPSONS: TAPPED OUT: CLICKED ON
+====================================
+
+Tapped Out, running natively on Windows (a test copy).
 
 This is a test build of Tapped Out running natively on Windows, connected to the
 Project Springfield community server. You play with your own Project Springfield
@@ -17,15 +19,17 @@ WHAT YOU NEED
 SETTING IT UP
 -------------
 1. Before unzipping: right-click the zip, choose Properties, tick "Unblock" at the
-   bottom if it is there, and press OK. (Windows otherwise marks every file as
-   downloaded from the internet.)
+   bottom if it is there, and press OK. Otherwise Windows marks every file as
+   downloaded from the internet and may warn about the two programs.
 2. Unzip it anywhere you like, for example C:\Games\TappedOut. Any folder works,
    including one with spaces in its name.
-3. Double-click "Play Tapped Out.cmd" in the TappedOut folder.
+3. Double-click "Tapped Out.exe" to play.
 
-A black console window opens first and shows the loading steps; the game window
-opens beside it. Leave the console open. It closes by itself when the game does.
-The first start takes a little longer than later ones.
+If Windows still shows "Windows protected your PC", press "More info" and then
+"Run anyway". The programs are not signed; that is all the warning means.
+
+The game window takes a few seconds to appear, and the first start takes a
+little longer than later ones. Keep everything in the app folder where it is.
 
 
 SIGNING IN
@@ -49,22 +53,24 @@ CONTROLS
 
 SETTINGS
 --------
-settings.ini in the TappedOut folder (open it with Notepad). Close the game,
-change a line, start the game again.
-- ShrinkIndicatorsWithZoom = yes or no
-- Font = helvetica or game
+"Tapped Out Settings.exe": whether the icons over buildings shrink as you zoom
+out, and the font. Changes apply the next time the game starts; "Save and play"
+saves and starts it.
 
 
 IF SOMETHING GOES WRONG
 -----------------------
-Please send back these two files from the TappedOut folder, plus a screenshot
-of what you saw:
+If the game stops with an error, a message says so and offers to open the
+folder with the log. You can also open it any time with "Show log" in
+Tapped Out Settings.exe.
+
+Please send back these files from that folder (app), plus a screenshot of what
+you saw:
 - _springfield.log (the latest run)
 - _springfield-prev.log (the run before it)
+- _launcher.log
 
 They record what the game did. They do not contain your email address or the
 login code, but they do contain your account id and a temporary sign-in token
 (it expires within a day), so only send them to the person who gave you this
 copy, and preferably after you have closed the game.
-
-If the console window shows an error and stays open, a screenshot of it helps.

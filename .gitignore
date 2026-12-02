@@ -100,3 +100,7 @@ init-meta*.txt
 _deps/
 # The window icon, made from the APK by tools/make_icon.py (game art, 2026-12-01)
 tsto.ico
+# The two launcher programs, built by launcher\build.cmd with the game icon embedded (2026-12-01)
+Tapped Out.exe
+Tapped Out Settings.exe
+_launcher.log

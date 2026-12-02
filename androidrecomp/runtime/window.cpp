@@ -358,7 +358,12 @@ bool Window::PumpEvents() {
         // Never while a real button is held: the engine has one finger, and
         // the drag already in progress is the one the player is making.
         if (down_) break;
-        if (wheel_zoom_ && !wheel_active_) {
+        // Over a town panel with a list (the task sidebar, a character's or building's job panel; the host passes
+        // their screen areas, SetWheelScrollAreas) the wheel scrolls it like anywhere else with a list.
+        int over_x = 0, over_y = 0;
+        SDL_GetMouseState(&over_x, &over_y);
+        const bool over_list = wheel_zoom_ && InScrollArea(over_x, over_y);
+        if (wheel_zoom_ && !wheel_active_ && !over_list) {
           // Zoom: wheel away from the user spreads the fingers (zoom in), towards pinches them (zoom out).
           // Nothing towards a limit the zoom is already at.
           if ((e.wheel.y > 0 && zoom_limit_ > 0) || (e.wheel.y < 0 && zoom_limit_ < 0)) break;
@@ -608,7 +613,8 @@ bool Window::Apply(const std::string& action) {
     SDL_Event ev{};
     ev.type = SDL_MOUSEWHEEL;
     ev.wheel.y = notches;
-    if (wheel_zoom_) {
+    const bool over_list = wheel_zoom_ && InScrollArea(wx, wy);
+    if (wheel_zoom_ && !over_list) {
       if ((notches > 0 && zoom_limit_ > 0) || (notches < 0 && zoom_limit_ < 0)) {
         fprintf(stderr, "[window] +%.1fs script: wheel %d dropped, the zoom is at its %s limit\n",
                 ShimSecondsSinceLaunch(), notches, notches > 0 ? "zoom-in" : "zoom-out");
@@ -628,7 +634,7 @@ bool Window::Apply(const std::string& action) {
       wheel_pending_ += notches * kWheelNotch;
     }
     fprintf(stderr, "[window] +%.1fs script: wheel %d at %d,%d (%s)\n", ShimSecondsSinceLaunch(), notches, wx, wy,
-            wheel_zoom_ ? "zoom" : "scroll");
+            wheel_zoom_ && !over_list ? "zoom" : (wheel_store_ ? "store" : "scroll"));
     return true;
   }
   const char* hidden = getenv("ARC_HIDDEN_WINDOW");

@@ -919,6 +919,53 @@ static uint64_t StoreElem(uint64_t menu, int idx) {
 }
 static uint64_t g_sort_button = 0;  // the borrowed X while it is ours (a camera page is showing), else 0
 
+// The screen area a menu draws (local, 2026-12-02): the union of its drawn pictures and buttons (type flags +0xb0
+// 0x8 / 0x24, drawable +0xd1, screen x / y +0x14 / +0x24, width / height as ints +0xb8 / +0xbc), found through the
+// element tree (root menu +0x10, children list at +0xe0: begin, end). A button's own pictures (+0x138) hold offsets
+// inside it and are not walked. False when nothing is drawn.
+bool MenuDrawnArea(uint64_t base, uint64_t menu, std::array<int, 4>* out) {
+  int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), n = 0;
+  auto rd8 = [](uint64_t at, uint64_t* v) {
+    if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
+    memcpy(v, reinterpret_cast<const void*>(at), 8);
+    return true;
+  };
+  // Positions are relative to the parent container (run wl3: menu 19's raw values fell outside its panel), so the
+  // walk adds them up.
+  std::function<void(uint64_t, int, float, float)> walk = [&](uint64_t node, int depth, float px, float py) {
+    uint64_t vt = 0;
+    if (depth > 20 || !rd8(node, &vt) || vt < base + 0x1900000 || vt > base + 0x1b10000) return;
+    if (!ReadableHere(reinterpret_cast<const void*>(node), 0xe8)) return;
+    const uint32_t flags = *reinterpret_cast<const uint32_t*>(node + 0xb0);
+    const uint8_t drawn = *reinterpret_cast<const uint8_t*>(node + 0xd1);
+    const float ax = px + *reinterpret_cast<const float*>(node + 0x14), ay = py + *reinterpret_cast<const float*>(node + 0x24);
+    if (!drawn && depth > 0) return;  // a hidden container hides what is in it
+    if ((flags == 0x8 || flags == 0x24) && drawn) {
+      const float x = ax, y = ay;
+      const int w = *reinterpret_cast<const int32_t*>(node + 0xb8), h = *reinterpret_cast<const int32_t*>(node + 0xbc);
+      if (w > 0 && h > 0 && w < 4000 && h < 4000 && x > -4000 && x < 8000 && y > -4000 && y < 8000) {
+        x0 = std::min(x0, static_cast<int>(x));
+        y0 = std::min(y0, static_cast<int>(y));
+        x1 = std::max(x1, static_cast<int>(x) + w);
+        y1 = std::max(y1, static_cast<int>(y) + h);
+        ++n;
+      }
+    }
+    uint64_t list = 0, b = 0, e = 0;
+    if (!rd8(node + 0xe0, &list) || !list || !rd8(list, &b) || !rd8(list + 8, &e)) return;
+    if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return;
+    for (uint64_t p = b; p < e; p += 8) {
+      uint64_t child = 0;
+      if (rd8(p, &child)) walk(child, depth + 1, ax, ay);
+    }
+  };
+  uint64_t root = 0;
+  if (rd8(menu + 0x10, &root)) walk(root, 0, 0.0f, 0.0f);
+  if (!n) return false;
+  *out = {x0, y0, x1, y1};
+  return true;
+}
+
 void StoreMenuBuildOverride(Arm64Ctx* c, uint64_t target) {
   const uint64_t menu = c->x[0];
   const uint64_t base = c->image_base;
@@ -3650,6 +3697,32 @@ int main(int argc, char** argv) {
           town = hud && !other;
         }
         window.SetWheelZoom(town);
+        // Lists inside the town's own panels (local, 2026-12-02, Nick: the wheel must scroll the task list and a
+        // character's list of jobs). The task sidebar (menu 3, CustomHUDSidebar) and a selected character's or
+        // building's panel (menu 19, eMenu_Status) count as town for the zoom; over them the wheel now scrolls
+        // (the window's drag, as in every other list). Their areas are measured each frame from what they draw.
+        {
+          std::vector<std::array<int, 4>> areas;
+          if (town && mgr) {
+            for (int id : {3, 19}) {
+              const uint64_t menu = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + id * 8);
+              if (!menu || !*reinterpret_cast<const uint8_t*>(menu + 0xa5)) continue;
+              std::array<int, 4> r;
+              if (MenuDrawnArea(ctx.image_base, menu, &r)) areas.push_back(r);
+            }
+          }
+          static std::vector<std::array<int, 4>> last_areas{{-1, -1, -1, -1}};
+          if (areas != last_areas) {
+            last_areas = areas;
+            static int said = 0;
+            if (said++ < 60) {
+              fprintf(stderr, "[wheel] list areas:");
+              for (const auto& a : areas) fprintf(stderr, " %d,%d-%d,%d", a[0], a[1], a[2], a[3]);
+              fprintf(stderr, "%s\n", areas.empty() ? " none" : "");
+            }
+          }
+          window.SetWheelScrollAreas(areas);
+        }
         // Kwik-E-Mart without the wait (local, 2026-11-30, Nick: "cut out all the logic of checking the store").
         // The store's show_category (0x8f0d28) starts a fetch of the Google Play item catalogue on the MTX
         // purchase controller (global 0x1adf388) with 0xd8fb50, which shows "Retrieving items...." and waits
@@ -3765,6 +3838,82 @@ int main(int argc, char** argv) {
                   ReportFrames();
                   ReportRegisters(&ctx);
                   alive = false;
+                }
+              }
+              // Zoom memory (local, 2026-12-02, Nick: "current zoom should persist between sessions"). In his own
+              // town (the HUD, menu 2, showing and no friend HUD, menu 4) the zoom is written to view.ini when it
+              // changed, checked once a second, so it survives a crash too. Each new town camera (the town load, or
+              // back from a friend's town) gets the saved zoom through the game's zoom routine, ARC_ZOOM_RESTORE_FRAMES
+              // (default 90) frames after it appears in his own town, past the camera's own start-up (a zoom set in the
+              // first second after the load was undone, run zb2). File: ARC_VIEW_STATE, else view.ini beside
+              // ARC_WINDOW_STATE; never in a hidden test window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off.
+              {
+                static const std::string vpath = [] {
+                  const char* v = getenv("ARC_VIEW_STATE");
+                  if (v && *v) return std::string(v);
+                  const char* off = getenv("ARC_ZOOM_MEMORY");
+                  const char* hid = getenv("ARC_HIDDEN_WINDOW");
+                  const char* w = getenv("ARC_WINDOW_STATE");
+                  if ((off && *off == '0') || (hid && *hid == '1') || !w || !*w) return std::string();
+                  std::string p(w);
+                  const size_t slash = p.find_last_of("\\/");
+                  return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) + "view.ini";
+                }();
+                static float saved = [] {
+                  float v = 0;
+                  if (vpath.empty()) return v;
+                  if (FILE* f = fopen(vpath.c_str(), "rb")) {
+                    char line[128];
+                    while (fgets(line, sizeof line, f))
+                      if (sscanf(line, " zoom = %f", &v) == 1) break;
+                    fclose(f);
+                  }
+                  fprintf(stderr, "[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
+                  return v;
+                }();
+                static uint64_t seen_cam = 0;
+                static long since = 0;
+                static bool applied = true;
+                static const long wait_frames =
+                    getenv("ARC_ZOOM_RESTORE_FRAMES") ? atol(getenv("ARC_ZOOM_RESTORE_FRAMES")) : 90;
+                if (!vpath.empty()) {
+                  bool own = false;
+                  uint64_t m2 = 0, m4 = 0;
+                  if (mgr) {
+                    m2 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 2 * 8);
+                    m4 = *reinterpret_cast<const uint64_t*>(mgr + 0x80 + 4 * 8);
+                    own = m2 && *reinterpret_cast<const uint8_t*>(m2 + 0xa5) &&
+                          !(m4 && *reinterpret_cast<const uint8_t*>(m4 + 0xa5));
+                  }
+                  if (cam != seen_cam) {
+                    seen_cam = cam;
+                    since = 0;
+                    applied = false;
+                  }
+                  if (own && !applied && ++since >= wait_frames) {
+                    applied = true;
+                    if (saved >= zmin && saved <= zmax && fabsf(saved - z) > 0.001f) {
+                      z = saved;
+                      *reinterpret_cast<float*>(cam + 0x84) = z;
+                      ctx.sp = stack_top;
+                      memset(ctx.x, 0, sizeof(ctx.x));
+                      arc_s_w(&ctx, 0, z);
+                      EntryCall rc{};
+                      call_guest(ctx.image_base + 0x71bc4c, &rc);
+                      fprintf(stderr, "[zoom] restored saved zoom %.3f: %s\n", z, rc.rc == 0 ? "done" : "FAILED");
+                    }
+                  } else if (own && applied && (frames % 60) == 0 && fabsf(z - saved) > 0.001f) {
+                    const std::string tmp = vpath + ".tmp";
+                    if (FILE* f = fopen(tmp.c_str(), "wb")) {
+                      fprintf(f, "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);
+                      fclose(f);
+                      if (MoveFileExA(tmp.c_str(), vpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        static int said = 0;
+                        if (said++ < 20) fprintf(stderr, "[zoom] saved zoom %.3f\n", z);
+                        saved = z;
+                      }
+                    }
+                  }
                 }
               }
               if (z <= zmin + 0.001f) at = -1;

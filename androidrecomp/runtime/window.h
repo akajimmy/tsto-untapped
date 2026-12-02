@@ -11,8 +11,10 @@
 // it does on Android.
 #pragma once
 
+#include <array>
 #include <deque>
 #include <string>
+#include <vector>
 
 namespace arc {
 
@@ -45,6 +47,14 @@ class Window {
   // between. Wheel notches towards a limit the zoom is already at are dropped, and a pinch in progress stops
   // there: past the limit the game would take the two fingers' moves as a pan.
   void SetZoomLimit(int at) { zoom_limit_ = at; }
+  // Screen areas (x0, y0, x1, y1, window pixels) where the wheel scrolls even in the town (local, 2026-12-02, Nick:
+  // the task list and a character's job list must scroll): the host passes them each frame from the open panels.
+  void SetWheelScrollAreas(const std::vector<std::array<int, 4>>& areas) { scroll_areas_ = areas; }
+  bool InScrollArea(int x, int y) const {
+    for (const auto& a : scroll_areas_)
+      if (x >= a[0] && x < a[2] && y >= a[1] && y < a[3]) return true;
+    return false;
+  }
   // WASD (and the arrow keys) held right now, for panning the town (local, 2026-12-02): dx -1 left / +1 right,
   // dy -1 up / +1 down. Nothing while text entry is on or the window is not focused.
   void PanKeys(int* dx, int* dy) const;
@@ -156,6 +166,7 @@ class Window {
   // across a few frames, then lifted -- spread out for the same reason as the drag above.
   bool wheel_zoom_ = false;
   int zoom_limit_ = 0;
+  std::vector<std::array<int, 4>> scroll_areas_;
   int back_requests_ = 0;
   int zoom_notches_ = 0;
   bool wheel_store_ = false;

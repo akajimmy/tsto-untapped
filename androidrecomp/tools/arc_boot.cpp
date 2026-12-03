@@ -3615,7 +3615,22 @@ int main(int argc, char** argv) {
           if (p.kind == arc::Window::Pointer::Down && (video_flags & 1)) video_end(true, "skipped by a click");
           continue;
         }
-        if (mouse_to_ui(p)) continue;
+        if (mouse_to_ui(p)) {
+          // Keep the HUD up as a touch does (Nick, 2026-12-03: the task list and buttons vanished soon after mouse
+          // use, even right after closing a window). HUDHandler_Update 0x1255858 hides them once 10 s pass since
+          // the time at [0x1ae0218] +0x70; the touch path stamps it, but a press here goes straight to the UI. So
+          // stamp it with the game's own routine 0x123ec74 (what GameState_Enter calls), on presses and releases.
+          static const bool keep_alive = [] { const char* v = getenv("ARC_MOUSE_HUD_KEEPALIVE"); return !(v && *v == '0'); }();
+          if (keep_alive && p.kind != arc::Window::Pointer::Move) {
+            if (const uint64_t input_time = ui_rd8(ctx.image_base + 0x1ae0218)) {
+              ui_guest(ctx.image_base + 0x123ec74, {input_time});
+              static long stamps = 0;
+              if (++stamps <= 3)
+                fprintf(stderr, "[mouseui] frame %ld: input time stamped (HUD keep-alive)\n", frames);
+            }
+          }
+          continue;
+        }
         const uint64_t x = static_cast<uint32_t>(p.x);
         const uint64_t y = static_cast<uint32_t>(p.y);
         const uint64_t fx = static_cast<uint32_t>(p.from_x);
@@ -4956,6 +4971,46 @@ int main(int argc, char** argv) {
             // each "/" a pointer read; e.g. peek=1adfb90/b8/0:100 is the town camera object.
             ReportPeek(ctx.image_base, a.substr(5));
             fflush(stdout);
+            return true;
+          }
+          if (a.rfind("menudump=", 0) == 0 && mgr) {
+            // menudump=ID[:HEXOFF[:HEXLEN]] (tests, 2026-12-03, HUD fading): the menu object's bytes (default
+            // 0..0x200) as 32-bit words, for diffing a menu between two frames; "watch" after it arms a hardware
+            // watch on the 4 bytes at HEXOFF.
+            int id = 0;
+            unsigned off = 0, len = 0x200;
+            sscanf(a.c_str() + 9, "%d:%x:%x", &id, &off, &len);
+            // ID -1 = the menu manager itself; -2 = menu 2's provider (the HUD handler).
+            uint64_t m = 0;
+            if (id == -1) {
+              m = mgr;
+            } else if (id == -2) {
+              uint64_t m2 = 0;
+              memcpy(&m2, reinterpret_cast<const void*>(mgr + 0x80 + 2 * 8), 8);
+              if (m2) memcpy(&m, reinterpret_cast<const void*>(m2 + 0x28), 8);
+            } else {
+              memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            }
+            if (!m || !ReadableHere(reinterpret_cast<const void*>(m + off), len)) {
+              fprintf(stderr, "[script] menudump %d: no menu\n", id);
+              return true;
+            }
+            std::string line;
+            char buf[48];
+            for (unsigned i = 0; i < len; i += 4) {
+              uint32_t w = 0;
+              memcpy(&w, reinterpret_cast<const void*>(m + off + i), 4);
+              snprintf(buf, sizeof buf, " %x=%08x", off + i, w);
+              line += buf;
+            }
+            fprintf(stderr, "[menudump] frame %ld menu %d %#llx:%s\n", frames, id, static_cast<unsigned long long>(m),
+                    line.c_str());
+            if (a.find("watch") != std::string::npos) {
+              const uint64_t at[1] = {m + off};
+              const int wl[1] = {4};
+              fprintf(stderr, "[script] menudump watch %#llx: %s\n", static_cast<unsigned long long>(at[0]),
+                      ArmHwWatch(at, wl, 1) ? "armed" : "FAILED");
+            }
             return true;
           }
           if (a.rfind("menuinfo=", 0) == 0 && mgr) {

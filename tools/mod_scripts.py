@@ -289,9 +289,22 @@ def main():
         print(__doc__)
         return 2
     out_root = args[0]
-    scripts = glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*"))
+    # The server delivers new gamescripts revisions (r3695899304 arrived 2026-12-02 and the game loaded it, so the
+    # overlay of the old one was ignored: no zoom bar art, no sort button). Every revision present gets a modded copy,
+    # so whichever one the game picks is covered.
+    scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
     menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
-    assert len(scripts) == 1 and len(menu) == 1, (scripts, menu)
+    assert scripts and len(menu) == 1, (scripts, menu)
+    for s in scripts:
+        print(f"modding {os.path.basename(s)}")
+        r = mod_one(s, menu, out_root, store_settings)
+        if r:
+            return r
+    return 0
+
+
+def mod_one(script_dir, menu, out_root, store_settings):
+    scripts = [script_dir]
     zin = zipfile.ZipFile(os.path.join(scripts[0], "1"))
     hud = mod_mainhud(zin.read("mainhud.mnt").decode("latin-1")).encode("latin-1")
     art = os.path.join(ART, "zoombar.png")

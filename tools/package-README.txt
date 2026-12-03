@@ -1,4 +1,4 @@
-THE SIMPSONS: TAPPED OUT: CLICKED ON
+THE SIMPSONS: TAPPED OUT: UNTAPPED
 ====================================
 
 Tapped Out, running natively on Windows (a test copy).

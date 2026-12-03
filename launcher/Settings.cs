@@ -19,7 +19,7 @@ static class SettingsApp
         if (app == null)
         {
             MessageBox.Show("The game's files were not found (no app\\play.ps1 beside this program).",
-                "The Simpsons: Tapped Out: Clicked On - settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                "The Simpsons: Tapped Out: Untapped - settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         Application.Run(new SettingsForm(app));
@@ -42,7 +42,7 @@ class SettingsForm : Form
     {
         this.app = app;
         ids = Port.Profiles(app);
-        Text = "The Simpsons: Tapped Out: Clicked On - settings";
+        Text = "The Simpsons: Tapped Out: Untapped - settings";
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         Font = new Font("Segoe UI", 10f);
         FormBorderStyle = FormBorderStyle.FixedDialog;

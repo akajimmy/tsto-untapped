@@ -19,13 +19,13 @@ static class Play
         if (app == null)
         {
             MessageBox.Show("The game's files were not found (no app\\play.ps1 beside this program).\n\n" +
-                "Keep Tapped Out.exe in the folder it came in.", "The Simpsons: Tapped Out: Clicked On",
+                "Keep Tapped Out.exe in the folder it came in.", "The Simpsons: Tapped Out: Untapped",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         if (Port.GameRunning(app))
         {
-            MessageBox.Show("The game is already running.", "The Simpsons: Tapped Out: Clicked On",
+            MessageBox.Show("The game is already running.", "The Simpsons: Tapped Out: Untapped",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
@@ -57,7 +57,7 @@ static class Play
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Could not start PowerShell: " + ex.Message, "The Simpsons: Tapped Out: Clicked On",
+            MessageBox.Show("Could not start PowerShell: " + ex.Message, "The Simpsons: Tapped Out: Untapped",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -74,7 +74,7 @@ static class Play
         var answer = MessageBox.Show(
             "The game stopped with an error (code " + code + ").\n\n" + tail +
             "\n\nOpen the folder with the log file? (" + Path.GetFileName(log) + ")",
-            "The Simpsons: Tapped Out: Clicked On", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            "The Simpsons: Tapped Out: Untapped", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
         if (answer == DialogResult.Yes) Port.ShowInExplorer(File.Exists(log) ? log : launcherLog);
         return code;
     }

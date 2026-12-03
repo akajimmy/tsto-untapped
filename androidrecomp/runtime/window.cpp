@@ -157,6 +157,11 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
                                                   GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
       if (icon_big) SendMessageA(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big));
       if (icon_small) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small));
+      // The window class's icons too (2026-12-03): Windows 11's taskbar kept a generic icon with only WM_SETICON
+      // (Nick). The class is SDL's own and holds this one window. The exe's built-in icon (ARC_EXE_ICON in
+      // CMakeLists.txt) gives the class the same icon from the start; this covers a build without it.
+      if (icon_big) SetClassLongPtrA(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(icon_big));
+      if (icon_small) SetClassLongPtrA(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(icon_small));
       fprintf(stderr, "[window] icon %s: %s\n", ico, (icon_big && icon_small) ? "set" : "could not be loaded");
     }
   }

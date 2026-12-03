@@ -136,6 +136,22 @@ if(ARC_LIFTED_DIR)
     # are not exported: without it a fault in this executable can only be
     # reported as an offset. /MAP costs a relink, not a rebuild.
     target_link_options(arc_boot PRIVATE /MAP)
+    # ARC_EXE_ICON (local, 2026-12-03): the .ico built into arc_boot.exe as its first icon. Windows 11's taskbar
+    # showed a generic icon although the window had been sent the icon at runtime (WM_SETICON; the title bar had
+    # it, Nick). SDL gives its window class the exe's first icon (ExtractIconEx), and the taskbar and Explorer use
+    # it. The icon is game art made from the player's APK (tstorecomp tools\make_icon.py, tsto.ico, not in git),
+    # so it is taken from beside this folder at configure time; without the file the exe simply has no icon.
+    set(ARC_EXE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../tsto.ico" CACHE FILEPATH "icon built into arc_boot.exe")
+    if(EXISTS "${ARC_EXE_ICON}")
+      file(TO_NATIVE_PATH "${ARC_EXE_ICON}" _arc_icon_native)
+      string(REPLACE "\\" "\\\\" _arc_icon_native "${_arc_icon_native}")
+      file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/arc_boot_icon.rc" "1 ICON \"${_arc_icon_native}\"\n")
+      target_sources(arc_boot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/arc_boot_icon.rc")
+      set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/arc_boot_icon.rc" APPEND PROPERTY OBJECT_DEPENDS "${ARC_EXE_ICON}")
+      message(STATUS "arc_boot icon: ${ARC_EXE_ICON}")
+    else()
+      message(STATUS "arc_boot icon: none (${ARC_EXE_ICON} not found)")
+    endif()
   else()
     target_compile_options(arc_boot PRIVATE -O0)
   endif()

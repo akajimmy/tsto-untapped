@@ -210,6 +210,11 @@ bool IconBox(uint64_t item, float box[4], int* pictures) {
   *pictures = 0;
   box[0] = box[1] = 1e9f;
   box[2] = box[3] = -1e9f;
+  // Land price tags (type 11, 285 x 105: button, cash picture, price text) keep the game's own tap area, the whole
+  // tag (2026-12-02, Nick: "i can't buy the plot for 9100 to the left of the volcano base, it keeps clicking the
+  // building instead"). Their only picture is the cash pile at the tag's right end, so the icon box missed the
+  // price text and ContainsPointHook refused the game's tap there, which then went to the building behind.
+  if (Get<int32_t>(item + 0x164) == 11) return false;
   const uint64_t list = Ptr(item + 0xe0);
   if (!list || !Readable(list, 16)) return false;
   const uint64_t b = Ptr(list), e = Ptr(list + 8);

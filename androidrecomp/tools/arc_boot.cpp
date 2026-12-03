@@ -3036,6 +3036,18 @@ int main(int argc, char** argv) {
       static const bool touch_clicks = [] { const char* v = getenv("ARC_MOUSE_TOUCH_CLICKS"); return v && *v == '1'; }();
       static MouseUi mui;
       constexpr int kDrag = 8;
+      // Click slop (local, 2026-12-02, Nick: "it's hard to actually click on any task because it interprets any jitter
+      // too easily as a drag"; his log: taps on the quest list at x 70 to 120 became "left drag" pans). In the first
+      // kSlopMs of a press, moving up to kSlop pixels is still a click; after that, or further, past kDrag is a drag.
+      // ARC_CLICK_SLOP / ARC_CLICK_SLOP_MS change them.
+      static const int kSlop = [] { const char* v = getenv("ARC_CLICK_SLOP"); return v ? atoi(v) : 24; }();
+      static const int kSlopMs = [] { const char* v = getenv("ARC_CLICK_SLOP_MS"); return v ? atoi(v) : 250; }();
+      auto drag_past = [&](int x, int y, int* dist, long long* ms) {
+        *dist = std::max(std::abs(x - mui.down_x), std::abs(y - mui.down_y));
+        *ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - mui.down_t).count();
+        if (*dist <= kDrag) return false;
+        return !(*ms < kSlopMs && *dist <= kSlop);
+      };
       auto ui_guest = [&](uint64_t addr, std::initializer_list<uint64_t> args) -> bool {
         ctx.sp = stack_top;
         memset(ctx.x, 0, sizeof(ctx.x));
@@ -3419,6 +3431,7 @@ int main(int argc, char** argv) {
           mui.list = last_hit_popup;
           mui.down_x = q.x;
           mui.down_y = q.y;
+          mui.down_t = std::chrono::steady_clock::now();
           ui_guest(B + 0x13ff4c8, {b, static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y)});
           fprintf(stderr, "[mouseui] press button %#llx id %#x\n", static_cast<unsigned long long>(b), ui_rd4(b + 0x90));
           return true;
@@ -3428,7 +3441,10 @@ int main(int argc, char** argv) {
           // 2026-12-02: "still needs to allow for slight natural jiggle of a couple pixels"), so moves within kDrag
           // of the press point are kept back; the first move past it goes on as a drag from the press point.
           if (mui.still && q.kind == arc::Window::Pointer::Move) {
-            if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+            int dist = 0;
+            long long ms = 0;
+            if (!drag_past(q.x, q.y, &dist, &ms)) return true;
+            fprintf(stderr, "[mouseui] held press moved %d px after %lld ms: drag\n", dist, ms);
             mui.still = false;
             alive = call(moved, {static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y),
                                  static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
@@ -3508,11 +3524,13 @@ int main(int argc, char** argv) {
             alive = call(pressed, {static_cast<uint32_t>(synth.x), static_cast<uint32_t>(synth.y), 0});
             return true;
           }
-          if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+          int dist = 0;
+          long long ms = 0;
+          if (!drag_past(q.x, q.y, &dist, &ms)) return true;
           // A left or right drag: a touch drag from the press point (the town pans). Nick, 2026-12-02, after trying
           // left drags that moved nothing: "need to bring that back feels wrong".
-          fprintf(stderr, "[mouseui] %s drag from %d,%d: touch takes over (pan)\n", mui.pan ? "right" : "left",
-                  mui.down_x, mui.down_y);
+          fprintf(stderr, "[mouseui] %s drag from %d,%d (%d px after %lld ms): touch takes over (pan)\n",
+                  mui.pan ? "right" : "left", mui.down_x, mui.down_y, dist, ms);
           mui.miss = false;
           mui.drag = true;
           const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
@@ -3523,11 +3541,14 @@ int main(int argc, char** argv) {
         if (!mui.button) return false;
         const uint64_t b = mui.button;
         if (q.kind == arc::Window::Pointer::Move) {
-          if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+          int dist = 0;
+          long long ms = 0;
+          if (!drag_past(q.x, q.y, &dist, &ms)) return true;
           // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
           if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
           mui.button = 0;
-          fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);
+          fprintf(stderr, "[mouseui] drag from %d,%d (%d px after %lld ms): button released, touch takes over\n",
+                  mui.down_x, mui.down_y, dist, ms);
           mui.drag = true;
           const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
           alive = call(pressed, {dx, dy, 0});
@@ -4452,11 +4473,12 @@ int main(int argc, char** argv) {
             ind_x = ind_y = -1;
             for (const auto& ib : ind) {
               if (!ib.drawn || (want != "any" && ib.type != atoi(want.c_str()))) continue;
-              if (offset && !ib.icon) continue;
-              const int cx = offset ? static_cast<int>((ib.ix0 + ib.ix1) / 2) + dx
-                                    : static_cast<int>((ib.hx0 + ib.hx1) / 2);
-              const int cy = offset ? static_cast<int>((ib.iy0 + ib.iy1) / 2) + dy
-                                    : static_cast<int>((ib.hy0 + ib.hy1) / 2);
+              // With no icon (land price tags, job done), DX, DY are from the centre of the hit box (the game's box).
+              const bool from_icon = offset && ib.icon;
+              const int cx = from_icon ? static_cast<int>((ib.ix0 + ib.ix1) / 2) + dx
+                                       : static_cast<int>((ib.hx0 + ib.hx1) / 2) + dx;
+              const int cy = from_icon ? static_cast<int>((ib.iy0 + ib.iy1) / 2) + dy
+                                       : static_cast<int>((ib.hy0 + ib.hy1) / 2) + dy;
               if (cx < 0 || cy < 0 || cx >= window.width() || cy >= window.height()) continue;  // off screen
               ind_x = cx;
               ind_y = cy;

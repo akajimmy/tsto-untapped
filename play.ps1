@@ -57,6 +57,8 @@ if (Test-Path "$T\settings.ini") {
 # ShrinkIndicatorsWithZoom: the icons over buildings and characters shrink as you zoom out (ARC_INDICATOR_SCALE).
 # Font: helvetica or game (the cartoon font). Without the key the server decides (ARC_FONT).
 if ($settings.ContainsKey("Font") -and $settings.Font -in @("helvetica", "game")) { $envs.ARC_FONT = $settings.Font }
+# IndicatorClickMargins: "left top right bottom" percents around a floating icon for the mouse (ARC_INDICATOR_HIT_MARGINS).
+if ($settings.ContainsKey("IndicatorClickMargins")) { $envs.ARC_INDICATOR_HIT_MARGINS = $settings.IndicatorClickMargins }
 if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
     $envs.ARC_INDICATOR_SCALE = $(if ($settings.ShrinkIndicatorsWithZoom -eq "no") { "0" } else { "1" })
 }

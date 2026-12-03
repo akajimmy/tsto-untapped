@@ -82,6 +82,10 @@ Window::~Window() { Close(); }
 
 bool Window::Open(const char* title, int width, int height, std::string* err,
                   int major, int minor) {
+  // The click that brings the window back into focus counts as a click (local, 2026-12-02, Nick: "when the game loses
+  // focus and i click back into the window the first click does not register"). SDL drops it by default; his log
+  // showed no mouse press after each "focus gained" for the click that caused it.
+  SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     if (err) *err = SDL_GetError();
     return false;
@@ -227,6 +231,13 @@ bool Window::PumpEvents() {
           resized_ = true;
         } else if (e.window.event == SDL_WINDOWEVENT_CLOSE) {
           open = false;
+        } else if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && down_) {
+          // A button held when focus goes (alt-tab, a click elsewhere) never sends its release to this window; end
+          // the press here so the game is not left holding a finger (local, 2026-12-02: a press with no release
+          // before "focus lost" in Nick's log).
+          down_ = false;
+          pointers_.push_back({Pointer::Up, last_x_, last_y_, last_x_, last_y_, 0, true, down_right_});
+          fprintf(stderr, "[window] focus lost with a button held: released at %d,%d\n", last_x_, last_y_);
         }
         break;
       case SDL_TEXTINPUT:

@@ -217,6 +217,35 @@ void Pan(uint64_t cam, bool town, int kx, int ky) {
   }
 }
 
+// Building culling (2026-12-03, Nick: after zoom bar in then out, buildings missing until a pan; buildings popping out
+// at the screen edge). The game hides a building whose footprint is farther from the camera point than the screen
+// diagonal in town units (0x11dac8c; objects 0x1046cec), re-checked when the camera moves. That diagonal is cached at
+// 0x1adfb88 by 0x71b8f0, which the zoom routine 0x71bc4c calls -- but it measures the screen through the camera as it
+// was drawn last, i.e. at the OLD zoom. Small pinch steps hide that; a jump from 1.5 to 0.3 leaves a diagonal a fifth
+// of the size it should be. So the game's own 0x71b8f0 is run again on the two frames after any zoom change, and once
+// a second (a window resize leaves it stale too). ARC_DIAG_RECACHE=0 turns it off.
+void RecacheDiagonal(float z, long frame) {
+  static const bool on = !SettingOff("ARC_DIAG_RECACHE");
+  if (!on) return;
+  static float last_z = -1;
+  static int pending = 0;
+  if (std::fabs(z - last_z) > 0.0001f) {
+    last_z = z;
+    pending = 2;
+  }
+  if (!pending && (frame % 60) != 0) return;
+  if (pending) --pending;
+  const float before = Ref<float>(At(0x1adfb88));
+  if (!Call(0x71b8f0).ok) return;
+  const float after = Ref<float>(At(0x1adfb88));
+  if (before > 0 && std::fabs(after - before) > before * 0.01f) {
+    static int said = 0;
+    if (said++ < 40)
+      Log("[zoom] screen diagonal recached at zoom %.3f: %.0f -> %.0f town units\n", z, std::sqrt(before),
+          std::sqrt(after));
+  }
+}
+
 }  // namespace
 
 namespace detail {
@@ -263,6 +292,7 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
         }
       }
       z = ZoomMemory(mgr, cam, z, notches, in.frame);
+      RecacheDiagonal(z, in.frame);
       if (z <= zmin + 0.001f) out->zoom_limit = -1;
       else if (z >= zmax - 0.001f) out->zoom_limit = 1;
       Pan(cam, out->town, in.pan_x, in.pan_y);

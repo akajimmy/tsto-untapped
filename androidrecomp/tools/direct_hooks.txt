@@ -6,4 +6,5 @@
 0x99d1b8   # store display-list builder (jumped to from 0x8fd698 in show_category): store sort / filter / hide locked
 0x10544e4  # town object on-screen test (called from the visibility update 0x1046cec): mods\camera.cpp WideCullHook
 0x11dac8c  # building visibility check by distance (called from 0x11410a8): mods\camera.cpp BuildingCullHook (log)
+0x143d298  # runtime art atlas page creation (called from 0xd7e3d8, one per size class): mods\camera.cpp AtlasPageHook
 0xc00400   # CustomStoreMenus page-open (called from show_category 0x8f1238): readable rewrite in mods\store_src.cpp (pilot)

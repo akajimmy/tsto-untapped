@@ -4267,6 +4267,32 @@ int main(int argc, char** argv) {
             }
             return true;
           }
+          if (a.rfind("whatdump", 0) == 0) {
+            // whatdump=XxY (tests, 2026-12-03, pop-outs): remember the building under the point (the game's own pick,
+            // else the movable footprint) and print its first 0x400 bytes as words; whatdump alone prints the
+            // remembered one again (after camera moves), for diffing a building between frames.
+            static uint64_t kept = 0;
+            int wx = 0, wy = 0;
+            if (sscanf(a.c_str(), "whatdump=%dx%d", &wx, &wy) == 2) {
+              const WhatAt w = what_at(wx, wy, false);
+              kept = w.building ? w.building : w.movable;
+            }
+            if (kept && ReadableHere(reinterpret_cast<const void*>(kept), 0x400)) {
+              std::string line;
+              char buf[32];
+              for (int off = 0; off < 0x400; off += 4) {
+                uint32_t v;
+                memcpy(&v, reinterpret_cast<const void*>(kept + off), 4);
+                snprintf(buf, sizeof(buf), " %x=%08x", off, v);
+                line += buf;
+              }
+              fprintf(stderr, "[whatdump] frame %ld building %#llx:%s\n", frames, static_cast<unsigned long long>(kept),
+                      line.c_str());
+            } else {
+              fprintf(stderr, "[whatdump] frame %ld: no building\n", frames);
+            }
+            return true;
+          }
           if (a.rfind("traceframes=", 0) == 0) {
             trace_frames_until = frames + atol(a.c_str() + 12);
             fprintf(stderr, "[trace] frame %ld: full guest trace until frame %ld\n", frames, trace_frames_until);
@@ -4699,6 +4725,40 @@ int main(int argc, char** argv) {
             rd(cam + 0x84, cf + 2, 4);
             fprintf(stderr, "[cull] frame %ld point %.1f,%.1f diag %.0f size %ux%u cam %.1f,%.1f zoom %.3f\n", frames,
                     pt[0], pt[1], diag > 0 ? std::sqrt(diag) : 0.0, wh[1], wh[0], cf[0], cf[1], cf[2]);
+            return true;
+          }
+          if (a.rfind("setzoom=", 0) == 0) {
+            // setzoom=Z (tests, 2026-12-03): the town camera's zoom (+0x84) set directly.
+            uint64_t holder = 0, cam = 0;
+            if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8))
+              memcpy(&holder, reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8);
+            if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8))
+              memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
+            const float z = static_cast<float>(atof(a.c_str() + 8));
+            if (cam && z > 0.05f && z < 5.f && ReadableHere(reinterpret_cast<const void*>(cam + 0x84), 4)) {
+              memcpy(reinterpret_cast<void*>(cam + 0x84), &z, 4);
+              fprintf(stderr, "[script] frame %ld zoom set to %.3f\n", frames, z);
+            }
+            return true;
+          }
+          if (a.rfind("setcam=", 0) == 0 || a.rfind("movecam=", 0) == 0) {
+            // setcam=XxY / movecam=DXxDY (tests, 2026-12-03, Nick's pop-out spots): put the town camera's position
+            // (+0x3c / +0x40) at X,Y, or move it by DX,DY. The game's camera update still clamps it to the town.
+            const bool rel = a[0] == 'm';
+            float vx = 0, vy = 0;
+            uint64_t holder = 0, cam = 0;
+            if (ReadableHere(reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8))
+              memcpy(&holder, reinterpret_cast<const void*>(ctx.image_base + 0x1adfb90), 8);
+            if (holder && ReadableHere(reinterpret_cast<const void*>(holder + 0xb8), 8))
+              memcpy(&cam, reinterpret_cast<const void*>(holder + 0xb8), 8);
+            if (sscanf(a.c_str() + (rel ? 8 : 7), "%fx%f", &vx, &vy) == 2 && cam &&
+                ReadableHere(reinterpret_cast<const void*>(cam + 0x3c), 8)) {
+              float* p = reinterpret_cast<float*>(cam + 0x3c);
+              if (rel) { p[0] += vx; p[1] += vy; } else { p[0] = vx; p[1] = vy; }
+              fprintf(stderr, "[script] frame %ld camera now %.1f,%.1f\n", frames, p[0], p[1]);
+            } else {
+              fprintf(stderr, "[script] %s: camera not found or bad value\n", a.c_str());
+            }
             return true;
           }
           if (a.rfind("pan=", 0) == 0) {

@@ -499,6 +499,7 @@ void ShowVertices(unsigned texture, GLsizei count, GLenum type,
 // ARC_GL_PERFRAME=N (local, 2026-11-30): every N frames, print how many glDrawElements calls the last N
 // frames made, so "when do the draws stop" can be read off one run.
 std::atomic<long> g_draws_since{0};
+std::atomic<long long> g_indices_since{0};
 int PerFrameEvery() {
   static const int n = [] {
     const char* v = getenv("ARC_GL_PERFRAME");
@@ -836,6 +837,7 @@ void BindBuffer(GLenum target, GLuint id) {
 // rngD) whose colour attribute (ubyte x4, stride 16, separate from the stride-20 position / UV array) runs
 // 2 to 5 KB past its allocation into a no-access page. Not yet known: who queues them, and whether the game reads
 // past the same allocation on Android (unconfirmed guess: yes, into readable heap).
+unsigned g_padded = 0;  // attributes pointed at scratch copies for the current draw (bit per index)
 bool ClientDrawOverreads(GLsizei count, GLenum type, const void* indices) {
   static const bool on = [] {
     const char* e = getenv("ARC_GL_CHECK_CLIENT");
@@ -876,6 +878,20 @@ bool ClientDrawOverreads(GLsizei count, GLenum type, const void* indices) {
 #endif
     if (ok) continue;
     static int said = 0;
+    if (said >= 20 && (said & (said - 1)) == 0)
+      fprintf(stderr, "[gl] skipped draws reading past readable memory: %d so far\n", said);
+#if defined(_WIN32)
+    if (said < 3) {
+      for (uintptr_t page = first & ~uintptr_t{0xfff}; page <= last; page += 0x1000) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi));
+        fprintf(stderr, "[gl]   page %#llx: state %#lx protect %#lx base %#llx region size %#llx\n",
+                static_cast<unsigned long long>(page), mbi.State, mbi.Protect,
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mbi.AllocationBase)),
+                static_cast<unsigned long long>(mbi.RegionSize));
+      }
+    }
+#endif
     if (said++ < 20) {
       unsigned tex = 0;
       static auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
@@ -906,14 +922,64 @@ bool ClientDrawOverreads(GLsizei count, GLenum type, const void* indices) {
       for (size_t f = 0; f < nf && f < 12; ++f)
         fprintf(stderr, "[gl]   guest frame %#llx\n", static_cast<unsigned long long>(arc_frame_at(f)));
     }
-    return true;
+    // ARC_GL_PAD_OVERREAD=1 (2026-12-03, experiment, off by default): draw instead of skip. The attribute is copied
+    // to a scratch buffer up to the first unreadable page; each vertex past that repeats the last readable one; the
+    // real pointer is put back after the draw (RestorePadded). Written while chasing Nick's vanishing buildings,
+    // which turned out to be the art atlas limits (mods\camera.cpp RaiseAtlasLimits), so its effect is unseen.
+    static const bool pad = [] {
+      const char* e = getenv("ARC_GL_PAD_OVERREAD");
+      return e && *e == '1';
+    }();
+    if (!pad) return true;
+    uintptr_t readable_end = first;
+#if defined(_WIN32)
+    for (uintptr_t page = first & ~uintptr_t{0xfff}; page <= last; page += 0x1000) {
+      MEMORY_BASIC_INFORMATION mbi{};
+      if (!VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+          (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect)
+        break;
+      readable_end = page + 0x1000;
+    }
+#endif
+    static std::vector<uint8_t> scratch[16];
+    std::vector<uint8_t>& s = scratch[i];
+    s.assign(step * max_index + elem, 0xff);
+    const uint8_t* src = static_cast<const uint8_t*>(a.ptr);
+    long good = -1;
+    for (unsigned v = 0; v <= max_index; ++v) {
+      const uintptr_t at = first + step * v;
+      if (at + elem <= readable_end) {
+        memcpy(s.data() + step * v, src + step * v, elem);
+        good = v;
+      } else if (good >= 0) {
+        memcpy(s.data() + step * v, s.data() + step * good, elem);
+      }
+    }
+    if (auto f = RealAttribPointer()) f(i, a.size, a.type, a.norm, a.stride, s.data());
+    g_padded |= 1u << i;
+    static long padded = 0;
+    if (++padded == 1 || (padded & (padded - 1)) == 0)
+      fprintf(stderr, "[gl] padded %ld overreading draws (attribute %u: %ld of %u vertices readable)\n", padded, i,
+              good + 1, max_index + 1);
   }
   return false;
+}
+
+// Puts back the game's pointers for attributes ClientDrawOverreads pointed at scratch copies.
+void RestorePadded() {
+  if (!g_padded) return;
+  for (GLuint i = 0; i < 16; ++i)
+    if (g_padded & (1u << i)) {
+      const ClientAttrib& a = g_attr[i];
+      if (auto f = RealAttribPointer()) f(i, a.size, a.type, a.norm, a.stride, a.ptr);
+    }
+  g_padded = 0;
 }
 
 void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
   if (IndicesAreUnusable(indices)) return;
   if (ClientDrawOverreads(count, type, indices)) return;
+  struct PadRestore { ~PadRestore() { RestorePadded(); } } pad_restore;
   // Local, 2026-11-30: the bound texture is a glGet, needed only by the diagnostics; the GL entry points are
   // looked up once; errors are checked for the first 3000 draws only (each check is two glGetError calls).
   if (GlDiagnostics()) {
@@ -924,6 +990,7 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) 
     ShowVertices(bound, count, type, indices);
   }
   NoteDraw();
+  g_indices_since += count;
   static auto real = reinterpret_cast<void (*)(GLenum, GLsizei, GLenum, const void*)>(
       Real("glDrawElements"));
   static auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
@@ -1241,8 +1308,8 @@ void Clear(unsigned mask) {
   }
   ++g_frame;
   if (PerFrameEvery() && g_frame % PerFrameEvery() == 0)
-    fprintf(stderr, "[gl] frame %d: %ld draws in the last %d frames\n", g_frame,
-            g_draws_since.exchange(0), PerFrameEvery());
+    fprintf(stderr, "[gl] frame %d: %ld draws, %lld indices in the last %d frames\n", g_frame,
+            g_draws_since.exchange(0), g_indices_since.exchange(0), PerFrameEvery());
   // The function census covers one frame, so it is reported and reset here --
   // at the top of the next one. Reported for the frame named by
   // ARC_GL_TRACE_FRAME, so it lines up with that frame's draw log.

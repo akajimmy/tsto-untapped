@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -262,12 +263,67 @@ void BuildingCullHook(Hooked& h) {
   h.Original();
   if (!b || !Readable(b + 0x26c, 4)) return;
   const float d2 = Get<float>(b + 0x26c), lim = Ref<float>(At(0x1adfb88));
+  // ARC_CULL_TRACE=1 (tests): every change of a building's distance verdict, with the numbers.
+  static const bool trace = [] { const char* v = Setting("ARC_CULL_TRACE"); return v && *v == '1'; }();
+  if (trace) {
+    static std::unordered_map<uint64_t, bool> was;
+    const bool out = d2 > lim;
+    auto it = was.find(b);
+    if (it == was.end() || it->second != out) {
+      if (it != was.end() || out)
+        Log("[culltrace] building %#llx %s by distance: %.0f vs %.0f\n", static_cast<unsigned long long>(b),
+            out ? "HIDDEN" : "shown", std::sqrt(d2), std::sqrt(lim));
+      was[b] = out;
+    }
+  }
   if (!(d2 > lim)) return;
   static long hides = 0;
   ++hides;
   if (hides <= 20 || hides % 200000 == 0)
     Log("[cull] building %#llx hidden by distance: %.0f > %.0f town units (%ld so far)\n",
         static_cast<unsigned long long>(b), std::sqrt(d2), std::sqrt(lim), hides);
+}
+
+// Runtime art atlas pages (2026-12-03, Nick's buildings missing in the middle of the screen at zoom 0.3; static
+// reading, being tested). 0xd7e3d8 makes one page per art size class with 0x143d298(manager, w1 width, w2 height,
+// w3, w4, w5 from the device profile, w6 page number, w7 4, [sp] name): Character 0, Small 1, Medium 2, Large 4,
+// Large Wide 5, Extra large 6, Huge 7. Art is loaded into a page by priority = distance from the screen centre
+// (0x143d3e0); a page with no room takes nothing. Log only: the first pages are made before the mods are installed
+// (run atl1 logged none), so this shows only pages made again later; RaiseAtlasLimits raises the limits of any page.
+void AtlasPageHook(Hooked& h) {
+  Log("[atlas] page %d made: largest image %dx%d, %d textures at first, %d images at most, padding %d\n",
+      static_cast<int>(h.X(6)), static_cast<int>(h.X(1)), static_cast<int>(h.X(2)), static_cast<int>(h.X(3)),
+      static_cast<int>(h.X(4)), static_cast<int>(h.X(5)));
+  h.Original();
+}
+
+// Buildings vanishing anywhere on screen at deep zoom (2026-12-03, Nick: "something pops out on each side" when he
+// moved a tiny bit; reproduced in run pop10 on his town: the fenced building by the power plant is drawn near the
+// screen centre and missing further out, at zoom 0.3 only). Building art is kept in runtime atlas pages, one per
+// size class (manager [0x1ae0118] +0x38 + 8 x class: Character, Small, Medium, -, Large, Large Wide, Extra large,
+// Huge). A page holds images per texture (+0xad0) x textures (limit +0xae4, in use +0xae0); when it is full the
+// least wanted art (priority = distance from the screen centre, 0x143d3e0) loses its place and is not drawn. The
+// limits suit the phone's zoom (0.6 at most); at 0.3 four times the area is on screen and Large Wide was full
+// (10 of 10) in Nick's town. So each page's limit is raised once with the game's own routine 0x1441204(page,
+// images), which sets +0xae4 to at least images / per-texture. Textures are still only made when a page needs one.
+// ARC_ATLAS_MORE = the factor (default 4, 1 = off).
+void RaiseAtlasLimits() {
+  static const float more = SettingFloat("ARC_ATLAS_MORE", 4.f);
+  if (!(more > 1.f && more <= 16.f)) return;
+  static uint64_t done[8] = {};
+  const uint64_t mgr = Ref<uint64_t>(At(0x1ae0118));
+  if (!mgr || !Readable(mgr + 0x38, 0x40)) return;
+  for (int i = 0; i < 8; ++i) {
+    const uint64_t page = Get<uint64_t>(mgr + 0x38 + 8 * i);
+    if (!page || page == done[i] || !Readable(page + 0xac8, 0x40)) continue;
+    done[i] = page;
+    const int per_tex = Get<int32_t>(page + 0xad0), limit = Get<int32_t>(page + 0xae4);
+    if (per_tex <= 0 || limit <= 0) continue;
+    const int want = static_cast<int>(per_tex * limit * more);
+    const bool ok = Call(0x1441204, Regs().X(0, page).X(1, static_cast<uint64_t>(want))).ok;
+    Log("[atlas] page %d: %d images per texture, texture limit %d -> %d (asked for %d images)%s\n", i, per_tex, limit,
+        Get<int32_t>(page + 0xae4), want, ok ? "" : " FAILED");
+  }
 }
 
 // Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
@@ -297,6 +353,7 @@ void InstallCamera() {
   Hook(0x125c32c, HudImageHook);
   Hook(0x10544e4, WideCullHook);
   Hook(0x11dac8c, BuildingCullHook);
+  Hook(0x143d298, AtlasPageHook);
 }
 
 // Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44
@@ -337,6 +394,7 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
       }
       z = ZoomMemory(mgr, cam, z, notches, in.frame);
       RecacheDiagonal(z, in.frame);
+      RaiseAtlasLimits();
       if (z <= zmin + 0.001f) out->zoom_limit = -1;
       else if (z >= zmax - 0.001f) out->zoom_limit = 1;
       Pan(cam, out->town, in.pan_x, in.pan_y);

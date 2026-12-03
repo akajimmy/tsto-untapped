@@ -1656,6 +1656,41 @@ void Handle(size_t index, Arm64Ctx* c) {
         c->x[0] = 0;
         return;
       }
+      // Cutscene videos (local, 2026-12-02; Nick's game sat on a black screen at a quest cutscene). The game calls
+      // ScorpioJavaUtils.displayVideo(String path, int flags) "(Ljava/lang/String;I)V" from 0x12d34c8 through the
+      // varargs wrapper 0xdf1094 (va_list form) with path = name + "." + ext, and stopVideoIfPlaying(boolean) from
+      // 0x12d3928. Both are handed to the host's frame loop, which plays the file and answers through the native
+      // ScorpioJNI.videoCompleteCallback, as the Java does.
+      if (name && strcmp(name, "displayVideo") == 0) {
+        std::string path;
+        int flags = 0;
+        if (va && c->x[3]) {
+          std::vector<unsigned char> cursor(arc::ShimVaListSize());
+          memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+          const uint64_t str = arc::ShimVaNextInt(cursor.data());
+          flags = static_cast<int>(arc::ShimVaNextInt(cursor.data()));
+          const std::vector<uint64_t> args = OwnedArgs(c);
+          if (!args.empty()) path = reinterpret_cast<const char*>(args[0]);
+          (void)str;
+        }
+        fprintf(stderr, "[video] displayVideo(\"%s\", flags %d) (%s form)\n", path.c_str(), flags,
+                va ? "va_list" : "varargs");
+        arc::ShimNoteVideoRequest(path.c_str(), flags);
+        c->x[0] = 0;
+        return;
+      }
+      if (name && strcmp(name, "stopVideoIfPlaying") == 0) {
+        bool completed = true;
+        if (va && c->x[3]) {
+          std::vector<unsigned char> cursor(arc::ShimVaListSize());
+          memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+          completed = (arc::ShimVaNextInt(cursor.data()) & 0xff) != 0;
+        }
+        fprintf(stderr, "[video] stopVideoIfPlaying(%d)\n", completed ? 1 : 0);
+        arc::ShimNoteVideoStop(completed);
+        c->x[0] = 0;
+        return;
+      }
       if (name && va && IsLogMethod(name)) {
         // Every string argument, not just the first. A logger that takes a
         // title and a message puts the title first, so printing one argument

@@ -30,6 +30,7 @@ add_library(androidrecomp STATIC
   runtime/shim_varargs.cpp
   runtime/window.cpp
   runtime/jni_env.cpp
+  runtime/video.cpp
   runtime/arm64_runtime.c
 )
 target_include_directories(androidrecomp PUBLIC runtime)
@@ -40,6 +41,8 @@ endif()
 if(WIN32)
   # xaudio2 + ole32: the OpenAL implementation in shim_audio.cpp (local, 2026-11-30).
   target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32)
+  # Media Foundation: cutscene video decoding in video.cpp (local, 2026-12-02).
+  target_link_libraries(androidrecomp PUBLIC mfplat mfreadwrite mfuuid)
 endif()
 
 # zlib satisfies a dozen imports directly -- Bionic ships stock zlib, so every

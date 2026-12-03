@@ -896,6 +896,37 @@ bool ShimTakeKeyboardRequest(std::string* initial) {
   return true;
 }
 bool ShimTapToContinueSeen() { return g_tap_to_continue.load(); }
+// Cutscene video requests (local, 2026-12-02), from the JNI layer to the host's frame loop.
+std::mutex g_video_mu;
+bool g_video_requested = false, g_video_stop = false, g_video_stop_completed = false;
+std::string g_video_path;
+int g_video_flags = 0;
+void ShimNoteVideoRequest(const char* path, int flags) {
+  std::lock_guard<std::mutex> held(g_video_mu);
+  g_video_requested = true;
+  g_video_path = path ? path : "";
+  g_video_flags = flags;
+}
+bool ShimTakeVideoRequest(std::string* path, int* flags) {
+  std::lock_guard<std::mutex> held(g_video_mu);
+  if (!g_video_requested) return false;
+  g_video_requested = false;
+  if (path) *path = g_video_path;
+  if (flags) *flags = g_video_flags;
+  return true;
+}
+void ShimNoteVideoStop(bool completed) {
+  std::lock_guard<std::mutex> held(g_video_mu);
+  g_video_stop = true;
+  g_video_stop_completed = completed;
+}
+bool ShimTakeVideoStop(bool* completed) {
+  std::lock_guard<std::mutex> held(g_video_mu);
+  if (!g_video_stop) return false;
+  g_video_stop = false;
+  if (completed) *completed = g_video_stop_completed;
+  return true;
+}
 
 void ShimStopLeaking() {
   // Blocks freed while leaking stay leaked: they may still be pointed at by

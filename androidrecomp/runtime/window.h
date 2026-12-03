@@ -102,6 +102,9 @@ class Window {
   }
 
   void Present();
+  // A cutscene video frame (BGRX, top row first, w * 4 bytes a row) drawn over the game's frame, fitted to the
+  // window on black (local, 2026-12-02; runtime\video.h). fresh: the pixels changed since the last call.
+  void DrawVideo(const void* bgrx, int w, int h, bool fresh);
   void Close();
   // Takes the window off the screen without destroying it or its GL context (local, 2026-11-30): the game
   // keeps running for a few seconds after the user closes it, to send its last save.

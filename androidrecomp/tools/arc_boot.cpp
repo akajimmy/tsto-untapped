@@ -44,6 +44,7 @@
 #include "jni_env.h"
 #include "lifted.h"
 #include "shim.h"
+#include "video.h"
 #include "window.h"
 #include "../mods/game_pc.h"
 #include "../mods/mods.h"
@@ -3164,7 +3165,7 @@ int main(int argc, char** argv) {
       //   game       the game's own pick per category (0xe1bd6c, 0xe1bcec, 0xe1bb0c). The tap handler (0x8a9090)
       //              takes the first category that has one, in that order: fly-by, character, building.
       // Returns the movable building rearrange would take there, or 0. Guest calls only into read-only scoring.
-      struct WhatAt { uint64_t ui = 0, flyby = 0, character = 0, building = 0, movable = 0; float gx = 0, gz = 0; };
+      struct WhatAt { uint64_t ui = 0, flyby = 0, character = 0, building = 0, movable = 0, terrain = 0; float gx = 0, gz = 0; };
       auto what_at = [&](int px, int py, bool log) -> WhatAt {
         WhatAt w;
         const uint64_t B = ctx.image_base;
@@ -3324,6 +3325,53 @@ int main(int argc, char** argv) {
           }
           report("building", v, n, true);
         }
+        // Terrain (roads, rivers) under the ground point, as rearrange's selection tests each square (0x1270324):
+        // tile 0x1195004(world) (packed x, z); for each terrain layer at manager +0x128 that has the square
+        // (0x118d898), the cell from method +0x18(layer, x, z), its type from the cell's flags (+4: 0x10 gives 1,
+        // 0x20 gives 2, else 0), the type's definition 0xea1008(layer + 0x10, type), selectable when the manager's
+        // mask +0x618 has the bit at definition +4 or +8.
+        {
+          const uint64_t mgr = ui_rd8(B + 0x1ae3f48);
+          alignas(16) static int32_t tile[2];
+          if (mgr && gcall(B + 0x1195004, {reinterpret_cast<uint64_t>(ground)})) {
+            tile[0] = static_cast<int32_t>(ctx.x[0] & 0xffffffff);
+            tile[1] = static_cast<int32_t>(ctx.x[0] >> 32);
+            // The manager's own list (+0x128) is filled only while rearrange is open (run terr1: 0 layers in town).
+            // Otherwise the scene's list at +0x478 (0x1270324 matches its entries' [+8] to a layer by kind +0x3c):
+            // each entry's +8 is taken as the layer.
+            uint64_t lb = ui_rd8(mgr + 0x128), le = ui_rd8(mgr + 0x130);
+            const uint64_t mask = ui_rd8(mgr + 0x618);
+            int step = 0;  // 0: the vector holds layers; 8: it holds entries whose +8 is the layer
+            if (!(lb && le > lb) && scene) {
+              lb = ui_rd8(scene + 0x478); le = ui_rd8(scene + 0x480); step = 8;
+            }
+            const int nl = (lb && le >= lb && le - lb <= 8 * 64) ? static_cast<int>((le - lb) / 8) : 0;
+            if (log) fprintf(stderr, "[whatat] terrain: tile %d,%d, %d layers (%s), mask %#llx\n", tile[0], tile[1], nl,
+                             step ? "scene" : "rearrange", static_cast<unsigned long long>(mask));
+            for (int i = 0; i < nl; ++i) {
+              const uint64_t e = ui_rd8(lb + 8 * i);
+              const uint64_t layer = (step && e) ? ui_rd8(e + 8) : e;
+              if (!layer) continue;
+              if (!gcall(B + 0x118d898, {layer, reinterpret_cast<uint64_t>(tile)}) || !(ctx.x[0] & 1)) {
+                if (log) fprintf(stderr, "[whatat]   layer %d kind %d: square not in it\n", i, ui_rd4(layer + 0x3c));
+                continue;
+              }
+              if (!gcall(ui_rd8(ui_rd8(layer) + 0x18), {layer, static_cast<uint32_t>(tile[0]), static_cast<uint32_t>(tile[1])}))
+                continue;
+              const uint64_t cell = ctx.x[0];
+              const uint16_t flags = static_cast<uint16_t>(cell >> 32);
+              const int type = (flags & 0x10) ? 1 : ((flags >> 4) & 2);
+              const uint64_t def = gcall(B + 0xea1008, {layer + 0x10, static_cast<uint32_t>(type)}) ? ctx.x[0] : 0;
+              const int b4 = def ? ui_rd4(def + 4) : -1, b8 = def ? ui_rd4(def + 8) : -1;
+              const bool sel = def && (((mask >> (b4 & 31)) & 1) || ((mask >> (b8 & 31)) & 1));
+              if (sel && !w.terrain) w.terrain = layer;
+              if (log)
+                fprintf(stderr, "[whatat]   layer %d kind %d: cell %#llx type %d def %#llx bits %d,%d%s\n", i,
+                        ui_rd4(layer + 0x3c), static_cast<unsigned long long>(cell), type,
+                        static_cast<unsigned long long>(def), b4, b8, sel ? " SELECTABLE" : "");
+            }
+          }
+        }
         // The game's own picks, from a touch at the point (two ints at +8), as the tap handler calls them.
         alignas(16) static uint8_t touch[0x48];
         memset(touch, 0, sizeof(touch));
@@ -3429,14 +3477,17 @@ int main(int argc, char** argv) {
             // game's own hold on a road selected no square either).
             {
               const WhatAt w = what_at(mui.down_x, mui.down_y, false);
-              const char* why = w.flyby ? "a fly-by" : w.character ? "a character" : !w.movable ? "nothing movable" : nullptr;
+              // Roads and rivers count too (Nick, 2026-12-02: "i said roads/rivers SHOULD be included"): the hold
+              // then opens rearrange with the terrain tools, where they are extended or deleted square by square.
+              const char* why = w.flyby ? "a fly-by" : w.character ? "a character"
+                              : (!w.movable && !w.terrain) ? "nothing movable" : nullptr;
               if (why) {
                 fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click on %s (ground %.0f,%.0f), dropped\n", frames,
                         q.x, q.y, why, w.gx, w.gz);
                 return true;
               }
-              fprintf(stderr, "[mouseui] right click: movable %#llx under %.0f,%.0f\n",
-                      static_cast<unsigned long long>(w.movable), w.gx, w.gz);
+              fprintf(stderr, "[mouseui] right click: movable %#llx terrain layer %#llx under %.0f,%.0f\n",
+                      static_cast<unsigned long long>(w.movable), static_cast<unsigned long long>(w.terrain), w.gx, w.gz);
             }
             synth.on = true;
             synth.x = mui.down_x;
@@ -3491,8 +3542,58 @@ int main(int argc, char** argv) {
         mui.button = 0;
         return true;
       };
+      // Cutscene videos (local, 2026-12-02, Nick: a quest cutscene left his game on a black screen, "Play the
+      // video"). The game asks Java to play dlc\NAME.mp4 (ScorpioJavaUtils.displayVideo, noted by the JNI layer)
+      // and waits for the native ScorpioJNI.videoCompleteCallback(true), which runs the quest's completion
+      // (0x12d3d1c: the TriggerVideoAction's callback 0x11fc2bc, then the video flag App +8 cleared and the sound
+      // unmuted). As the Java does (ScorpioJavaUtils.playVideo): the video covers the game, fitted on black, while
+      // it plays; videoVisibleCallback once it shows; a click or Back skips it when flags has 1 (otherwise clicks
+      // do nothing, and Back goes to the game only when flags has 2); a file that cannot be played ends it at once
+      // with true, so the quest goes on. stopVideoIfPlaying(z) from the game ends it with z.
+      static arc::VideoPlayer video;
+      static bool video_on = false, video_shown = false;
+      static int video_flags = 0;
+      static const uint64_t video_complete_cb = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_videoCompleteCallback");
+      static const uint64_t video_visible_cb = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_videoVisibleCallback");
+      auto video_end = [&](bool completed, const char* why) {
+        if (video_on) video.Stop();
+        video_on = false;
+        fprintf(stderr, "[video] frame %ld: %s; videoCompleteCallback(%d)\n", frames, why, completed ? 1 : 0);
+        if (alive) alive = call(video_complete_cb, {completed ? 1u : 0u});
+      };
+      {
+        std::string vpath;
+        int vflags = 0;
+        if (arc::ShimTakeVideoRequest(&vpath, &vflags)) {
+          if (video_on) {
+            fprintf(stderr, "[video] frame %ld: already playing one; the new request is ignored (as on Android)\n",
+                    frames);
+          } else {
+            std::string err;
+            if (!vpath.empty() && video.Open(vpath, &err)) {
+              video_on = true;
+              video_shown = false;
+              video_flags = vflags;
+              synth_end("a video started");
+              mui = MouseUi{};
+              fprintf(stderr, "[video] frame %ld: playing %s (flags %d: %s)\n", frames, vpath.c_str(), vflags,
+                      (vflags & 1) ? "a click or Back skips it" : "not skippable");
+            } else {
+              fprintf(stderr, "[video] cannot play \"%s\": %s\n", vpath.c_str(), vpath.empty() ? "no path" : err.c_str());
+              video_end(true, "not played");
+            }
+          }
+        }
+        bool z = true;
+        if (arc::ShimTakeVideoStop(&z)) video_end(z, "stopped by the game");
+      }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
+        if (video_on) {
+          // The video covers the game: no pointer reaches it. A press skips a skippable video.
+          if (p.kind == arc::Window::Pointer::Down && (video_flags & 1)) video_end(true, "skipped by a click");
+          continue;
+        }
         if (mouse_to_ui(p)) continue;
         const uint64_t x = static_cast<uint32_t>(p.x);
         const uint64_t y = static_cast<uint32_t>(p.y);
@@ -4100,6 +4201,27 @@ int main(int argc, char** argv) {
           }
           // traceframes=N (2026-12-02): every guest function entered in the next N frames, one "[fn]" line each,
           // for comparing what two inputs run (the count method). Ended by the frame loop (trace_frames_until).
+          // playvideo=NAME[:FLAGS] (test tooling, 2026-12-02): the game's own video start 0x12d34c8(path, "mp4",
+          // callback argument 0, callback 0, flags) for ASSET_ROOT\dlc\NAME, as TriggerVideoAction calls it but with
+          // no quest completion behind it: the game mutes its sound and asks Java (the port) to play the file.
+          if (a.rfind("playvideo=", 0) == 0) {
+            static std::string vpath, vext = "mp4";
+            std::string spec = a.substr(10);
+            int flags = 1;
+            const size_t colon = spec.find(':');
+            if (colon != std::string::npos) {
+              flags = atoi(spec.c_str() + colon + 1);
+              spec.resize(colon);
+            }
+            const char* root = arc::ShimAssetRoot();
+            vpath = std::string(root ? root : "") + "/dlc/" + spec;
+            const bool ok = guest(ctx.image_base + 0x12d34c8, {reinterpret_cast<uint64_t>(vpath.c_str()),
+                                                              reinterpret_cast<uint64_t>(vext.c_str()), 0, 0,
+                                                              static_cast<uint64_t>(flags)});
+            fprintf(stderr, "[script] playvideo %s flags %d: %s\n", vpath.c_str(), flags, ok ? "started" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
           // whatat=XxY: everything under window point X,Y (what_at, "[whatat]" lines).
           if (a.rfind("whatat=", 0) == 0) {
             int wx = 0, wy = 0;
@@ -5029,8 +5151,15 @@ int main(int argc, char** argv) {
         // own "Quit Game -- Do you want to leave the game?" (eMenu_GenericConfirm, menu 14); YES leaves the
         // way the game does on a phone. Only once the town has loaded, so Escape on the title or loading
         // screens does nothing. YES itself is caught by QuitYesOverride (the dialog's own YES callback).
-        for (int n = window.TakeBackRequests(); n > 0 && alive; --n)
+        for (int n = window.TakeBackRequests(); n > 0 && alive; --n) {
+          if (video_on) {
+            // During a video, as SimpsonsActivity.onBackPressed: skippable ends it, flag 2 passes Back to the game.
+            if (video_flags & 1) video_end(true, "skipped by Back");
+            else if (video_flags & 2) game_action("back");
+            continue;
+          }
           if (arc::ShimLoadCompleted()) game_action("back");
+        }
       }
       // Slow frames (local, 2026-11-30): every frame whose render call takes longer than ARC_SLOW_FRAME_MS
       // (default 250) is logged with the game stage it happened in -- the stalls that freeze the loading donut.
@@ -5155,6 +5284,21 @@ int main(int argc, char** argv) {
               // gone rather than everything since the program started.
               arc_frame_clear();
               fflush(stdout);
+            }
+          }
+        }
+        // The playing cutscene over the game's frame (see video_end above), before any screenshot of the frame.
+        if (video_on && alive) {
+          bool fresh = false;
+          if (!video.Update(&fresh)) {
+            video_end(true, "finished");
+          } else {
+            if (video.frame()) window.DrawVideo(video.frame(), video.width(), video.height(), fresh);
+            if (!video_shown) {
+              video_shown = true;
+              fprintf(stderr, "[video] frame %ld: showing (%dx%d, %.1f s); videoVisibleCallback\n", frames,
+                      video.width(), video.height(), video.duration());
+              alive = call(video_visible_cb, {});
             }
           }
         }

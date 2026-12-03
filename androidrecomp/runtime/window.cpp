@@ -1,5 +1,6 @@
 #include "window.h"
 #include "shim.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -487,6 +488,146 @@ void Window::Present() {
   if (window_) SDL_GL_SwapWindow(static_cast<SDL_Window*>(window_));
 }
 
+// A cutscene video frame over whatever the game drew (local, 2026-12-02; runtime\video.h): the window cleared to
+// black and the frame fitted inside it, centred, as Android's video surface does ("Fit the video to the smallest
+// dimension of the device"). The frame goes into a texture of our own and is copied to the window with
+// glBlitFramebuffer, so no shader, vertex or blend state of the game's is involved; every binding and switch touched
+// is put back afterwards.
+void Window::DrawVideo(const void* bgrx, int w, int h, bool fresh) {
+  if (!window_ || !bgrx || w <= 0 || h <= 0) return;
+  using GLuint = unsigned int;
+  using GLint = int;
+  using GLenum = unsigned int;
+  constexpr GLenum kTexture2D = 0x0DE1, kTextureBinding2D = 0x8069, kRgba8 = 0x8058, kBgra = 0x80E1,
+                   kUnsignedByte = 0x1401, kUnpackAlignment = 0x0CF5, kUnpackRowLength = 0x0CF2,
+                   kPixelUnpackBuffer = 0x88EC, kPixelUnpackBufferBinding = 0x88EF, kReadFramebuffer = 0x8CA8,
+                   kDrawFramebuffer = 0x8CA9, kReadFramebufferBinding = 0x8CAA, kDrawFramebufferBinding = 0x8CA6,
+                   kColorAttachment0 = 0x8CE0, kScissorTest = 0x0C11, kColorBufferBit = 0x4000, kLinear = 0x2601,
+                   kTexMinFilter = 0x2801, kTexMagFilter = 0x2800, kColorClearValue = 0x0C22,
+                   kColorWritemask = 0x0C23, kFramebufferSrgb = 0x8DB9, kActiveTexture = 0x84E0, kTexture0 = 0x84C0;
+  struct Gl {
+    void(APIENTRY* GenTextures)(int, GLuint*);
+    void(APIENTRY* BindTexture)(GLenum, GLuint);
+    void(APIENTRY* TexImage2D)(GLenum, GLint, GLint, int, int, GLint, GLenum, GLenum, const void*);
+    void(APIENTRY* TexSubImage2D)(GLenum, GLint, GLint, GLint, int, int, GLenum, GLenum, const void*);
+    void(APIENTRY* TexParameteri)(GLenum, GLenum, GLint);
+    void(APIENTRY* PixelStorei)(GLenum, GLint);
+    void(APIENTRY* GetIntegerv)(GLenum, GLint*);
+    void(APIENTRY* GetFloatv)(GLenum, float*);
+    unsigned char(APIENTRY* IsEnabled)(GLenum);
+    void(APIENTRY* Enable)(GLenum);
+    void(APIENTRY* Disable)(GLenum);
+    void(APIENTRY* ClearColor)(float, float, float, float);
+    void(APIENTRY* Clear)(unsigned);
+    void(APIENTRY* ColorMask)(unsigned char, unsigned char, unsigned char, unsigned char);
+    void(APIENTRY* BindBuffer)(GLenum, GLuint);
+    void(APIENTRY* GenFramebuffers)(int, GLuint*);
+    void(APIENTRY* BindFramebuffer)(GLenum, GLuint);
+    void(APIENTRY* FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+    void(APIENTRY* BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned, GLenum);
+    void(APIENTRY* ActiveTexture)(GLenum);
+  };
+  static Gl gl = [] {
+    Gl g{};
+    auto get = [](const char* n) { return SDL_GL_GetProcAddress(n); };
+    g.GenTextures = reinterpret_cast<decltype(g.GenTextures)>(get("glGenTextures"));
+    g.BindTexture = reinterpret_cast<decltype(g.BindTexture)>(get("glBindTexture"));
+    g.TexImage2D = reinterpret_cast<decltype(g.TexImage2D)>(get("glTexImage2D"));
+    g.TexSubImage2D = reinterpret_cast<decltype(g.TexSubImage2D)>(get("glTexSubImage2D"));
+    g.TexParameteri = reinterpret_cast<decltype(g.TexParameteri)>(get("glTexParameteri"));
+    g.PixelStorei = reinterpret_cast<decltype(g.PixelStorei)>(get("glPixelStorei"));
+    g.GetIntegerv = reinterpret_cast<decltype(g.GetIntegerv)>(get("glGetIntegerv"));
+    g.GetFloatv = reinterpret_cast<decltype(g.GetFloatv)>(get("glGetFloatv"));
+    g.IsEnabled = reinterpret_cast<decltype(g.IsEnabled)>(get("glIsEnabled"));
+    g.Enable = reinterpret_cast<decltype(g.Enable)>(get("glEnable"));
+    g.Disable = reinterpret_cast<decltype(g.Disable)>(get("glDisable"));
+    g.ClearColor = reinterpret_cast<decltype(g.ClearColor)>(get("glClearColor"));
+    g.Clear = reinterpret_cast<decltype(g.Clear)>(get("glClear"));
+    g.ColorMask = reinterpret_cast<decltype(g.ColorMask)>(get("glColorMask"));
+    g.BindBuffer = reinterpret_cast<decltype(g.BindBuffer)>(get("glBindBuffer"));
+    g.GenFramebuffers = reinterpret_cast<decltype(g.GenFramebuffers)>(get("glGenFramebuffers"));
+    g.BindFramebuffer = reinterpret_cast<decltype(g.BindFramebuffer)>(get("glBindFramebuffer"));
+    g.FramebufferTexture2D = reinterpret_cast<decltype(g.FramebufferTexture2D)>(get("glFramebufferTexture2D"));
+    g.BlitFramebuffer = reinterpret_cast<decltype(g.BlitFramebuffer)>(get("glBlitFramebuffer"));
+    g.ActiveTexture = reinterpret_cast<decltype(g.ActiveTexture)>(get("glActiveTexture"));
+    return g;
+  }();
+  if (!gl.GenTextures || !gl.BindTexture || !gl.TexImage2D || !gl.TexSubImage2D || !gl.TexParameteri ||
+      !gl.PixelStorei || !gl.GetIntegerv || !gl.GetFloatv || !gl.IsEnabled || !gl.Enable || !gl.Disable ||
+      !gl.ClearColor || !gl.Clear || !gl.ColorMask || !gl.BindBuffer || !gl.GenFramebuffers || !gl.BindFramebuffer ||
+      !gl.FramebufferTexture2D || !gl.BlitFramebuffer || !gl.ActiveTexture) {
+    static bool said = false;
+    if (!said) fprintf(stderr, "[video] a GL function is missing; the video cannot be drawn\n");
+    said = true;
+    return;
+  }
+  static GLuint tex = 0, fbo = 0;
+  static int tex_w = 0, tex_h = 0;
+  // Save what is touched.
+  GLint old_active = 0, old_tex = 0, old_unpack_buf = 0, old_align = 0, old_row = 0, old_read = 0, old_draw = 0;
+  GLint old_mask[4] = {1, 1, 1, 1};
+  float old_clear[4] = {0, 0, 0, 0};
+  gl.GetIntegerv(kActiveTexture, &old_active);
+  gl.ActiveTexture(kTexture0);
+  gl.GetIntegerv(kTextureBinding2D, &old_tex);
+  gl.GetIntegerv(kPixelUnpackBufferBinding, &old_unpack_buf);
+  gl.GetIntegerv(kUnpackAlignment, &old_align);
+  gl.GetIntegerv(kUnpackRowLength, &old_row);
+  gl.GetIntegerv(kReadFramebufferBinding, &old_read);
+  gl.GetIntegerv(kDrawFramebufferBinding, &old_draw);
+  gl.GetIntegerv(kColorWritemask, old_mask);
+  gl.GetFloatv(kColorClearValue, old_clear);
+  const bool old_scissor = gl.IsEnabled(kScissorTest) != 0;
+  const bool old_srgb = gl.IsEnabled(kFramebufferSrgb) != 0;
+
+  if (!tex) gl.GenTextures(1, &tex);
+  gl.BindTexture(kTexture2D, tex);
+  gl.BindBuffer(kPixelUnpackBuffer, 0);
+  gl.PixelStorei(kUnpackAlignment, 4);
+  gl.PixelStorei(kUnpackRowLength, 0);
+  if (tex_w != w || tex_h != h) {
+    gl.TexParameteri(kTexture2D, kTexMinFilter, kLinear);
+    gl.TexParameteri(kTexture2D, kTexMagFilter, kLinear);
+    gl.TexImage2D(kTexture2D, 0, kRgba8, w, h, 0, kBgra, kUnsignedByte, bgrx);
+    tex_w = w;
+    tex_h = h;
+  } else if (fresh) {
+    gl.TexSubImage2D(kTexture2D, 0, 0, 0, w, h, kBgra, kUnsignedByte, bgrx);
+  }
+  if (!fbo) gl.GenFramebuffers(1, &fbo);
+  gl.BindFramebuffer(kReadFramebuffer, fbo);
+  gl.FramebufferTexture2D(kReadFramebuffer, kColorAttachment0, kTexture2D, tex, 0);
+  gl.BindFramebuffer(kDrawFramebuffer, 0);
+  gl.Disable(kScissorTest);
+  gl.Disable(kFramebufferSrgb);
+  gl.ColorMask(1, 1, 1, 1);
+  gl.ClearColor(0, 0, 0, 1);
+  gl.Clear(kColorBufferBit);
+  int dw = 0, dh = 0;
+  SDL_GL_GetDrawableSize(static_cast<SDL_Window*>(window_), &dw, &dh);
+  if (dw > 0 && dh > 0) {
+    const double s = std::min(static_cast<double>(dw) / w, static_cast<double>(dh) / h);
+    const int ow = static_cast<int>(w * s + 0.5), oh = static_cast<int>(h * s + 0.5);
+    const int ox = (dw - ow) / 2, oy = (dh - oh) / 2;
+    // Texture row 0 is the picture's top row and GL's y runs upwards, so the copy flips: source y 0 goes to the
+    // top edge of the target rectangle.
+    gl.BlitFramebuffer(0, 0, w, h, ox, oy + oh, ox + ow, oy, kColorBufferBit, kLinear);
+  }
+  // Put everything back.
+  gl.FramebufferTexture2D(kReadFramebuffer, kColorAttachment0, kTexture2D, 0, 0);
+  gl.BindFramebuffer(kReadFramebuffer, static_cast<GLuint>(old_read));
+  gl.BindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(old_draw));
+  gl.ColorMask(old_mask[0] != 0, old_mask[1] != 0, old_mask[2] != 0, old_mask[3] != 0);
+  gl.ClearColor(old_clear[0], old_clear[1], old_clear[2], old_clear[3]);
+  if (old_scissor) gl.Enable(kScissorTest);
+  if (old_srgb) gl.Enable(kFramebufferSrgb);
+  gl.PixelStorei(kUnpackAlignment, old_align);
+  gl.PixelStorei(kUnpackRowLength, old_row);
+  gl.BindBuffer(kPixelUnpackBuffer, static_cast<GLuint>(old_unpack_buf));
+  gl.BindTexture(kTexture2D, static_cast<GLuint>(old_tex));
+  gl.ActiveTexture(static_cast<GLenum>(old_active));
+}
+
 void Window::PanKeys(int* dx, int* dy) const {
   *dx = *dy = 0;
   if (!window_ || text_active_) return;
@@ -695,6 +836,7 @@ void Window::ReleaseCurrent() {}
 bool Window::PumpEvents() { return false; }
 bool Window::NextPointer(Pointer*) { return false; }
 void Window::Present() {}
+void Window::DrawVideo(const void*, int, int, bool) {}
 void Window::Close() {}
 void Window::PanKeys(int* dx, int* dy) const { *dx = *dy = 0; }
 bool Window::TakeResized() { return false; }

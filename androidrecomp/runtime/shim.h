@@ -103,6 +103,14 @@ bool ShimTapToContinueSeen();
 // through the game's native ScorpioJNI.setText, as Android's text field does.
 void ShimNoteKeyboardRequest(const char* initial);
 bool ShimTakeKeyboardRequest(std::string* initial);
+// Cutscene videos (local, 2026-12-02): ScorpioJavaUtils.displayVideo(String path, int flags) and
+// stopVideoIfPlaying(boolean), noted by the JNI layer for the host's frame loop, which plays the file
+// (runtime\video.h) and calls the game's ScorpioJNI.videoCompleteCallback as Android's Java does. flags: 1 the
+// player may skip it (tap or Back), 2 Back goes to the game instead.
+void ShimNoteVideoRequest(const char* path, int flags);
+bool ShimTakeVideoRequest(std::string* path, int* flags);
+void ShimNoteVideoStop(bool completed);
+bool ShimTakeVideoStop(bool* completed);
 
 // The float-taking and float-returning imports, bound as context-taking
 // natives because the integer bridge cannot pass or return an FP register.

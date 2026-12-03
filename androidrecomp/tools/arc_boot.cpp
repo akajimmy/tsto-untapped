@@ -2990,6 +2990,36 @@ int main(int argc, char** argv) {
         bool miss = false;    // a press held back from touch: left on no button, or any right press
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
         bool list = false;    // the held button is in a popup or other non-HUD menu (kept for logging and later use)
+        std::chrono::steady_clock::time_point down_t{};  // when the held-back press went down
+        bool still = false;   // a left hold became a touch press: jiggle within kDrag of the press is kept from the game
+      };
+      // Holding to move things (2026-12-02, Nick: "i just need to bring back click-hold to move a building/decoration"
+      // and "right click a building start moving it (left click details, right click move)"). The game's own tap and
+      // hold enters rearrange mode with the object under the finger after gamescripts settings.xml
+      // MultiSelectRearrangeMode HoldTimeToEnterMultiSelect = 1.0 s (its wheel shows from 0.5 s). A left press held
+      // still for kHoldMs becomes a real touch press at the press point, so the game's hold runs its own way and a
+      // drag after it moves the object; a quicker click is still the one-frame tap. A right click (no drag) on no
+      // button is the same hold made instant (Nick: "i want right click on a building to be instant, no hold"): the
+      // game's hold time (float +0x5fc of the settings object at image_base + 0x1ae3f48, read from that setting in
+      // 0xfc030c) is set to 0.01 s, a touch press goes in, and after kRightFrames frames the press is let go and the
+      // hold time put back.
+      struct SynthHold {
+        bool on = false;
+        int x = 0, y = 0;
+        long until = 0;       // frame at which the press is let go
+        uint64_t at = 0;      // where the hold time was changed, 0 when it was not
+        float saved = 0;
+      };
+      static SynthHold synth;
+      constexpr int kHoldMs = 150;
+      static const int kRightFrames = [] { const char* v = getenv("ARC_RIGHT_HOLD_FRAMES"); return v ? atoi(v) : 6; }();
+      auto synth_end = [&](const char* why) {
+        if (!synth.on) return;
+        synth.on = false;
+        fprintf(stderr, "[mouseui] frame %ld right-click hold ends (%s): release at %d,%d\n", frames, why, synth.x, synth.y);
+        alive = call(released, {static_cast<uint32_t>(synth.x), static_cast<uint32_t>(synth.y), 0});
+        if (synth.at) memcpy(reinterpret_cast<void*>(synth.at), &synth.saved, 4);
+        synth.at = 0;
       };
       // A plain left click on no button (town ground, buildings, characters) reaches the game as one whole touch tap
       // on release, so buildings and characters are selected the game's way (2026-12-02). A left or right drag (more
@@ -3123,11 +3153,13 @@ int main(int argc, char** argv) {
         if (q.mouse && q.right && !mouse_ui) return true;  // the right button only means something here
         if (!mouse_ui || !q.mouse || q.id != 0) return false;
         const uint64_t B = ctx.image_base;
+        if (q.kind == arc::Window::Pointer::Down) synth_end("another press");
         if (q.kind == arc::Window::Pointer::Down && q.right) {
           mui = MouseUi{};
           mui.miss = mui.pan = true;
           mui.down_x = q.x;
           mui.down_y = q.y;
+          mui.down_t = std::chrono::steady_clock::now();
           fprintf(stderr, "[mouseui] frame %ld right down %d,%d\n", frames, q.x, q.y);
           return true;
         }
@@ -3140,6 +3172,7 @@ int main(int argc, char** argv) {
             mui.miss = true;
             mui.down_x = q.x;
             mui.down_y = q.y;
+            mui.down_t = std::chrono::steady_clock::now();
             return true;
           }
           mui.button = b;
@@ -3151,7 +3184,24 @@ int main(int argc, char** argv) {
           return true;
         }
         if (mui.drag) {
-          if (q.kind == arc::Window::Pointer::Up) mui.drag = false;
+          // A hold in progress: a hand's couple of pixels of jiggle must not cancel the game's tap and hold (Nick,
+          // 2026-12-02: "still needs to allow for slight natural jiggle of a couple pixels"), so moves within kDrag
+          // of the press point are kept back; the first move past it goes on as a drag from the press point.
+          if (mui.still && q.kind == arc::Window::Pointer::Move) {
+            if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+            mui.still = false;
+            alive = call(moved, {static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y),
+                                 static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
+            return true;
+          }
+          if (q.kind == arc::Window::Pointer::Up) {
+            mui.drag = false;
+            if (mui.still) {  // released without leaving the press point: let go where it was pressed
+              mui.still = false;
+              alive = call(released, {static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
+              return true;
+            }
+          }
           return false;
         }
         if (mui.miss) {
@@ -3171,7 +3221,29 @@ int main(int argc, char** argv) {
               if (alive) alive = call(released, {dx, dy, 0});
               return true;
             }
-            fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click without a drag, dropped\n", frames, q.x, q.y);
+            // A right click: the game's tap and hold at the press point, done for the player (see SynthHold). Not on
+            // a button, where a held touch would press it.
+            if (button_at(mui.down_x, mui.down_y, false)) {
+              fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click on a button, dropped\n", frames, q.x, q.y);
+              return true;
+            }
+            synth.on = true;
+            synth.x = mui.down_x;
+            synth.y = mui.down_y;
+            synth.until = frames + kRightFrames;
+            synth.at = 0;
+            if (const uint64_t settings = ui_rd8(B + 0x1ae3f48)) {
+              const float t = ui_rdf(settings + 0x5fc);
+              if (t > 0 && t < 10) {  // a sane hold time, so this is the field it should be
+                synth.at = settings + 0x5fc;
+                synth.saved = t;
+                const float quick = 0.01f;
+                memcpy(reinterpret_cast<void*>(synth.at), &quick, 4);
+              }
+            }
+            fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click, instant hold at %d,%d (hold time %.2f -> %s)\n",
+                    frames, q.x, q.y, synth.x, synth.y, synth.saved, synth.at ? "0.01" : "unchanged, not found");
+            alive = call(pressed, {static_cast<uint32_t>(synth.x), static_cast<uint32_t>(synth.y), 0});
             return true;
           }
           if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
@@ -3222,6 +3294,20 @@ int main(int argc, char** argv) {
           alive = call(moved, {x, y, fx, fy, id});
         else
           alive = call(released, {x, y, id});
+      }
+      // The two holds (see SynthHold): a left press held still long enough becomes a touch press; a right-click hold
+      // lets go when its time is up.
+      if (alive && mouse_ui) {
+        const auto now = std::chrono::steady_clock::now();
+        if (synth.on && frames >= synth.until) synth_end("time");
+        if (alive && mui.miss && !mui.pan && !touch_clicks && now - mui.down_t >= std::chrono::milliseconds(kHoldMs)) {
+          mui.miss = false;
+          mui.drag = true;
+          mui.still = true;
+          fprintf(stderr, "[mouseui] frame %ld left held at %d,%d: touch press (the game's tap and hold)\n", frames,
+                  mui.down_x, mui.down_y);
+          alive = call(pressed, {static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
+        }
       }
       // ARC_AUTO_CONTINUE=<frames> (local, 2026-11-30): one centre tap that many frames after the game enters
       // FrontEndState_TapToContinue, so a player is not left facing a title screen that may draw nothing.

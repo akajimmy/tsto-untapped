@@ -2989,6 +2989,7 @@ int main(int argc, char** argv) {
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
         bool miss = false;    // a press held back from touch: left on no button, or any right press
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
+        bool list = false;    // the held button is in a popup or other non-HUD menu: a drag from it scrolls (touch)
       };
       // A left click on no button (town ground, buildings, characters) is dropped, not passed to touch, and so is a
       // left drag there (Nick, 2026-12-02: the touch fallback made the new indicator click boxes impossible to test,
@@ -3032,6 +3033,7 @@ int main(int argc, char** argv) {
       // element's matrix, 0x13de0e4). Hits in a popup or other non-HUD menu win over the HUD's; within one menu
       // the last in drawing order wins. verbose logs every hit.
       struct UiBox { int menu; int id; float x0, y0, x1, y1; };
+      bool last_hit_popup = false;  // the last button_at hit is in a non-HUD menu (popup, store): a drag may scroll it
       auto button_at = [&](int px, int py, bool verbose, std::vector<UiBox>* all = nullptr) -> uint64_t {
         const uint64_t base = ctx.image_base;
         const uint64_t mgr = ui_rd8(base + 0x1ae0128);
@@ -3045,6 +3047,10 @@ int main(int argc, char** argv) {
           if (!node || depth > 24 || ++visited > 6000) return;
           const uint64_t vt = ui_rd8(node);
           if (vt < base + 0x1900000 || vt > base + 0x1b10000) return;
+          // A floating indicator (IndicatorItem and its two subclasses): left to the indicator search below, which
+          // uses its click box. Its controller sometimes sits under HUD menu 2, where this walk found its button with
+          // the game's full 290 x 312 box (Nick's game, 2026-12-02 frame 1946).
+          if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) return;
           // Not drawn: neither it nor its children can be clicked. Not for a menu's root container (depth 0): its
           // byte reads 0 for a while after a popup closes although the menu is on screen and takes touches (runs
           // mui1 / mui2); whether a menu shows is its own +0xa5, checked before the walk.
@@ -3108,6 +3114,7 @@ int main(int argc, char** argv) {
             if (cx * cx + cy * cy < best_d) { best_d = cx * cx + cy * cy; best = ib.button; }
           }
         }
+        last_hit_popup = best && best_popup;
         return best;
       };
       // True when the pointer was handled here and must not reach the touch layer.
@@ -3135,6 +3142,7 @@ int main(int argc, char** argv) {
             return true;
           }
           mui.button = b;
+          mui.list = last_hit_popup;
           mui.down_x = q.x;
           mui.down_y = q.y;
           ui_guest(B + 0x13ff4c8, {b, static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y)});
@@ -3169,8 +3177,16 @@ int main(int argc, char** argv) {
           if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
           // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
           if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
-          fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);
           mui.button = 0;
+          if (!mui.list && !touch_clicks) {
+            // A HUD button or a town indicator: the drag is a left drag over the town, which moves nothing (Nick,
+            // 2026-12-02: "left click drag still pans" - it did when it started on one of these).
+            fprintf(stderr, "[mouseui] left drag from %d,%d off a town button: button cancelled, nothing moves\n",
+                    mui.down_x, mui.down_y);
+            mui.miss = true;
+            return true;
+          }
+          fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);
           mui.drag = true;
           const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
           alive = call(pressed, {dx, dy, 0});

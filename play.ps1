@@ -57,6 +57,9 @@ if (Test-Path "$T\settings.ini") {
 # ShrinkIndicatorsWithZoom: the icons over buildings and characters shrink as you zoom out (ARC_INDICATOR_SCALE).
 # Font: helvetica or game (the cartoon font). Without the key the server decides (ARC_FONT).
 if ($settings.ContainsKey("Font") -and $settings.Font -in @("helvetica", "game")) { $envs.ARC_FONT = $settings.Font }
+# MouseStraightToUI: yes = the mouse presses the game's buttons and indicators directly, left clicks elsewhere do
+# nothing, a right drag pans (ARC_MOUSE_UI). no or no line = every click is a touch, as before.
+if ($settings.ContainsKey("MouseStraightToUI") -and $settings.MouseStraightToUI -eq "yes") { $envs.ARC_MOUSE_UI = "1" }
 # IndicatorClickMargins: "left top right bottom" percents around a floating icon for the mouse (ARC_INDICATOR_HIT_MARGINS).
 if ($settings.ContainsKey("IndicatorClickMargins")) { $envs.ARC_INDICATOR_HIT_MARGINS = $settings.IndicatorClickMargins }
 if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {

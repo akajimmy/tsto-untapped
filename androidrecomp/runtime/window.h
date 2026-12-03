@@ -38,6 +38,7 @@ class Window {
     int x, y;        // where it is now
     int from_x, from_y;  // where it was, which `pointerMoved` also wants
     int id = 0;      // finger index (local, 2026-11-30): 1 is the second finger of a wheel pinch
+    bool mouse = false;  // from the real mouse button (local, 2026-12-02), not a wheel drag or pinch
   };
 
   // Wheel mode (local, 2026-11-30): true = a notch is a two-finger pinch (zoom), for the town view; false = a
@@ -92,6 +93,12 @@ class Window {
 
   // One queued touch, oldest first. False when there are none left.
   bool NextPointer(Pointer* out);
+  // A scripted mouse button event (test tooling, local 2026-12-02): queued exactly as a real mouse's would be.
+  void InjectMouse(Pointer::Kind kind, int x, int y) {
+    pointers_.push_back({kind, x, y, inject_x_, inject_y_, 0, true});
+    inject_x_ = x;
+    inject_y_ = y;
+  }
 
   void Present();
   void Close();
@@ -140,6 +147,7 @@ class Window {
   int height_ = 0;
   bool resized_ = false;
   std::deque<Pointer> pointers_;
+  int inject_x_ = 0, inject_y_ = 0;
   int last_x_ = 0, last_y_ = 0;
   bool down_ = false;
 

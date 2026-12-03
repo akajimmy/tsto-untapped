@@ -316,14 +316,14 @@ bool Window::PumpEvents() {
           last_y_ = e.button.y;
           down_ = true;
           pointers_.push_back({Pointer::Down, last_x_, last_y_, last_x_,
-                               last_y_});
+                               last_y_, 0, true});
         }
         break;
       case SDL_MOUSEBUTTONUP:
         if (e.button.button == SDL_BUTTON_LEFT && down_) {
           down_ = false;
           pointers_.push_back({Pointer::Up, e.button.x, e.button.y, last_x_,
-                               last_y_});
+                               last_y_, 0, true});
           last_x_ = e.button.x;
           last_y_ = e.button.y;
         }
@@ -348,7 +348,7 @@ bool Window::PumpEvents() {
             pointers_.back().y = e.motion.y;
           } else {
             pointers_.push_back({Pointer::Move, e.motion.x, e.motion.y,
-                                 last_x_, last_y_});
+                                 last_x_, last_y_, 0, true});
           }
           last_x_ = e.motion.x;
           last_y_ = e.motion.y;

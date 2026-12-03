@@ -41,6 +41,7 @@ void Install() {
   detail::InstallCamera();
   detail::InstallIndicators();
   detail::InstallTown();
+  detail::InstallTitle();
 }
 
 bool Frame(const FrameIn& in, FrameOut* out) {

@@ -2972,8 +2972,157 @@ int main(int argc, char** argv) {
           }
         }
       }
+      // ARC_MOUSE_UI=1 (local, 2026-12-02, proof of concept; Nick: "remove the touch stuff entirely, mouse direct to
+      // ui"). A mouse click on a game button skips the touch layer: the button under the cursor is found in the
+      // showing menus' element trees, and the button's own press (BGMenuButton method 21, 0x13ff4c8) runs on mouse
+      // down and its own release (method 23, 0x13ff570: checks it is enabled, then calls its callback +0x148, which
+      // reaches the press dispatcher 0x127e3c0) on mouse up over it. Its move method (22, 0x13ff518), which lets go
+      // of the button once the finger strays more than +0x160 pixels, is never called, so mouse jitter cannot cancel
+      // a click. Moving more than kDrag pixels while holding a button cancels it (method 24, 0x13ff5dc) and becomes
+      // an ordinary touch drag from the press point, so lists still scroll. Anything that is not a button (the town,
+      // buildings, characters) still goes through touch. CODE-MAP "Mouse straight to the UI".
+      static const bool mouse_ui = [] { const char* v = getenv("ARC_MOUSE_UI"); return v && *v == '1'; }();
+      struct MouseUi {
+        uint64_t button = 0;  // the button held by the mouse, 0 when none
+        int down_x = 0, down_y = 0;
+        bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
+      };
+      static MouseUi mui;
+      constexpr int kDrag = 8;
+      auto ui_guest = [&](uint64_t addr, std::initializer_list<uint64_t> args) -> bool {
+        ctx.sp = stack_top;
+        memset(ctx.x, 0, sizeof(ctx.x));
+        int i = 0;
+        for (uint64_t v : args) ctx.x[i++] = v;
+        EntryCall c{};
+        call_guest(addr, &c);
+        return c.rc == 0;
+      };
+      auto ui_rd8 = [](uint64_t at) -> uint64_t {
+        uint64_t v = 0;
+        if (at && ReadableHere(reinterpret_cast<const void*>(at), 8)) memcpy(&v, reinterpret_cast<const void*>(at), 8);
+        return v;
+      };
+      auto ui_rdf = [](uint64_t at) -> float {
+        float f = 0;
+        if (at && ReadableHere(reinterpret_cast<const void*>(at), 4)) memcpy(&f, reinterpret_cast<const void*>(at), 4);
+        return f;
+      };
+      auto ui_rd4 = [](uint64_t at) -> int32_t {
+        int32_t v = 0;
+        if (at && ReadableHere(reinterpret_cast<const void*>(at), 4)) memcpy(&v, reinterpret_cast<const void*>(at), 4);
+        return v;
+      };
+      auto ui_rdb = [](uint64_t at) -> int {
+        return at && ReadableHere(reinterpret_cast<const void*>(at), 1) ? *reinterpret_cast<const uint8_t*>(at) : -1;
+      };
+      // The topmost drawable button with a callback under (px, py) in window pixels, or 0. A button's box is
+      // (0, 0) to (+0xb8, +0xbc) through its own 2D transform (+0x8 a, +0xc b, +0x14 tx; +0x18 c, +0x1c d, +0x24 ty),
+      // as its bounds method 12 (0x13fb924) computes it, composed with every parent's (the render walk pushes each
+      // element's matrix, 0x13de0e4). Hits in a popup or other non-HUD menu win over the HUD's; within one menu
+      // the last in drawing order wins. verbose logs every hit.
+      auto button_at = [&](int px, int py, bool verbose) -> uint64_t {
+        const uint64_t base = ctx.image_base;
+        const uint64_t mgr = ui_rd8(base + 0x1ae0128);
+        if (!mgr) return 0;
+        struct Affine { float a, b, c, d, tx, ty; };
+        uint64_t best = 0;
+        bool best_popup = false;
+        int visited = 0;
+        std::function<void(uint64_t, const Affine&, int, int)> walk = [&](uint64_t node, const Affine& P, int depth,
+                                                                         int menu_id) {
+          if (!node || depth > 24 || ++visited > 6000) return;
+          const uint64_t vt = ui_rd8(node);
+          if (vt < base + 0x1900000 || vt > base + 0x1b10000) return;
+          // Not drawn: neither it nor its children can be clicked. Not for a menu's root container (depth 0): its
+          // byte reads 0 for a while after a popup closes although the menu is on screen and takes touches (runs
+          // mui1 / mui2); whether a menu shows is its own +0xa5, checked before the walk.
+          if (depth > 0 && ui_rdb(node + 0xd1) != 1) return;
+          const Affine L{ui_rdf(node + 0x8), ui_rdf(node + 0xc), ui_rdf(node + 0x18), ui_rdf(node + 0x1c),
+                         ui_rdf(node + 0x14), ui_rdf(node + 0x24)};
+          const Affine W{P.a * L.a + P.b * L.c, P.a * L.b + P.b * L.d, P.c * L.a + P.d * L.c, P.c * L.b + P.d * L.d,
+                         P.a * L.tx + P.b * L.ty + P.tx, P.c * L.tx + P.d * L.ty + P.ty};
+          const uint32_t flags = static_cast<uint32_t>(ui_rd4(node + 0xb0));
+          if ((flags & 0x24) == 0x24 && ui_rd8(node + 0x148)) {
+            const float w = static_cast<float>(ui_rd4(node + 0xb8)), h = static_cast<float>(ui_rd4(node + 0xbc));
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            const float cx[4] = {0, w, 0, w}, cy[4] = {0, 0, h, h};
+            for (int k = 0; k < 4; ++k) {
+              const float sx = W.a * cx[k] + W.b * cy[k] + W.tx, sy = W.c * cx[k] + W.d * cy[k] + W.ty;
+              x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
+            }
+            if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && w > 0 && h > 0) {
+              const bool hud = menu_id == 2 || menu_id == 3 || menu_id == 24 || menu_id == 25 || menu_id == 71 ||
+                               menu_id == 75;
+              if (verbose)
+                fprintf(stderr, "[mouseui]   hit menu %d button %#llx id %#x box %.0f,%.0f-%.0f,%.0f\n", menu_id,
+                        static_cast<unsigned long long>(node), ui_rd4(node + 0x90), x0, y0, x1, y1);
+              if (!hud || !best_popup) { best = node; best_popup = !hud; }
+            }
+          }
+          auto children_at = [&](uint64_t list) -> bool {
+            const uint64_t b = ui_rd8(list), e = ui_rd8(list + 8);
+            if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return false;
+            for (uint64_t q = b; q < e; q += 8) walk(ui_rd8(q), W, depth + 1, menu_id);
+            return true;
+          };
+          const uint64_t list = ui_rd8(node + 0xe0);
+          if (list && children_at(list)) return;
+          const uint64_t holder = ui_rd8(node + 0x138);
+          if (holder && ui_rd8(holder + 0xe0)) children_at(ui_rd8(holder + 0xe0));
+        };
+        for (int mid = 0; mid <= 0x9a; ++mid) {
+          const uint64_t menu = ui_rd8(mgr + 0x80 + mid * 8);
+          if (!menu || ui_rdb(menu + 0xa5) != 1) continue;
+          walk(ui_rd8(menu + 0x10), Affine{1, 0, 0, 1, 0, 0}, 0, mid);
+        }
+        return best;
+      };
+      // True when the pointer was handled here and must not reach the touch layer.
+      auto mouse_to_ui = [&](const arc::Window::Pointer& q) -> bool {
+        if (!mouse_ui || !q.mouse || q.id != 0) return false;
+        const uint64_t B = ctx.image_base;
+        if (q.kind == arc::Window::Pointer::Down) {
+          mui = MouseUi{};
+          fprintf(stderr, "[mouseui] frame %ld down %d,%d\n", frames, q.x, q.y);
+          const uint64_t b = button_at(q.x, q.y, true);
+          if (!b) return false;
+          mui.button = b;
+          mui.down_x = q.x;
+          mui.down_y = q.y;
+          ui_guest(B + 0x13ff4c8, {b, static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y)});
+          fprintf(stderr, "[mouseui] press button %#llx id %#x\n", static_cast<unsigned long long>(b), ui_rd4(b + 0x90));
+          return true;
+        }
+        if (mui.drag) {
+          if (q.kind == arc::Window::Pointer::Up) mui.drag = false;
+          return false;
+        }
+        if (!mui.button) return false;
+        const uint64_t b = mui.button;
+        if (q.kind == arc::Window::Pointer::Move) {
+          if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+          // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
+          if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
+          fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);
+          mui.button = 0;
+          mui.drag = true;
+          const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
+          alive = call(pressed, {dx, dy, 0});
+          if (alive) alive = call(moved, {static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y), dx, dy, 0});
+          return true;
+        }
+        // Up: the button's own release when the mouse is still over it, otherwise a cancel.
+        const bool over = button_at(q.x, q.y, false) == b;
+        if (over) ui_guest(B + 0x13ff570, {b});
+        else if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
+        fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s\n", frames, q.x, q.y, over ? "button released (click)" : "cancelled");
+        mui.button = 0;
+        return true;
+      };
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
+        if (mouse_to_ui(p)) continue;
         const uint64_t x = static_cast<uint32_t>(p.x);
         const uint64_t y = static_cast<uint32_t>(p.y);
         const uint64_t fx = static_cast<uint32_t>(p.from_x);
@@ -3285,6 +3434,11 @@ int main(int argc, char** argv) {
               if (act.rfind("tap=", 0) == 0) {
                 out.push_back({f, "press=" + act.substr(4)});
                 out.push_back({f + 2, "release=" + act.substr(4)});
+              } else if (act.rfind("click=", 0) == 0) {
+                // click=XxY (test tooling, 2026-12-02): the same through the window's mouse queue (mdown / mup),
+                // so the mouse path (ARC_MOUSE_UI) sees it as a real click.
+                out.push_back({f, "mdown=" + act.substr(6)});
+                out.push_back({f + 2, "mup=" + act.substr(6)});
               } else {
                 out.push_back({f, act});
               }
@@ -3708,6 +3862,18 @@ int main(int argc, char** argv) {
             finger_x = tx;
             finger_y = ty;
             if (!ok) alive = false;
+            return true;
+          }
+          // mdown=XxY, mmove=XxY, mup=XxY (test tooling, 2026-12-02): mouse button events queued in the window as a
+          // real mouse makes them (delivered next frame), for the mouse path; press= / release= / move= call the
+          // game's touch entry points directly instead.
+          if (a.rfind("mdown=", 0) == 0 || a.rfind("mmove=", 0) == 0 || a.rfind("mup=", 0) == 0) {
+            const size_t eq = a.find('=');
+            int tx = 0, ty = 0;
+            sscanf(a.c_str() + eq + 1, "%dx%d", &tx, &ty);
+            const auto kind = a[1] == 'd' ? arc::Window::Pointer::Down
+                              : a[1] == 'm' ? arc::Window::Pointer::Move : arc::Window::Pointer::Up;
+            window.InjectMouse(kind, tx, ty);
             return true;
           }
           if (a.rfind("press=", 0) == 0 || a.rfind("release=", 0) == 0) {

@@ -50,6 +50,11 @@ set TOWN=%HERE%server\towns\nicktown
 set KEEP=%OUT%\town-keep
 copy /y "%TOWN%" "%KEEP%" > nul || (echo could not copy the town aside; not running & exit /b 1)
 copy /y "%TOWN%.prev" "%KEEP%.prev" > nul 2> nul
+rem ARC_TEST_TOWN=FILE: the run plays that town instead (put in place of the working town, which is put back after).
+if defined ARC_TEST_TOWN (
+  copy /y "%ARC_TEST_TOWN%" "%TOWN%" > nul || (echo could not put the test town in place & exit /b 1)
+  echo === test town %ARC_TEST_TOWN% > "%OUT%\%NAME%-town.txt"
+)
 rem The test build, always: set here so an ARC_BUILD left over from elsewhere cannot point a test at stable\.
 set ARC_BUILD=build-opt
 call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%OUT%\shots\%NAME%.ppm %TAPS% > "%LOG%" 2>&1

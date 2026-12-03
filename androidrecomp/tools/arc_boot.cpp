@@ -795,6 +795,9 @@ void SslReadOverride(Arm64Ctx* c, uint64_t target) {
     TlsSummary("recv", reinterpret_cast<const uint8_t*>(buf), rc);
 }
 
+// The script action traceframes=N: the frame at which the full guest trace goes off again, 0 when off.
+static long trace_frames_until = 0;
+
 // ARC_TRACE_OVR's logger (test tooling, 2026-12-02): arguments in, result out, at most 400 lines per run.
 static const char* PrintableAt(uint64_t p) {
   if (!p || !ReadableHere(reinterpret_cast<const void*>(p), 2)) return nullptr;
@@ -2992,6 +2995,7 @@ int main(int argc, char** argv) {
         bool list = false;    // the held button is in a popup or other non-HUD menu (kept for logging and later use)
         std::chrono::steady_clock::time_point down_t{};  // when the held-back press went down
         bool still = false;   // a left hold became a touch press: jiggle within kDrag of the press is kept from the game
+        long down_frame = 0;
       };
       // Holding to move things (2026-12-02, Nick: "i just need to bring back click-hold to move a building/decoration"
       // and "right click a building start moving it (left click details, right click move)"). The game's own tap and
@@ -3148,6 +3152,193 @@ int main(int argc, char** argv) {
         last_hit_popup = best && best_popup;
         return best;
       };
+      // What is under window point (px, py), everything at once (2026-12-02, Nick: "develop a method to know what is
+      // being clicked on more generically" and "hit boxes ... will frequently overlap"). Logs "[whatat]" lines:
+      //   ui         every button hit (button_at's verbose list) and every drawn indicator whose click box holds it
+      //   world      the ray from the camera through the point (0xe19fec, as 0xe1bb0c makes it from a touch), where
+      //              it meets the ground (0xe1a1d4) and that ground point's grid square (0x10cb5cc)
+      //   flyby / character / building
+      //              every object in that category's scene list scored with the game's own pick functor (the same
+      //              ctor and score method the game's picks run), every one scoring >= 0 listed highest first;
+      //              buildings also say whether rearrange would select them (0x1267778)
+      //   game       the game's own pick per category (0xe1bd6c, 0xe1bcec, 0xe1bb0c). The tap handler (0x8a9090)
+      //              takes the first category that has one, in that order: fly-by, character, building.
+      // Returns the movable building rearrange would take there, or 0. Guest calls only into read-only scoring.
+      struct WhatAt { uint64_t ui = 0, flyby = 0, character = 0, building = 0, movable = 0; float gx = 0, gz = 0; };
+      auto what_at = [&](int px, int py, bool log) -> WhatAt {
+        WhatAt w;
+        const uint64_t B = ctx.image_base;
+        auto gcall = [&](uint64_t addr, std::initializer_list<uint64_t> args, uint64_t x8 = 0) -> bool {
+          if (!addr) return false;
+          ctx.sp = stack_top;
+          memset(ctx.x, 0, sizeof(ctx.x));
+          int i = 0;
+          for (uint64_t v : args) ctx.x[i++] = v;
+          ctx.x[8] = x8;
+          EntryCall c{};
+          call_guest(addr, &c);
+          return c.rc == 0;
+        };
+        auto score_of = [&](uint64_t functor, uint64_t obj) -> float {
+          return gcall(ui_rd8(ui_rd8(functor) + 0x10), {functor, obj}) ? ctx.q[0].f32[0] : -2.0f;
+        };
+        w.ui = button_at(px, py, log);
+        if (log) {
+          std::vector<mods::IndicatorButton> ind;
+          mods::IndicatorButtons(&ind);
+          for (const auto& ib : ind)
+            if (ib.drawn && px >= ib.hx0 && px <= ib.hx1 && py >= ib.hy0 && py <= ib.hy1)
+              fprintf(stderr, "[whatat] ui indicator type %d item %#llx box %.0f,%.0f-%.0f,%.0f\n", ib.type,
+                      static_cast<unsigned long long>(ib.item), ib.hx0, ib.hy0, ib.hx1, ib.hy1);
+          fprintf(stderr, "[whatat] ui winner %#llx\n", static_cast<unsigned long long>(w.ui));
+        }
+        const uint64_t holder = ui_rd8(B + 0x1aec538);
+        const uint64_t scene = holder ? ui_rd8(holder + 0xd0) : 0;
+        if (!scene) {
+          if (log) fprintf(stderr, "[whatat] no scene\n");
+          return w;
+        }
+        alignas(16) static float scr[2], ray[6], ground[3];
+        alignas(16) static int32_t grid[2];
+        scr[0] = static_cast<float>(px);
+        scr[1] = static_cast<float>(py);
+        memset(ray, 0, sizeof(ray));
+        memset(ground, 0, sizeof(ground));
+        memset(grid, 0, sizeof(grid));
+        gcall(B + 0xe19fec, {reinterpret_cast<uint64_t>(scr), reinterpret_cast<uint64_t>(ray)});
+        // Where the ray meets the ground plane y = 0, the formula of 0xe1a1d4 (computed here: called as a guest
+        // function its result came back 0,0,0 through both the pointer and s0..s2, runs whatat1 and whatat1b).
+        {
+          const float dx = ray[3] - ray[0], dy = ray[4] - ray[1], dz = ray[5] - ray[2];
+          if (std::fabs(dy) >= 0.0001f) {
+            const float t = -ray[1] / dy;
+            ground[0] = ray[0] + dx * t;
+            ground[1] = 0;
+            ground[2] = ray[2] + dz * t;
+          }
+        }
+        gcall(B + 0x10cb5cc, {reinterpret_cast<uint64_t>(ground), reinterpret_cast<uint64_t>(&grid[0]),
+                              reinterpret_cast<uint64_t>(&grid[1])});
+        w.gx = ground[0];
+        w.gz = ground[2];
+        if (log)
+          fprintf(stderr, "[whatat] world ray %.1f,%.1f,%.1f -> %.1f,%.1f,%.1f ground %.2f,%.2f,%.2f grid %d,%d\n",
+                  ray[0], ray[1], ray[2], ray[3], ray[4], ray[5], ground[0], ground[1], ground[2], grid[0], grid[1]);
+        const uint64_t near_p = reinterpret_cast<uint64_t>(&ray[0]), far_p = reinterpret_cast<uint64_t>(&ray[3]);
+        // Predicate object as 0xe1bb0c builds it (ObjectTouchPredicateFunction, no function = accept all).
+        alignas(16) static uint64_t pred[2];
+        pred[0] = B + 0x19fc5f0;
+        pred[1] = 0;
+        // The character pick's kind as the tap handler builds it when not in the quest-target mode: any priority.
+        alignas(16) static int32_t ckind[2];
+        ckind[0] = -1;
+        ckind[1] = 0x0001;  // byte +4 = 1 (priority not needed), byte +5 = 0
+        const uint64_t bkind = ui_rd8(B + 0x1abccc8);
+        struct Cand { float s; uint64_t obj; };
+        auto report = [&](const char* cat, std::vector<Cand>& v, int total, bool movable_check) {
+          std::sort(v.begin(), v.end(), [](const Cand& a, const Cand& b) { return a.s > b.s; });
+          if (log) fprintf(stderr, "[whatat] %s: %d scored, %zu hit\n", cat, total, v.size());
+          const uint64_t mgr = ui_rd8(B + 0x1ae3f48);
+          for (const auto& c : v) {
+            int mov = -1;
+            if (movable_check && mgr) mov = gcall(B + 0x1267778, {mgr, c.obj, 0}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+            // The object's 3D box (vfunc +0x88: min x,y,z then max x,y,z, as the building score reads it) and whether
+            // the ground point is inside its footprint. A ray hit on a tall box can be far from the footprint
+            // (whatat1: snow above a house hit the house); the hold's selection goes by the ground point.
+            alignas(16) static float box[6];
+            memset(box, 0, sizeof(box));
+            memset(&ctx.q[0], 0, sizeof(ctx.q[0]));  // its float argument, 0 as the score passes it (0x1067ea4)
+            gcall(ui_rd8(ui_rd8(c.obj) + 0x88), {c.obj, reinterpret_cast<uint64_t>(box)}, reinterpret_cast<uint64_t>(box));
+            const bool foot = box[3] > box[0] && ground[0] >= box[0] && ground[0] <= box[3] && ground[2] >= box[2] &&
+                              ground[2] <= box[5];
+            if (mov == 1 && foot && !w.movable) w.movable = c.obj;
+            if (log)
+              fprintf(stderr, "[whatat]   %s %#llx vtable +%#llx score %.7f box %.1f,%.1f,%.1f-%.1f,%.1f,%.1f%s%s\n",
+                      cat, static_cast<unsigned long long>(c.obj), static_cast<unsigned long long>(ui_rd8(c.obj) - B),
+                      c.s, box[0], box[1], box[2], box[3], box[4], box[5], foot ? " UNDER" : " ray only",
+                      mov == 1 ? " movable" : mov == 0 ? " not movable" : "");
+          }
+        };
+        // A std::list in the scene (node: +0 next, +0x10 object), as 0x1067350 / 0x10673d8 walk it.
+        auto score_list = [&](uint64_t head, uint64_t functor, std::vector<Cand>* out) -> int {
+          int n = 0;
+          for (uint64_t node = ui_rd8(head); node && node != head && n < 5000; node = ui_rd8(node), ++n) {
+            const uint64_t obj = ui_rd8(node + 0x10);
+            if (!obj) continue;
+            const float s = score_of(functor, obj);
+            if (s >= 0) out->push_back({s, obj});
+          }
+          return n;
+        };
+        {  // fly-bys: functor 0x1067fb8 (near, far), list scene + 0x2d8 (0x113fcc8)
+          alignas(16) static uint8_t f[0x20];
+          memset(f, 0, sizeof(f));
+          std::vector<Cand> v;
+          int n = 0;
+          if (gcall(B + 0x1067fb8, {reinterpret_cast<uint64_t>(f), near_p, far_p})) n = score_list(scene + 0x2d8, reinterpret_cast<uint64_t>(f), &v);
+          report("flyby", v, n, false);
+        }
+        {  // characters: functor 0x1067a3c (near, far, predicate, kind), list scene + 0x298 (0x113f9b8)
+          alignas(16) static uint8_t f[0x40];
+          memset(f, 0, sizeof(f));
+          std::vector<Cand> v;
+          int n = 0;
+          alignas(16) static uint64_t cpred[2];  // 0xe1bcec's predicate: function 0xe1bcdc
+          cpred[0] = B + 0x19fc5f0;
+          cpred[1] = B + 0xe1bcdc;
+          if (gcall(B + 0x1067a3c, {reinterpret_cast<uint64_t>(f), near_p, far_p, reinterpret_cast<uint64_t>(cpred),
+                                    reinterpret_cast<uint64_t>(ckind)}))
+            n = score_list(scene + 0x298, reinterpret_cast<uint64_t>(f), &v);
+          report("character", v, n, false);
+        }
+        if (bkind) {  // buildings: functor 0x1067d8c (near, far, predicate, kind) over the deque *(scene + 0x5b0)
+          alignas(16) static uint8_t f[0x30];
+          alignas(16) static uint64_t ib[4], ie[4];
+          memset(f, 0, sizeof(f));
+          memset(ib, 0, sizeof(ib));
+          memset(ie, 0, sizeof(ie));
+          std::vector<Cand> v;
+          int n = 0;
+          const uint64_t cont = ui_rd8(scene + 0x5b0), cvt = ui_rd8(cont);
+          if (cont && cvt &&
+              gcall(B + 0x1067d8c, {reinterpret_cast<uint64_t>(f), near_p, far_p, reinterpret_cast<uint64_t>(pred), bkind}) &&
+              gcall(ui_rd8(cvt + 0x70), {cont}, reinterpret_cast<uint64_t>(ib)) &&
+              gcall(ui_rd8(cvt + 0x78), {cont}, reinterpret_cast<uint64_t>(ie))) {
+            // libc++ deque iterator as 0x1067274 walks it: +0 current, +0x10 block end, +0x18 map slot; 32 per block.
+            uint64_t cur = ib[0], blk_end = ib[2], slot = ib[3];
+            const uint64_t end = ie[0];
+            while (cur && cur != end && n < 20000) {
+              const uint64_t obj = ui_rd8(cur);
+              ++n;
+              if (obj) {
+                const float s = score_of(reinterpret_cast<uint64_t>(f), obj);
+                if (s >= 0) v.push_back({s, obj});
+              }
+              cur += 8;
+              if (cur == blk_end) {
+                slot += 8;
+                cur = ui_rd8(slot);
+                blk_end = cur + 0x100;
+              }
+            }
+          }
+          report("building", v, n, true);
+        }
+        // The game's own picks, from a touch at the point (two ints at +8), as the tap handler calls them.
+        alignas(16) static uint8_t touch[0x48];
+        memset(touch, 0, sizeof(touch));
+        const int32_t pt[2] = {px, py};
+        memcpy(touch + 8, pt, 8);
+        const uint64_t t = reinterpret_cast<uint64_t>(touch);
+        if (gcall(B + 0xe1bd6c, {t})) w.flyby = ctx.x[0];
+        if (gcall(B + 0xe1bcec, {t, reinterpret_cast<uint64_t>(ckind)})) w.character = ctx.x[0];
+        if (bkind && gcall(B + 0xe1bb0c, {t, 0, bkind})) w.building = ctx.x[0];
+        if (log)
+          fprintf(stderr, "[whatat] game flyby %#llx character %#llx building %#llx; movable %#llx\n",
+                  static_cast<unsigned long long>(w.flyby), static_cast<unsigned long long>(w.character),
+                  static_cast<unsigned long long>(w.building), static_cast<unsigned long long>(w.movable));
+        return w;
+      };
       // True when the pointer was handled here and must not reach the touch layer.
       auto mouse_to_ui = [&](const arc::Window::Pointer& q) -> bool {
         if (q.mouse && q.right && !mouse_ui) return true;  // the right button only means something here
@@ -3173,6 +3364,7 @@ int main(int argc, char** argv) {
             mui.down_x = q.x;
             mui.down_y = q.y;
             mui.down_t = std::chrono::steady_clock::now();
+            mui.down_frame = frames;
             return true;
           }
           mui.button = b;
@@ -3226,6 +3418,25 @@ int main(int argc, char** argv) {
             if (button_at(mui.down_x, mui.down_y, false)) {
               fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click on a button, dropped\n", frames, q.x, q.y);
               return true;
+            }
+            // Only on a building or decoration the player can move (Nick, 2026-12-02: right click on empty ground and
+            // on a character entered rearrange with nothing selected, "i want it to do nothing"; roads and rivers
+            // too, they are edited square by square). The game's hold enters rearrange wherever it is (0x88bcf0), so
+            // ask what_at first. A fly-by or character the game's tap would take (they come before buildings in its
+            // order) means nothing. Otherwise the building must have its footprint under the point, not just its
+            // tall 3D box (the snow in front of a house hit the house's box), and rearrange's own check must accept
+            // it; roads and rivers are terrain, not in the building list, so they give nothing (run roadhold: the
+            // game's own hold on a road selected no square either).
+            {
+              const WhatAt w = what_at(mui.down_x, mui.down_y, false);
+              const char* why = w.flyby ? "a fly-by" : w.character ? "a character" : !w.movable ? "nothing movable" : nullptr;
+              if (why) {
+                fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click on %s (ground %.0f,%.0f), dropped\n", frames,
+                        q.x, q.y, why, w.gx, w.gz);
+                return true;
+              }
+              fprintf(stderr, "[mouseui] right click: movable %#llx under %.0f,%.0f\n",
+                      static_cast<unsigned long long>(w.movable), w.gx, w.gz);
             }
             synth.on = true;
             synth.x = mui.down_x;
@@ -3295,12 +3506,20 @@ int main(int argc, char** argv) {
         else
           alive = call(released, {x, y, id});
       }
+      if (trace_frames_until > 0 && frames >= trace_frames_until) {
+        arc_trace_force(0);
+        fprintf(stderr, "[trace] frame %ld: full guest trace off\n", frames);
+        trace_frames_until = 0;
+      }
       // The two holds (see SynthHold): a left press held still long enough becomes a touch press; a right-click hold
       // lets go when its time is up.
       if (alive && mouse_ui) {
         const auto now = std::chrono::steady_clock::now();
         if (synth.on && frames >= synth.until) synth_end("time");
-        if (alive && mui.miss && !mui.pan && !touch_clicks && now - mui.down_t >= std::chrono::milliseconds(kHoldMs)) {
+        // Two frames as well as the time: a slow frame must not turn a click into a hold (run pick1: a traced frame
+        // took longer than kHoldMs between a scripted press and its release).
+        if (alive && mui.miss && !mui.pan && !touch_clicks && frames - mui.down_frame >= 2 &&
+            now - mui.down_t >= std::chrono::milliseconds(kHoldMs)) {
           mui.miss = false;
           mui.drag = true;
           mui.still = true;
@@ -3877,6 +4096,23 @@ int main(int argc, char** argv) {
           memcpy(&mgr, reinterpret_cast<const void*>(ctx.image_base + 0x1ae0128), 8);
           if (a.rfind("mark=", 0) == 0) {
             fprintf(stderr, "[mark] frame %ld %s\n", frames + 1, a.c_str() + 5);
+            return true;
+          }
+          // traceframes=N (2026-12-02): every guest function entered in the next N frames, one "[fn]" line each,
+          // for comparing what two inputs run (the count method). Ended by the frame loop (trace_frames_until).
+          // whatat=XxY: everything under window point X,Y (what_at, "[whatat]" lines).
+          if (a.rfind("whatat=", 0) == 0) {
+            int wx = 0, wy = 0;
+            if (sscanf(a.c_str() + 7, "%dx%d", &wx, &wy) == 2) {
+              fprintf(stderr, "[whatat] frame %ld at %d,%d\n", frames, wx, wy);
+              what_at(wx, wy, true);
+            }
+            return true;
+          }
+          if (a.rfind("traceframes=", 0) == 0) {
+            trace_frames_until = frames + atol(a.c_str() + 12);
+            fprintf(stderr, "[trace] frame %ld: full guest trace until frame %ld\n", frames, trace_frames_until);
+            arc_trace_force(1);
             return true;
           }
           if (a == "storeelems" && mgr) {

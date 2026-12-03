@@ -2979,14 +2979,24 @@ int main(int argc, char** argv) {
       // reaches the press dispatcher 0x127e3c0) on mouse up over it. Its move method (22, 0x13ff518), which lets go
       // of the button once the finger strays more than +0x160 pixels, is never called, so mouse jitter cannot cancel
       // a click. Moving more than kDrag pixels while holding a button cancels it (method 24, 0x13ff5dc) and becomes
-      // an ordinary touch drag from the press point, so lists still scroll. Anything that is not a button (the town,
-      // buildings, characters) still goes through touch. CODE-MAP "Mouse straight to the UI".
+      // an ordinary touch drag from the press point, so lists still scroll. A click on anything that is not a button
+      // (the town, buildings, characters) is dropped; a drag there still goes through touch (see touch_clicks below).
+      // CODE-MAP "Mouse straight to the UI".
       static const bool mouse_ui = [] { const char* v = getenv("ARC_MOUSE_UI"); return v && *v == '1'; }();
       struct MouseUi {
         uint64_t button = 0;  // the button held by the mouse, 0 when none
         int down_x = 0, down_y = 0;
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
+        bool miss = false;    // a press held back from touch: left on no button, or any right press
+        bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
       };
+      // A left click on no button (town ground, buildings, characters) is dropped, not passed to touch, and so is a
+      // left drag there (Nick, 2026-12-02: the touch fallback made the new indicator click boxes impossible to test,
+      // since the game's own larger tap boxes and its building taps still answered; "left click drag stops moving the
+      // town. right click drag pans, left click drag only relevant in rearrange mode"). A right drag anywhere becomes a
+      // touch drag from where it was pressed, so the town pans; a right click without a drag is dropped.
+      // ARC_MOUSE_TOUCH_CLICKS=1 passes left clicks and drags on no button to touch again.
+      static const bool touch_clicks = [] { const char* v = getenv("ARC_MOUSE_TOUCH_CLICKS"); return v && *v == '1'; }();
       static MouseUi mui;
       constexpr int kDrag = 8;
       auto ui_guest = [&](uint64_t addr, std::initializer_list<uint64_t> args) -> bool {
@@ -3102,13 +3112,28 @@ int main(int argc, char** argv) {
       };
       // True when the pointer was handled here and must not reach the touch layer.
       auto mouse_to_ui = [&](const arc::Window::Pointer& q) -> bool {
+        if (q.mouse && q.right && !mouse_ui) return true;  // the right button only means something here
         if (!mouse_ui || !q.mouse || q.id != 0) return false;
         const uint64_t B = ctx.image_base;
+        if (q.kind == arc::Window::Pointer::Down && q.right) {
+          mui = MouseUi{};
+          mui.miss = mui.pan = true;
+          mui.down_x = q.x;
+          mui.down_y = q.y;
+          fprintf(stderr, "[mouseui] frame %ld right down %d,%d\n", frames, q.x, q.y);
+          return true;
+        }
         if (q.kind == arc::Window::Pointer::Down) {
           mui = MouseUi{};
           fprintf(stderr, "[mouseui] frame %ld down %d,%d\n", frames, q.x, q.y);
           const uint64_t b = button_at(q.x, q.y, true);
-          if (!b) return false;
+          if (!b && touch_clicks) return false;
+          if (!b) {
+            mui.miss = true;
+            mui.down_x = q.x;
+            mui.down_y = q.y;
+            return true;
+          }
           mui.button = b;
           mui.down_x = q.x;
           mui.down_y = q.y;
@@ -3119,6 +3144,24 @@ int main(int argc, char** argv) {
         if (mui.drag) {
           if (q.kind == arc::Window::Pointer::Up) mui.drag = false;
           return false;
+        }
+        if (mui.miss) {
+          if (q.kind == arc::Window::Pointer::Up) {
+            mui.miss = false;
+            fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s, dropped\n", frames, q.x, q.y,
+                    mui.pan ? "right click without a drag" : "left click or drag on no button");
+            return true;
+          }
+          if (!mui.pan) return true;  // a left drag on no button moves nothing
+          if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
+          // A right drag: a touch drag from the press point (the town pans).
+          fprintf(stderr, "[mouseui] right drag from %d,%d: touch takes over (pan)\n", mui.down_x, mui.down_y);
+          mui.miss = false;
+          mui.drag = true;
+          const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
+          alive = call(pressed, {dx, dy, 0});
+          if (alive) alive = call(moved, {static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y), dx, dy, 0});
+          return true;
         }
         if (!mui.button) return false;
         const uint64_t b = mui.button;
@@ -3994,13 +4037,15 @@ int main(int argc, char** argv) {
               alive = false;
             return true;
           }
-          if (a.rfind("mdown=", 0) == 0 || a.rfind("mmove=", 0) == 0 || a.rfind("mup=", 0) == 0) {
+          // mdown= / mmove= / mup=XxY: the left mouse button; rdown= / rmove= / rup=XxY: the right one.
+          if (a.rfind("mdown=", 0) == 0 || a.rfind("mmove=", 0) == 0 || a.rfind("mup=", 0) == 0 ||
+              a.rfind("rdown=", 0) == 0 || a.rfind("rmove=", 0) == 0 || a.rfind("rup=", 0) == 0) {
             const size_t eq = a.find('=');
             int tx = 0, ty = 0;
             sscanf(a.c_str() + eq + 1, "%dx%d", &tx, &ty);
             const auto kind = a[1] == 'd' ? arc::Window::Pointer::Down
                               : a[1] == 'm' ? arc::Window::Pointer::Move : arc::Window::Pointer::Up;
-            window.InjectMouse(kind, tx, ty);
+            window.InjectMouse(kind, tx, ty, a[0] == 'r');
             return true;
           }
           if (a.rfind("press=", 0) == 0 || a.rfind("release=", 0) == 0) {

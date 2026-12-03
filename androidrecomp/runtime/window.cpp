@@ -300,7 +300,9 @@ bool Window::PumpEvents() {
         // A click ends text entry, as a tap away from the field hides Android's keyboard; the text already went
         // to the game. A tap on a field makes the game ask for the keyboard again.
         if (text_active_) EndTextEntry();
-        if (e.button.button == SDL_BUTTON_LEFT) {
+        // Left, or right (local, 2026-12-02: with ARC_MOUSE_UI a right drag pans the town; the host decides). One
+        // button at a time: the engine tracks one finger.
+        if ((e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) && !down_) {
           // A real press arriving mid-wheel-drag has to end that drag first.
           // The engine tracks one finger: two presses with no release between
           // them leave it holding something forever, and the next tap goes
@@ -315,15 +317,16 @@ bool Window::PumpEvents() {
           last_x_ = e.button.x;
           last_y_ = e.button.y;
           down_ = true;
+          down_right_ = e.button.button == SDL_BUTTON_RIGHT;
           pointers_.push_back({Pointer::Down, last_x_, last_y_, last_x_,
-                               last_y_, 0, true});
+                               last_y_, 0, true, down_right_});
         }
         break;
       case SDL_MOUSEBUTTONUP:
-        if (e.button.button == SDL_BUTTON_LEFT && down_) {
+        if (down_ && e.button.button == (down_right_ ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT)) {
           down_ = false;
           pointers_.push_back({Pointer::Up, e.button.x, e.button.y, last_x_,
-                               last_y_, 0, true});
+                               last_y_, 0, true, down_right_});
           last_x_ = e.button.x;
           last_y_ = e.button.y;
         }
@@ -348,7 +351,7 @@ bool Window::PumpEvents() {
             pointers_.back().y = e.motion.y;
           } else {
             pointers_.push_back({Pointer::Move, e.motion.x, e.motion.y,
-                                 last_x_, last_y_, 0, true});
+                                 last_x_, last_y_, 0, true, down_right_});
           }
           last_x_ = e.motion.x;
           last_y_ = e.motion.y;

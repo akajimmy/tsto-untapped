@@ -4659,6 +4659,33 @@ int main(int argc, char** argv) {
             }
             return true;
           }
+          if (a == "cullprobe") {
+            // cullprobe (tests, 2026-12-03, building culling): the point buildings are culled around (visibility
+            // manager [0x1adfbb0] +0 / +4, set from the screen centre by 0x1240f6c), the cached squared screen
+            // diagonal 0x1adfb88, the renderer size the centre comes from ([[0x1abcd18]] +0x60 w, +0x5c h) and the
+            // town camera's position and zoom.
+            auto rd = [&](uint64_t p, void* out, size_t n) {
+              if (!p || !ReadableHere(reinterpret_cast<const void*>(p), n)) return false;
+              memcpy(out, reinterpret_cast<const void*>(p), n);
+              return true;
+            };
+            uint64_t vis = 0, holder = 0, cam = 0, pp = 0, app = 0;
+            float pt[2] = {0, 0}, diag = 0, cf[3] = {0, 0, 0};
+            uint32_t wh[2] = {0, 0};
+            rd(ctx.image_base + 0x1adfbb0, &vis, 8);
+            rd(vis, pt, 8);
+            rd(ctx.image_base + 0x1adfb88, &diag, 4);
+            rd(ctx.image_base + 0x1abcd18, &pp, 8);
+            rd(pp, &app, 8);
+            rd(app + 0x5c, wh, 8);
+            rd(ctx.image_base + 0x1adfb90, &holder, 8);
+            rd(holder + 0xb8, &cam, 8);
+            rd(cam + 0x3c, cf, 8);
+            rd(cam + 0x84, cf + 2, 4);
+            fprintf(stderr, "[cull] frame %ld point %.1f,%.1f diag %.0f size %ux%u cam %.1f,%.1f zoom %.3f\n", frames,
+                    pt[0], pt[1], diag > 0 ? std::sqrt(diag) : 0.0, wh[1], wh[0], cf[0], cf[1], cf[2]);
+            return true;
+          }
           if (a.rfind("pan=", 0) == 0) {
             // pan=DXxDY (tests): hold a WASD direction (-1, 0, 1 each, e.g. pan=1x0 = D) until pan=0x0. An x, not a
             // comma: the script separates its steps with commas.

@@ -235,15 +235,57 @@ void RecacheDiagonal(float z, long frame) {
   }
   if (!pending && (frame % 60) != 0) return;
   if (pending) --pending;
-  const float before = Ref<float>(At(0x1adfb88));
+  // The diagonal is also the cull range (see WideCullHook): stored times ARC_CULL_RANGE (default 2, squared since
+  // the game keeps it squared), so a building is drawn out to two screen diagonals from the centre.
+  static const float range = [] {
+    const float r = SettingFloat("ARC_CULL_RANGE", 2.f);
+    return r >= 1.f && r <= 10.f ? r : 2.f;
+  }();
+  static float last_raw = 0;
   if (!Call(0x71b8f0).ok) return;
-  const float after = Ref<float>(At(0x1adfb88));
-  if (before > 0 && std::fabs(after - before) > before * 0.01f) {
+  const float raw = Ref<float>(At(0x1adfb88));
+  Ref<float>(At(0x1adfb88)) = raw * range * range;
+  if (last_raw <= 0 || std::fabs(raw - last_raw) > last_raw * 0.01f) {
     static int said = 0;
     if (said++ < 40)
-      Log("[zoom] screen diagonal recached at zoom %.3f: %.0f -> %.0f town units\n", z, std::sqrt(before),
-          std::sqrt(after));
+      Log("[zoom] screen diagonal at zoom %.3f: %.0f town units (was %.0f); cull range x%.1f = %.0f\n", z,
+          std::sqrt(raw), last_raw > 0 ? std::sqrt(last_raw) : 0.0, range, std::sqrt(raw) * range);
   }
+  last_raw = raw;
+}
+
+// Diagnostic for the edge pop-out: the building visibility check 0x11dac8c (from 0x11410a8) hides a building whose
+// squared distance from the screen centre (it keeps it at +0x26c) is past the cached diagonal (squared, 0x1adfb88).
+// Logs the first such hides and a count, so a session that still shows pop-outs says whether this check did it.
+void BuildingCullHook(Hooked& h) {
+  const uint64_t b = h.X(0);
+  h.Original();
+  if (!b || !Readable(b + 0x26c, 4)) return;
+  const float d2 = Get<float>(b + 0x26c), lim = Ref<float>(At(0x1adfb88));
+  if (!(d2 > lim)) return;
+  static long hides = 0;
+  ++hides;
+  if (hides <= 20 || hides % 200000 == 0)
+    Log("[cull] building %#llx hidden by distance: %.0f > %.0f town units (%ld so far)\n",
+        static_cast<unsigned long long>(b), std::sqrt(d2), std::sqrt(lim), hides);
+}
+
+// Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
+// the whole building pops out"; "find a way to extend whatever the range is beyond the screen size"). A town
+// object's visibility update 0x1046cec (13 callers) hides it unless it is within the screen diagonal of the screen
+// centre (squared distance vs 0x1adfb88) AND this on-screen test 0x10544e4 passes: four corners of its box, widened
+// by half its size, projected (0x105d7fc) and compared with 0 and the renderer size. Answering yes here leaves only
+// the distance test, so anything within the cull range of the centre (ARC_CULL_RANGE screen diagonals, default 2,
+// see RecacheDiagonal) stays drawn. ARC_WIDE_CULL=0 gives the game's own test back.
+void WideCullHook(Hooked& h) {
+  static const bool on = !SettingOff("ARC_WIDE_CULL");
+  h.Original();
+  if (!on || (h.X(0) & 1)) return;
+  h.SetX(0, 1);
+  static long overruled = 0;
+  ++overruled;
+  if (overruled == 1 || overruled == 100 || overruled == 1000 || overruled % 10000 == 0)
+    Log("[cull] on-screen test said no %ld times; kept drawn (ARC_WIDE_CULL)\n", overruled);
 }
 
 }  // namespace
@@ -253,6 +295,8 @@ namespace detail {
 void InstallCamera() {
   Hook(0x125a36c, HudPressHook);
   Hook(0x125c32c, HudImageHook);
+  Hook(0x10544e4, WideCullHook);
+  Hook(0x11dac8c, BuildingCullHook);
 }
 
 // Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44

@@ -3087,11 +3087,12 @@ int main(int argc, char** argv) {
         const uint64_t mgr = ui_rd8(base + 0x1ae0128);
         if (!mgr) return 0;
         struct Affine { float a, b, c, d, tx, ty; };
+        struct Clip { float x0, y0, x1, y1; };  // window pixels; a scrolling list's own area (see below)
         uint64_t best = 0;
         bool best_popup = false;
         int visited = 0;
-        std::function<void(uint64_t, const Affine&, int, int)> walk = [&](uint64_t node, const Affine& P, int depth,
-                                                                         int menu_id) {
+        std::function<void(uint64_t, const Affine&, int, int, const Clip&)> walk =
+            [&](uint64_t node, const Affine& P, int depth, int menu_id, const Clip& C) {
           if (!node || depth > 24 || ++visited > 6000) return;
           const uint64_t vt = ui_rd8(node);
           if (vt < base + 0x1900000 || vt > base + 0x1b10000) return;
@@ -3116,8 +3117,10 @@ int main(int argc, char** argv) {
               const float sx = W.a * cx[k] + W.b * cy[k] + W.tx, sy = W.c * cx[k] + W.d * cy[k] + W.ty;
               x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
             }
-            if (all && w > 0 && h > 0) all->push_back({menu_id, ui_rd4(node + 0x90), x0, y0, x1, y1});
-            if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && w > 0 && h > 0) {
+            const bool shown = x0 < C.x1 && x1 > C.x0 && y0 < C.y1 && y1 > C.y0;
+            if (all && w > 0 && h > 0 && shown) all->push_back({menu_id, ui_rd4(node + 0x90), x0, y0, x1, y1});
+            if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && w > 0 && h > 0 && px >= C.x0 && px <= C.x1 &&
+                py >= C.y0 && py <= C.y1) {
               const bool hud = menu_id == 2 || menu_id == 3 || menu_id == 24 || menu_id == 25 || menu_id == 71 ||
                                menu_id == 75;
               if (verbose)
@@ -3126,23 +3129,58 @@ int main(int argc, char** argv) {
               if (!hud || !best_popup) { best = node; best_popup = !hud; }
             }
           }
-          auto children_at = [&](uint64_t list) -> bool {
+          const uint64_t holder = ui_rd8(node + 0x138);
+          // A scrolling list (BGMenuScrollable, vtable +0x1a51e50) keeps its scroll in its own fields, +0x118 (x) and
+          // +0x11c (y). Its draw method (0x1407264) writes them into its contents container's (+0x138) tx/ty for the
+          // draw only, so the stored transforms do not show the scroll. Without this every button in a scrolled list
+          // was boxed where it would sit unscrolled: Burns's job list was scrolled 144 px, a click on "Read from the
+          // Necronomicon" hit the box of the golf row scrolled out above it, and he went golfing (Nick's game,
+          // 2026-12-03; touch taps were right). Rows outside the list's own 0..+0xb8 x 0..+0xbc are not drawn:
+          // clipped.
+          Affine Wc = W;  // the contents container's parent frame, scroll included
+          Clip Cc = C;
+          const bool scroller = vt == base + 0x1a51e50 && holder;
+          if (scroller) {
+            const float sx = ui_rdf(node + 0x118), sy = ui_rdf(node + 0x11c);
+            if (std::isfinite(sx) && std::isfinite(sy) && std::fabs(sx) < 1e6f && std::fabs(sy) < 1e6f) {
+              Wc.tx = W.a * sx + W.b * sy + W.tx;
+              Wc.ty = W.c * sx + W.d * sy + W.ty;
+            }
+            const float w = static_cast<float>(ui_rd4(node + 0xb8)), h = static_cast<float>(ui_rd4(node + 0xbc));
+            if (w > 0 && h > 0) {
+              float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+              const float cx[4] = {0, w, 0, w}, cy[4] = {0, 0, h, h};
+              for (int k = 0; k < 4; ++k) {
+                const float qx = W.a * cx[k] + W.b * cy[k] + W.tx, qy = W.c * cx[k] + W.d * cy[k] + W.ty;
+                x0 = std::min(x0, qx); x1 = std::max(x1, qx); y0 = std::min(y0, qy); y1 = std::max(y1, qy);
+              }
+              Cc = Clip{std::max(C.x0, x0), std::max(C.y0, y0), std::min(C.x1, x1), std::min(C.y1, y1)};
+            }
+            if (verbose)
+              fprintf(stderr, "[mouseui]   scroll list %#llx scroll %.0f,%.0f area %.0f,%.0f-%.0f,%.0f\n",
+                      static_cast<unsigned long long>(node), sx, sy, Cc.x0, Cc.y0, Cc.x1, Cc.y1);
+          }
+          auto children_at = [&](uint64_t list, bool contents) -> bool {
             const uint64_t b = ui_rd8(list), e = ui_rd8(list + 8);
             if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return false;
-            for (uint64_t q = b; q < e; q += 8) walk(ui_rd8(q), W, depth + 1, menu_id);
+            for (uint64_t q = b; q < e; q += 8) {
+              const uint64_t child = ui_rd8(q);
+              // The contents container may also be listed as an ordinary child: it is still the part that scrolls.
+              const bool scrolls = contents || (scroller && child == holder);
+              walk(child, scrolls ? Wc : W, depth + 1, menu_id, scrolls ? Cc : C);
+            }
             return true;
           };
           const uint64_t list = ui_rd8(node + 0xe0);
-          if (list && children_at(list)) return;
-          const uint64_t holder = ui_rd8(node + 0x138);
-          if (holder && ui_rd8(holder + 0xe0)) children_at(ui_rd8(holder + 0xe0));
+          if (list && children_at(list, false)) return;
+          if (holder && ui_rd8(holder + 0xe0)) children_at(ui_rd8(holder + 0xe0), scroller);
         };
         bool town_only = true;  // only HUD-family menus showing: the town is what is under the cursor
         for (int mid = 0; mid <= 0x9a; ++mid) {
           const uint64_t menu = ui_rd8(mgr + 0x80 + mid * 8);
           if (!menu || ui_rdb(menu + 0xa5) != 1) continue;
           if (!(mid == 2 || mid == 3 || mid == 24 || mid == 25 || mid == 71 || mid == 75)) town_only = false;
-          walk(ui_rd8(menu + 0x10), Affine{1, 0, 0, 1, 0, 0}, 0, mid);
+          walk(ui_rd8(menu + 0x10), Affine{1, 0, 0, 1, 0, 0}, 0, mid, Clip{-1e9f, -1e9f, 1e9f, 1e9f});
         }
         // The town's floating indicators (rent ready, quest marks, job done, dropped rewards; mods\indicators.cpp),
         // under the HUD and only when nothing covers the town. Of several under the cursor, the one whose centre is
@@ -3949,15 +3987,15 @@ int main(int argc, char** argv) {
       // E.g. "1300:shot=a.ppm,1310:maximize,1400:shot=b.ppm,1410:restore,1500:shot=c.ppm".
       {
         struct WinStep { long frame; std::string action; };
-        static std::vector<WinStep> steps = [] {
+        // base: added to every step's frame (0 for ARC_WINDOW_SCRIPT, the current frame for a steps file).
+        auto parse_steps = [](const char* s, long base) {
           std::vector<WinStep> out;
-          const char* s = getenv("ARC_WINDOW_SCRIPT");
           for (const char* p = s; p && *p;) {
             const char* comma = strchr(p, ',');
             const std::string item(p, comma ? comma - p : strlen(p));
             const size_t colon = item.find(':');
             if (colon != std::string::npos) {
-              const long f = strtol(item.c_str(), nullptr, 10);
+              const long f = base + strtol(item.c_str(), nullptr, 10);
               const std::string act = item.substr(colon + 1);
               // tap=XxY (test tooling, 2026-12-01): press at X,Y (window pixels) on this frame, release two
               // frames later, like _run.cmd's taps but without its command-line length limit (long soaks).
@@ -3988,7 +4026,29 @@ int main(int argc, char** argv) {
             p = comma ? comma + 1 : p + strlen(p);
           }
           return out;
-        }();
+        };
+        static std::vector<WinStep> steps = parse_steps(getenv("ARC_WINDOW_SCRIPT"), 0);
+        // ARC_STEPS_FILE=PATH (test tooling, 2026-12-03): steps added while a run goes, so a test can look at a
+        // screenshot before choosing its next click. Checked every 10 frames; the file holds steps in the
+        // ARC_WINDOW_SCRIPT form with frames counted from when it is read ("5:click=100x200,30:shot=a.ppm"), and is
+        // deleted once read. A run meant for this needs a frame count long enough to wait in.
+        {
+          static const char* const steps_file = getenv("ARC_STEPS_FILE");
+          if (steps_file && *steps_file && frames % 10 == 0) {
+            if (FILE* f = fopen(steps_file, "rb")) {
+              std::string text;
+              char buf[1024];
+              for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+              fclose(f);
+              remove(steps_file);
+              while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+              const std::vector<WinStep> more = parse_steps(text.c_str(), frames);
+              steps.insert(steps.end(), more.begin(), more.end());
+              fprintf(stderr, "[script] frame %ld: %zu steps from %s: %s\n", frames, more.size(), steps_file,
+                      text.c_str());
+            }
+          }
+        }
 #if defined(_WIN32)
         {
           static const char* const hw = getenv("ARC_HWWATCH");
@@ -5070,6 +5130,71 @@ int main(int argc, char** argv) {
               const int wl[1] = {4};
               fprintf(stderr, "[script] menudump watch %#llx: %s\n", static_cast<unsigned long long>(at[0]),
                       ArmHwWatch(at, wl, 1) ? "armed" : "FAILED");
+            }
+            return true;
+          }
+          if (a.rfind("uipath=", 0) == 0 && mgr) {
+            // uipath=MENU:HEXID (tests, 2026-12-03, mouse hits in scrolled lists): the chain of elements from menu
+            // MENU's root down to the button with id HEXID (+0x90), each with its vtable as an image offset, its
+            // transform (+0x8 a, +0x14 tx, +0x1c d, +0x24 ty), size (+0xb8, +0xbc) and words +0x28..+0x1a0.
+            int id = 0;
+            unsigned bid = 0;
+            sscanf(a.c_str() + 7, "%d:%x", &id, &bid);
+            uint64_t m = 0;
+            memcpy(&m, reinterpret_cast<const void*>(mgr + 0x80 + id * 8), 8);
+            uint64_t root = 0;
+            if (m) memcpy(&root, reinterpret_cast<const void*>(m + 0x10), 8);
+            auto rd8 = [](uint64_t at) -> uint64_t {
+              uint64_t v = 0;
+              if (at && ReadableHere(reinterpret_cast<const void*>(at), 8)) memcpy(&v, reinterpret_cast<const void*>(at), 8);
+              return v;
+            };
+            std::vector<uint64_t> path;
+            int visited = 0;
+            std::function<bool(uint64_t, int)> find = [&](uint64_t node, int depth) -> bool {
+              if (!node || depth > 24 || ++visited > 6000 || !ReadableHere(reinterpret_cast<const void*>(node), 0x1a0)) return false;
+              path.push_back(node);
+              uint32_t nid = 0;
+              memcpy(&nid, reinterpret_cast<const void*>(node + 0x90), 4);
+              if (depth > 0 && nid == bid) return true;
+              auto kids = [&](uint64_t list) -> bool {
+                const uint64_t b = rd8(list), e = rd8(list + 8);
+                if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return false;
+                for (uint64_t q = b; q < e; q += 8)
+                  if (find(rd8(q), depth + 1)) return true;
+                return false;
+              };
+              const uint64_t list = rd8(node + 0xe0);
+              if (list && kids(list)) return true;
+              const uint64_t holder = rd8(node + 0x138);
+              if (holder && rd8(holder + 0xe0) && kids(rd8(holder + 0xe0))) return true;
+              path.pop_back();
+              return false;
+            };
+            if (!find(root, 0)) {
+              fprintf(stderr, "[uipath] menu %d: no button %#x\n", id, bid);
+              return true;
+            }
+            for (size_t k = 0; k < path.size(); ++k) {
+              const uint64_t n = path[k];
+              float f[8];
+              memcpy(f, reinterpret_cast<const void*>(n + 0x8), 32);
+              float ty = 0;
+              memcpy(&ty, reinterpret_cast<const void*>(n + 0x24), 4);
+              int32_t wh[2];
+              memcpy(wh, reinterpret_cast<const void*>(n + 0xb8), 8);
+              fprintf(stderr, "[uipath] %zu %#llx vt +%#llx a %.3f tx %.1f d %.3f ty %.1f size %dx%d drawn %d\n", k,
+                      static_cast<unsigned long long>(n), static_cast<unsigned long long>(rd8(n) - ctx.image_base), f[0],
+                      f[3], f[5], ty, wh[0], wh[1], *reinterpret_cast<const uint8_t*>(n + 0xd1));
+              std::string line;
+              char buf[40];
+              for (unsigned o = 0x28; o < 0x1a0; o += 4) {
+                uint32_t w = 0;
+                memcpy(&w, reinterpret_cast<const void*>(n + o), 4);
+                snprintf(buf, sizeof buf, " %x=%x", o, w);
+                line += buf;
+              }
+              fprintf(stderr, "[uipath]   %s\n", line.c_str());
             }
             return true;
           }

@@ -2990,9 +2990,11 @@ int main(int argc, char** argv) {
         bool miss = false;    // a press held back from touch: left on no button, or any right press
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
         bool list = false;    // the held button is in a popup or other non-HUD menu: a drag from it scrolls (touch)
+        bool moved = false;   // a left press on no button went more than kDrag: a drag, dropped on release
       };
-      // A left click on no button (town ground, buildings, characters) is dropped, not passed to touch, and so is a
-      // left drag there (Nick, 2026-12-02: the touch fallback made the new indicator click boxes impossible to test,
+      // A plain left click on no button (town ground, buildings, characters) reaches the game as one whole touch tap
+      // on release, so buildings and characters are selected the game's way (2026-12-02, later the same evening). A
+      // left drag there is dropped, not passed to touch (Nick, 2026-12-02: the touch fallback made the new indicator click boxes impossible to test,
       // since the game's own larger tap boxes and its building taps still answered; "left click drag stops moving the
       // town. right click drag pans, left click drag only relevant in rearrange mode"). A right drag anywhere becomes a
       // touch drag from where it was pressed, so the town pans; a right click without a drag is dropped.
@@ -3156,11 +3158,28 @@ int main(int argc, char** argv) {
         if (mui.miss) {
           if (q.kind == arc::Window::Pointer::Up) {
             mui.miss = false;
+            if (!mui.pan && !mui.moved) {
+              // A plain left click on no button and no indicator: one whole touch tap where it was pressed, press
+              // and release in the same frame, which the game reads as a tap (see the wheel notes in window.h). The
+              // game's own touch handling then selects the building or character there (Nick, 2026-12-02: "now
+              // click to select buildings and characters"). Indicators cannot take it through their larger game
+              // boxes: mods ContainsPointHook makes them answer with their click boxes. Sent on release, so a held
+              // left button never becomes the game's long press.
+              const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
+              fprintf(stderr, "[mouseui] frame %ld up %d,%d: left click on no button, tap at %d,%d\n", frames, q.x,
+                      q.y, mui.down_x, mui.down_y);
+              alive = call(pressed, {dx, dy, 0});
+              if (alive) alive = call(released, {dx, dy, 0});
+              return true;
+            }
             fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s, dropped\n", frames, q.x, q.y,
-                    mui.pan ? "right click without a drag" : "left click or drag on no button");
+                    mui.pan ? "right click without a drag" : "left drag on no button");
             return true;
           }
-          if (!mui.pan) return true;  // a left drag on no button moves nothing
+          if (!mui.pan) {  // a left drag on no button moves nothing
+            if (std::abs(q.x - mui.down_x) > kDrag || std::abs(q.y - mui.down_y) > kDrag) mui.moved = true;
+            return true;
+          }
           if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
           // A right drag: a touch drag from the press point (the town pans).
           fprintf(stderr, "[mouseui] right drag from %d,%d: touch takes over (pan)\n", mui.down_x, mui.down_y);
@@ -3184,6 +3203,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[mouseui] left drag from %d,%d off a town button: button cancelled, nothing moves\n",
                     mui.down_x, mui.down_y);
             mui.miss = true;
+            mui.moved = true;
             return true;
           }
           fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);

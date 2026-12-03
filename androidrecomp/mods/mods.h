@@ -58,6 +58,9 @@ struct IndicatorButton {
   int type = 0;         // item +0x164 (1 quest-giver bubble, 43 job done, 44 quest mark, 5 / 7 dropped rewards)
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
   bool drawn = false;   // item and button drawable bytes both 1
+  // Raw numbers for checking the box (2026-12-02): item a, d, tx, ty; button a, d, tx, ty; world matrix used (1/0),
+  // its a, d, -, tx, ty; button size w, h.
+  float raw[16] = {};
 };
 // Every indicator's tap button as of the last game frame.
 void IndicatorButtons(std::vector<IndicatorButton>* out);

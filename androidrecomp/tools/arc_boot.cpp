@@ -3021,7 +3021,8 @@ int main(int argc, char** argv) {
       // as its bounds method 12 (0x13fb924) computes it, composed with every parent's (the render walk pushes each
       // element's matrix, 0x13de0e4). Hits in a popup or other non-HUD menu win over the HUD's; within one menu
       // the last in drawing order wins. verbose logs every hit.
-      auto button_at = [&](int px, int py, bool verbose) -> uint64_t {
+      struct UiBox { int menu; int id; float x0, y0, x1, y1; };
+      auto button_at = [&](int px, int py, bool verbose, std::vector<UiBox>* all = nullptr) -> uint64_t {
         const uint64_t base = ctx.image_base;
         const uint64_t mgr = ui_rd8(base + 0x1ae0128);
         if (!mgr) return 0;
@@ -3051,6 +3052,7 @@ int main(int argc, char** argv) {
               const float sx = W.a * cx[k] + W.b * cy[k] + W.tx, sy = W.c * cx[k] + W.d * cy[k] + W.ty;
               x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
             }
+            if (all && w > 0 && h > 0) all->push_back({menu_id, ui_rd4(node + 0x90), x0, y0, x1, y1});
             if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && w > 0 && h > 0) {
               const bool hud = menu_id == 2 || menu_id == 3 || menu_id == 24 || menu_id == 25 || menu_id == 71 ||
                                menu_id == 75;
@@ -3453,6 +3455,12 @@ int main(int argc, char** argv) {
               if (act.rfind("tap=", 0) == 0) {
                 out.push_back({f, "press=" + act.substr(4)});
                 out.push_back({f + 2, "release=" + act.substr(4)});
+              } else if (act.rfind("tapindicator=", 0) == 0) {
+                // tapindicator=TYPE/N/FX/FY (test tooling, 2026-12-02): a TOUCH tap (the game's own touch entries,
+                // not the mouse path) at fraction FX, FY of the box of the Nth drawn on-screen indicator of that
+                // type; fractions outside 0..1 land outside the box. For checking where the game accepts a tap.
+                out.push_back({f, "tapinddown=" + act.substr(13)});
+                out.push_back({f + 2, "tapindup"});
               } else if (act.rfind("clickindicator=", 0) == 0) {
                 // clickindicator=TYPE (test tooling, 2026-12-02): a mouse click on the centre of a drawn indicator of
                 // that type (any for the first drawn one), found when the step runs; the release two frames later.
@@ -3893,6 +3901,15 @@ int main(int argc, char** argv) {
           // game's touch entry points directly instead.
           // indicators (test tooling, 2026-12-02): every indicator tap button: type, item, screen box, drawn.
           // mdownind=TYPE / mupind: clickindicator's two halves (see the script parser).
+          // buttons (test tooling, 2026-12-02): every drawn menu button's box as the mouse path computes it.
+          if (a == "buttons") {
+            std::vector<UiBox> all;
+            button_at(-100000, -100000, false, &all);
+            fprintf(stderr, "[buttons] frame %ld: %zu buttons\n", frames + 1, all.size());
+            for (const auto& b : all)
+              fprintf(stderr, "[buttons]   menu %d id %#x box %.0f,%.0f-%.0f,%.0f\n", b.menu, b.id, b.x0, b.y0, b.x1, b.y1);
+            return true;
+          }
           static int ind_x = -1, ind_y = -1;
           if (a == "indicators" || a.rfind("mdownind=", 0) == 0) {
             std::vector<mods::IndicatorButton> ind;
@@ -3900,8 +3917,15 @@ int main(int argc, char** argv) {
             if (a == "indicators") {
               fprintf(stderr, "[indicators] frame %ld: %zu buttons\n", frames + 1, ind.size());
               for (const auto& ib : ind)
+              {
                 fprintf(stderr, "[indicators]   type %d item %#llx box %.0f,%.0f-%.0f,%.0f drawn %d\n", ib.type,
                         static_cast<unsigned long long>(ib.item), ib.x0, ib.y0, ib.x1, ib.y1, ib.drawn ? 1 : 0);
+                const float* r = ib.raw;
+                fprintf(stderr, "[indicators]     item a %.3f d %.3f t %.1f,%.1f | button a %.3f d %.3f t %.1f,%.1f | "
+                        "game world matrix %s a %.3f d %.3f t %.1f,%.1f | size %.0fx%.0f\n",
+                        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8] != 0 ? "yes" : "NO", r[9], r[10], r[12],
+                        r[13], r[14], r[15]);
+              }
               return true;
             }
             const std::string want = a.substr(9);
@@ -3922,6 +3946,38 @@ int main(int argc, char** argv) {
           }
           if (a == "mupind") {
             if (ind_x >= 0) window.InjectMouse(arc::Window::Pointer::Up, ind_x, ind_y);
+            return true;
+          }
+          static int tap_x = -1, tap_y = -1;
+          if (a.rfind("tapinddown=", 0) == 0) {
+            int type = 0, n = 0;
+            float fx = 0.5f, fy = 0.5f;
+            // Slashes: the window script splits its steps on commas.
+            sscanf(a.c_str() + 11, "%d/%d/%f/%f", &type, &n, &fx, &fy);
+            std::vector<mods::IndicatorButton> ind;
+            mods::IndicatorButtons(&ind);
+            tap_x = tap_y = -1;
+            int seen = 0;
+            for (const auto& ib : ind) {
+              if (!ib.drawn || ib.type != type) continue;
+              if (ib.x0 < 0 || ib.y0 < 0 || ib.x1 >= window.width() || ib.y1 >= window.height()) continue;
+              if (seen++ != n) continue;
+              tap_x = static_cast<int>(ib.x0 + fx * (ib.x1 - ib.x0));
+              tap_y = static_cast<int>(ib.y0 + fy * (ib.y1 - ib.y0));
+              fprintf(stderr, "[indicators] touch tap on type %d item %#llx (box %.0f,%.0f-%.0f,%.0f) at %.2f,%.2f = %d,%d\n",
+                      ib.type, static_cast<unsigned long long>(ib.item), ib.x0, ib.y0, ib.x1, ib.y1, fx, fy, tap_x, tap_y);
+              break;
+            }
+            if (tap_x < 0) {
+              fprintf(stderr, "[indicators] no on-screen indicator %d of type %d\n", n, type);
+              return true;
+            }
+            if (!call(pressed, {static_cast<uint64_t>(tap_x), static_cast<uint64_t>(tap_y), 0})) alive = false;
+            return true;
+          }
+          if (a == "tapindup") {
+            if (tap_x >= 0 && !call(released, {static_cast<uint64_t>(tap_x), static_cast<uint64_t>(tap_y), 0}))
+              alive = false;
             return true;
           }
           if (a.rfind("mdown=", 0) == 0 || a.rfind("mmove=", 0) == 0 || a.rfind("mup=", 0) == 0) {

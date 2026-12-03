@@ -214,9 +214,22 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
       const float w = static_cast<float>(Get<int32_t>(child + 0xb8)), h = static_cast<float>(Get<int32_t>(child + 0xbc));
       IndicatorButton ib{child, item, Get<int32_t>(item + 0x164), 1e9f, 1e9f, -1e9f, -1e9f,
                          Get<uint8_t>(item + 0xd1) == 1 && Get<uint8_t>(child + 0xd1) == 1};
+      // The game's own world matrix for the button (0x13fb318 after identity 0x13de444): what its contains-point test
+      // (element method 6, 0x13fb398) inverts to map a touch into the button. Row-major 4x4: x' = m0 x + m1 y + m3,
+      // y' = m4 x + m5 y + m7. The composition above (item o button) missed part of it: run mui5 / tapboxes.png.
+      alignas(16) static float wm[16];
+      const bool world = Call(0x13de444, Regs{reinterpret_cast<uint64_t>(wm)}).ok &&
+                         Call(0x13fb318, Regs{child, reinterpret_cast<uint64_t>(wm)}).ok;
+      float M[6] = {W[0], W[1], W[2], W[3], W[4], W[5]};
+      if (world) {
+        M[0] = wm[0]; M[1] = wm[1]; M[2] = wm[4]; M[3] = wm[5]; M[4] = wm[3]; M[5] = wm[7];
+      }
+      const float raw[16] = {A[0], A[3], A[4], A[5], L[0], L[3], L[4], L[5],
+                             world ? 1.f : 0.f, M[0], M[3], 0, M[4], M[5], w, h};
+      for (int k = 0; k < 16; ++k) ib.raw[k] = raw[k];
       const float cx[4] = {0, w, 0, w}, cy[4] = {0, 0, h, h};
       for (int k = 0; k < 4; ++k) {
-        const float sx = W[0] * cx[k] + W[1] * cy[k] + W[4], sy = W[2] * cx[k] + W[3] * cy[k] + W[5];
+        const float sx = M[0] * cx[k] + M[1] * cy[k] + M[4], sy = M[2] * cx[k] + M[3] * cy[k] + M[5];
         if (sx < ib.x0) ib.x0 = sx;
         if (sx > ib.x1) ib.x1 = sx;
         if (sy < ib.y0) ib.y0 = sy;

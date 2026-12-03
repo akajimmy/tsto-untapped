@@ -183,10 +183,9 @@ void GameUpdateHook(Hooked& h) {
 
 // The mouse hit box's margins around the icon, as fractions of the icon's width (left, right) and height (top,
 // bottom). ARC_INDICATOR_HIT_MARGINS = "left top right bottom" in percent (settings.ini IndicatorClickMargins);
-// default 20 20 50 50 (Nick, 2026-12-02, after a first try at 10 10 30 30; the right and bottom are larger because the
-// building under the icon is part of what you click). Read once at the first lookup.
+// default 50 50 50 50 (Nick, 2026-12-02, after trying 10 10 30 30 and 20 20 50 50). Read once at the first lookup.
 const float* HitMargins() {
-  static float m[4] = {0.20f, 0.20f, 0.50f, 0.50f};
+  static float m[4] = {0.50f, 0.50f, 0.50f, 0.50f};
   static bool read = false;
   if (!read) {
     read = true;

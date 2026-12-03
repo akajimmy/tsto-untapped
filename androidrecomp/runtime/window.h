@@ -144,6 +144,13 @@ class Window {
   bool state_saved_ = false;
   bool have_pre_full_ = false;    // the placement from just before F11 went fullscreen
   int pre_full_[5] = {0, 0, 0, 0, 0};  // left, top, right, bottom, maximized
+  // Fullscreen (local, 2026-12-02, Nick: the screen flickers when the fullscreen window gains or loses focus). A
+  // borderless window one pixel taller than its monitor, not SDL's FULLSCREEN_DESKTOP: a window that exactly covers
+  // the monitor is presented like exclusive fullscreen and switches to composed drawing and back on every focus
+  // change. ARC_FULLSCREEN_EXACT=1 keeps SDL's way. IsFull covers both; SetFull refuses in a hidden test run.
+  bool IsFull() const;
+  bool SetFull(bool on);
+  bool full_ = false;  // the borderless way is on
 
   void* window_ = nullptr;
   void* context_ = nullptr;

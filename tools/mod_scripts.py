@@ -39,11 +39,15 @@ ROOT = os.path.dirname(HERE)
 ASSETS = os.path.join(ROOT, "work", "assets")
 ART = os.path.join(ROOT, "mods", "art")
 
-# The bar: 132 x 44 canvas units (the art is drawn to that shape), at the top left beside the idle character.
-BAR = (116, 12, 248, 56)
+# The bar (Nick's mockup, 2026-12-03): under the daily missions button at the top right (menu 25, 88 canvas units
+# wide: 132 px at the 1.5 px per unit of 2560x1440, run zb1) and exactly as wide, three buttons in a row; anchored
+# to the screen's top-right corner like the game's own top-right layers. Was 132 x 44 units at the top left
+# (116, 12, 248, 56). The art keeps its 3:1 shape, scaled by the game to the layer.
+BAR = (871, 91, 959, 120)
+BAR_ANCHOR = (956, 0, 960, 4)
 ZOOM_BAR = """\tStdLayer "set canvas screen", {0,0,0,0}
-\tStdLayer "set anchor position 0 0", {0,0,0,0}
-\tStdLayer "ZoomBarAnchor g BSE_GENR_Anchor hide", {0,0,4,4}
+\tStdLayer "set anchor position 1 0", {0,0,0,0}
+\tStdLayer "ZoomBarAnchor g BSE_GENR_Anchor hide", {AX0,AY0,AX1,AY1}
 \tStdLayer "set canvas ZoomBarAnchor", {0,0,0,0}
 \tStdLayer "set anchor object ZoomBarAnchor", {0,0,0,0}
 \tStdLayer "ZoomBarImage g align c c", {X0,Y0,X1,Y1}
@@ -174,7 +178,8 @@ def mod_miscscripts(text):
 def zoom_bar_block():
     x0, y0, x1, y1 = BAR
     third = (x1 - x0) // 3
-    vals = {"X0": x0, "Y0": y0, "X1": x1, "Y1": y1, "XA": x0 + third, "XB": x0 + 2 * third}
+    vals = {"X0": x0, "Y0": y0, "X1": x1, "Y1": y1, "XA": x0 + third, "XB": x0 + 2 * third,
+            "AX0": BAR_ANCHOR[0], "AY0": BAR_ANCHOR[1], "AX1": BAR_ANCHOR[2], "AY1": BAR_ANCHOR[3]}
     text = ZOOM_BAR
     for k in sorted(vals, key=len, reverse=True):
         text = text.replace(k, str(vals[k]))

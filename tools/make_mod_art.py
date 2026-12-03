@@ -16,11 +16,14 @@ OUT = os.path.join(os.path.dirname(HERE), "mods", "art")
 
 PANEL = (31, 35, 38, 190)       # about 75 % opaque: semi-transparent like the HUD panels (Nick)
 YELLOW = (255, 204, 0, 255)
-UNITS_W, UNITS_H = 132, 44     # the bar in HUD canvas units (three cells of 44)
+# The bar in HUD canvas units: as wide as the daily missions button (88), three square cells (Nick's mockup,
+# 2026-12-03).
+UNITS_W, UNITS_H = 88, 88 / 3
 # Final pixels per unit. The game draws a runtime .rgb at its own pixel size, centred in the layer's rect (run zb10,
-# 2026-12-01: 528 px drawn 528 px wide at 1920x1080), so the art is made the rect's size on a 1080-line window,
-# where one HUD unit is 1080 / 640 = 1.6875 px.
-SCALE = 1080 / 640
+# 2026-12-01), so the art is made the rect's size on Nick's window: 2560x1440 fullscreen, where one HUD unit is
+# 1.5 px (the daily missions button is 88 units and 132 px, run zb1). Result 132 x 44 px. At other window sizes
+# the art keeps this pixel size while the HUD around it scales.
+SCALE = 1.5
 SS = 4                         # supersampling
 
 
@@ -49,11 +52,11 @@ def zoombar():
     W, H = round(UNITS_W * SCALE * SS), round(UNITS_H * SCALE * SS)
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    r = 10 * SCALE * SS
+    r = H * 10 / 44                # corner radius in the same proportion as the first (44-unit tall) bar
     d.rounded_rectangle([0, 0, W - 1, H - 1], radius=r, fill=PANEL)
     cell = W / 3
     # dividers: thin, most of the height, as in the sketch
-    lw = max(1, int(1.6 * SCALE * SS))
+    lw = 2 * SS                    # 2 px final, the nearest whole pixel to the first bar's proportion
     for i in (1, 2):
         x = cell * i
         d.rectangle([x - lw / 2, H * 0.16, x + lw / 2, H * 0.84], fill=YELLOW)

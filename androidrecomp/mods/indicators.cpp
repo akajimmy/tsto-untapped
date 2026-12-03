@@ -23,7 +23,10 @@
 #include <string>
 #include <unordered_map>
 
+#include <vector>
+
 #include "game.h"
+#include "mods.h"
 #include "mods_internal.h"
 
 namespace mods {
@@ -37,6 +40,34 @@ struct IndicatorFix {
 };
 std::unordered_map<uint64_t, IndicatorFix> g_indicator_fix;
 std::map<std::string, std::pair<int, std::string>> g_indicator_kinds;  // ARC_INDICATOR_DUMP, one walk's tally
+uint64_t g_game = 0;  // Game_UpdateFrame_dt's object, from the last frame (IndicatorButtons)
+
+bool IsIndicator(uint64_t item) {
+  const uint64_t vt = Ptr(item), base = Base();
+  return vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770;
+}
+
+// The next node of the manager's tree, as the game's own step 0x1456dc4 takes it: right child at +0, left at +8,
+// parent at +0x10, the header (manager +0x28) as the end. (Run ind4 hung with a libc++-style walk: wrong layout.)
+uint64_t NextNode(uint64_t node) {
+  uint64_t x = node;
+  if (uint64_t r = Ptr(x)) {
+    x = r;
+    for (int g = 0; g < 4096; ++g) {
+      const uint64_t l = Ptr(x + 8);
+      if (!l) break;
+      x = l;
+    }
+  } else {
+    uint64_t y = Ptr(x + 0x10);
+    for (int g = 0; y && x == Ptr(y) && g < 4096; ++g) {
+      x = y;
+      y = Ptr(y + 0x10);
+    }
+    if (Ptr(x) != y) x = y;
+  }
+  return x;
+}
 
 void ScaleIndicators(uint64_t game) {
   const uint64_t base = Base();
@@ -130,25 +161,7 @@ void ScaleIndicators(uint64_t game) {
       }
     }
   next:
-    // The next node, as the game's own step 0x1456dc4 takes it: right child at +0, left at +8, parent at +0x10,
-    // the header (manager +0x28) as the end. (Run ind4 hung with a libc++-style walk: wrong layout.)
-    uint64_t x = node;
-    if (uint64_t r = Ptr(x)) {
-      x = r;
-      for (int g = 0; g < 4096; ++g) {
-        const uint64_t l = Ptr(x + 8);
-        if (!l) break;
-        x = l;
-      }
-    } else {
-      uint64_t y = Ptr(x + 0x10);
-      for (int g = 0; y && x == Ptr(y) && g < 4096; ++g) {
-        x = y;
-        y = Ptr(y + 0x10);
-      }
-      if (Ptr(x) != y) x = y;
-    }
-    node = x;
+    node = NextNode(node);
   }
   if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
   if (!g_indicator_kinds.empty()) {
@@ -163,15 +176,62 @@ void ScaleIndicators(uint64_t game) {
 void GameUpdateHook(Hooked& h) {
   const uint64_t game = h.X(0);
   h.Original();
-  ScaleIndicators(game);
+  g_game = game;
+  static const bool scale = !SettingOff("ARC_INDICATOR_SCALE");
+  if (scale) ScaleIndicators(game);
 }
 
 }  // namespace
 
+// Every indicator's tap button with its screen box (mouse to the UI, 2026-12-02): an item's children are a button
+// (the tap area) and a picture; the button's box is 0..+0xb8 x 0..+0xbc through the item's matrix and its own, the
+// same composition the drawing uses (the port's zoom scaling included, since it writes the item's matrix).
+void IndicatorButtons(std::vector<IndicatorButton>* out) {
+  out->clear();
+  const uint64_t mgr = Ptr(g_game ? g_game + 0x20 : 0);
+  if (!mgr || !Readable(mgr, 0x38)) return;
+  const uint64_t header = mgr + 0x28;
+  uint64_t node = Ptr(mgr + 0x30);
+  for (int guard = 0; node && node != header && guard < 4096; ++guard, node = NextNode(node)) {
+    const uint64_t item = Ptr(node + 0x28);
+    if (!item || !Readable(item, 0x180) || !IsIndicator(item)) continue;
+    const float A[6] = {Get<float>(item + 0x8), Get<float>(item + 0xc), Get<float>(item + 0x18),
+                        Get<float>(item + 0x1c), Get<float>(item + 0x14), Get<float>(item + 0x24)};
+    const uint64_t list = Ptr(item + 0xe0);
+    if (!list || !Readable(list, 16)) continue;
+    const uint64_t b = Ptr(list), e = Ptr(list + 8);
+    if (!b || e < b || e - b > 8 * 64 || (e - b) % 8) continue;
+    for (uint64_t q = b; q < e; q += 8) {
+      const uint64_t child = Ptr(q);
+      if (!child || !Readable(child, 0x150)) continue;
+      if ((Get<uint32_t>(child + 0xb0) & 0x24) != 0x24 || !Ptr(child + 0x148)) continue;
+      const float L[6] = {Get<float>(child + 0x8), Get<float>(child + 0xc), Get<float>(child + 0x18),
+                          Get<float>(child + 0x1c), Get<float>(child + 0x14), Get<float>(child + 0x24)};
+      // World = item o child: x' = a x + b y + tx, y' = c x + d y + ty.
+      const float W[6] = {A[0] * L[0] + A[1] * L[2], A[0] * L[1] + A[1] * L[3], A[2] * L[0] + A[3] * L[2],
+                          A[2] * L[1] + A[3] * L[3], A[0] * L[4] + A[1] * L[5] + A[4],
+                          A[2] * L[4] + A[3] * L[5] + A[5]};
+      const float w = static_cast<float>(Get<int32_t>(child + 0xb8)), h = static_cast<float>(Get<int32_t>(child + 0xbc));
+      IndicatorButton ib{child, item, Get<int32_t>(item + 0x164), 1e9f, 1e9f, -1e9f, -1e9f,
+                         Get<uint8_t>(item + 0xd1) == 1 && Get<uint8_t>(child + 0xd1) == 1};
+      const float cx[4] = {0, w, 0, w}, cy[4] = {0, 0, h, h};
+      for (int k = 0; k < 4; ++k) {
+        const float sx = W[0] * cx[k] + W[1] * cy[k] + W[4], sy = W[2] * cx[k] + W[3] * cy[k] + W[5];
+        if (sx < ib.x0) ib.x0 = sx;
+        if (sx > ib.x1) ib.x1 = sx;
+        if (sy < ib.y0) ib.y0 = sy;
+        if (sy > ib.y1) ib.y1 = sy;
+      }
+      out->push_back(ib);
+    }
+  }
+}
+
 namespace detail {
 
 void InstallIndicators() {
-  if (!SettingOff("ARC_INDICATOR_SCALE")) Hook(0x9d4f70, GameUpdateHook);
+  // Always: IndicatorButtons needs the game object; the scaling inside stays under ARC_INDICATOR_SCALE.
+  Hook(0x9d4f70, GameUpdateHook);
 }
 
 }  // namespace detail

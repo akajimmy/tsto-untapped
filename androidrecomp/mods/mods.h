@@ -49,6 +49,19 @@ bool RequestBuildingPanelRefresh();
 // session is not known yet.
 bool SaveNow();
 
+// ---- for the host's mouse path (ARC_MOUSE_UI) ------------------------------------------------------------------------
+
+// One floating indicator's tap button (rent ready, quest marks, job done, dropped rewards) and its screen box.
+struct IndicatorButton {
+  uint64_t button = 0;  // the BGMenuButton child (the tap area)
+  uint64_t item = 0;    // the IndicatorItem
+  int type = 0;         // item +0x164 (1 quest-giver bubble, 43 job done, 44 quest mark, 5 / 7 dropped rewards)
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  bool drawn = false;   // item and button drawable bytes both 1
+};
+// Every indicator's tap button as of the last game frame.
+void IndicatorButtons(std::vector<IndicatorButton>* out);
+
 // ---- for test tooling -----------------------------------------------------------------------------------------------
 
 // A store main-page element by its name-list index (StoreMenusNameList.txt), or 0.

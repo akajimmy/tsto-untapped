@@ -3071,10 +3071,29 @@ int main(int argc, char** argv) {
           const uint64_t holder = ui_rd8(node + 0x138);
           if (holder && ui_rd8(holder + 0xe0)) children_at(ui_rd8(holder + 0xe0));
         };
+        bool town_only = true;  // only HUD-family menus showing: the town is what is under the cursor
         for (int mid = 0; mid <= 0x9a; ++mid) {
           const uint64_t menu = ui_rd8(mgr + 0x80 + mid * 8);
           if (!menu || ui_rdb(menu + 0xa5) != 1) continue;
+          if (!(mid == 2 || mid == 3 || mid == 24 || mid == 25 || mid == 71 || mid == 75)) town_only = false;
           walk(ui_rd8(menu + 0x10), Affine{1, 0, 0, 1, 0, 0}, 0, mid);
+        }
+        // The town's floating indicators (rent ready, quest marks, job done, dropped rewards; mods\indicators.cpp),
+        // under the HUD and only when nothing covers the town. Of several under the cursor, the one whose centre is
+        // nearest wins.
+        if (!best && town_only) {
+          std::vector<mods::IndicatorButton> ind;
+          mods::IndicatorButtons(&ind);
+          float best_d = 1e18f;
+          for (const auto& ib : ind) {
+            if (!ib.drawn || px < ib.x0 || px > ib.x1 || py < ib.y0 || py > ib.y1) continue;
+            const float cx = (ib.x0 + ib.x1) / 2 - px, cy = (ib.y0 + ib.y1) / 2 - py;
+            if (verbose)
+              fprintf(stderr, "[mouseui]   hit indicator type %d item %#llx button %#llx box %.0f,%.0f-%.0f,%.0f\n",
+                      ib.type, static_cast<unsigned long long>(ib.item), static_cast<unsigned long long>(ib.button),
+                      ib.x0, ib.y0, ib.x1, ib.y1);
+            if (cx * cx + cy * cy < best_d) { best_d = cx * cx + cy * cy; best = ib.button; }
+          }
         }
         return best;
       };
@@ -3434,6 +3453,11 @@ int main(int argc, char** argv) {
               if (act.rfind("tap=", 0) == 0) {
                 out.push_back({f, "press=" + act.substr(4)});
                 out.push_back({f + 2, "release=" + act.substr(4)});
+              } else if (act.rfind("clickindicator=", 0) == 0) {
+                // clickindicator=TYPE (test tooling, 2026-12-02): a mouse click on the centre of a drawn indicator of
+                // that type (any for the first drawn one), found when the step runs; the release two frames later.
+                out.push_back({f, "mdownind=" + act.substr(15)});
+                out.push_back({f + 2, "mupind"});
               } else if (act.rfind("click=", 0) == 0) {
                 // click=XxY (test tooling, 2026-12-02): the same through the window's mouse queue (mdown / mup),
                 // so the mouse path (ARC_MOUSE_UI) sees it as a real click.
@@ -3867,6 +3891,39 @@ int main(int argc, char** argv) {
           // mdown=XxY, mmove=XxY, mup=XxY (test tooling, 2026-12-02): mouse button events queued in the window as a
           // real mouse makes them (delivered next frame), for the mouse path; press= / release= / move= call the
           // game's touch entry points directly instead.
+          // indicators (test tooling, 2026-12-02): every indicator tap button: type, item, screen box, drawn.
+          // mdownind=TYPE / mupind: clickindicator's two halves (see the script parser).
+          static int ind_x = -1, ind_y = -1;
+          if (a == "indicators" || a.rfind("mdownind=", 0) == 0) {
+            std::vector<mods::IndicatorButton> ind;
+            mods::IndicatorButtons(&ind);
+            if (a == "indicators") {
+              fprintf(stderr, "[indicators] frame %ld: %zu buttons\n", frames + 1, ind.size());
+              for (const auto& ib : ind)
+                fprintf(stderr, "[indicators]   type %d item %#llx box %.0f,%.0f-%.0f,%.0f drawn %d\n", ib.type,
+                        static_cast<unsigned long long>(ib.item), ib.x0, ib.y0, ib.x1, ib.y1, ib.drawn ? 1 : 0);
+              return true;
+            }
+            const std::string want = a.substr(9);
+            ind_x = ind_y = -1;
+            for (const auto& ib : ind) {
+              if (!ib.drawn || (want != "any" && ib.type != atoi(want.c_str()))) continue;
+              const int cx = static_cast<int>((ib.x0 + ib.x1) / 2), cy = static_cast<int>((ib.y0 + ib.y1) / 2);
+              if (cx < 0 || cy < 0 || cx >= window.width() || cy >= window.height()) continue;  // off screen
+              ind_x = cx;
+              ind_y = cy;
+              fprintf(stderr, "[indicators] clicking type %d item %#llx at %d,%d\n", ib.type,
+                      static_cast<unsigned long long>(ib.item), cx, cy);
+              break;
+            }
+            if (ind_x < 0) fprintf(stderr, "[indicators] no drawn indicator of type %s on screen\n", want.c_str());
+            else window.InjectMouse(arc::Window::Pointer::Down, ind_x, ind_y);
+            return true;
+          }
+          if (a == "mupind") {
+            if (ind_x >= 0) window.InjectMouse(arc::Window::Pointer::Up, ind_x, ind_y);
+            return true;
+          }
           if (a.rfind("mdown=", 0) == 0 || a.rfind("mmove=", 0) == 0 || a.rfind("mup=", 0) == 0) {
             const size_t eq = a.find('=');
             int tx = 0, ty = 0;

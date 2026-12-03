@@ -2989,16 +2989,15 @@ int main(int argc, char** argv) {
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
         bool miss = false;    // a press held back from touch: left on no button, or any right press
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
-        bool list = false;    // the held button is in a popup or other non-HUD menu: a drag from it scrolls (touch)
-        bool moved = false;   // a left press on no button went more than kDrag: a drag, dropped on release
+        bool list = false;    // the held button is in a popup or other non-HUD menu (kept for logging and later use)
       };
       // A plain left click on no button (town ground, buildings, characters) reaches the game as one whole touch tap
-      // on release, so buildings and characters are selected the game's way (2026-12-02, later the same evening). A
-      // left drag there is dropped, not passed to touch (Nick, 2026-12-02: the touch fallback made the new indicator click boxes impossible to test,
-      // since the game's own larger tap boxes and its building taps still answered; "left click drag stops moving the
-      // town. right click drag pans, left click drag only relevant in rearrange mode"). A right drag anywhere becomes a
-      // touch drag from where it was pressed, so the town pans; a right click without a drag is dropped.
-      // ARC_MOUSE_TOUCH_CLICKS=1 passes left clicks and drags on no button to touch again.
+      // on release, so buildings and characters are selected the game's way (2026-12-02). A left or right drag (more
+      // than kDrag pixels) anywhere becomes a touch drag from where it was pressed, so the town pans; a right click
+      // without a drag is dropped. History, all 2026-12-02: left clicks on no button were first dropped so the new
+      // indicator click boxes could be tested, and left drags moved nothing ("right click drag pans"); Nick brought
+      // left drag panning back ("need to bring that back feels wrong"). ARC_MOUSE_TOUCH_CLICKS=1 passes every left
+      // press, move and release on no button straight to touch, as before any of this.
       static const bool touch_clicks = [] { const char* v = getenv("ARC_MOUSE_TOUCH_CLICKS"); return v && *v == '1'; }();
       static MouseUi mui;
       constexpr int kDrag = 8;
@@ -3158,7 +3157,7 @@ int main(int argc, char** argv) {
         if (mui.miss) {
           if (q.kind == arc::Window::Pointer::Up) {
             mui.miss = false;
-            if (!mui.pan && !mui.moved) {
+            if (!mui.pan) {
               // A plain left click on no button and no indicator: one whole touch tap where it was pressed, press
               // and release in the same frame, which the game reads as a tap (see the wheel notes in window.h). The
               // game's own touch handling then selects the building or character there (Nick, 2026-12-02: "now
@@ -3172,17 +3171,14 @@ int main(int argc, char** argv) {
               if (alive) alive = call(released, {dx, dy, 0});
               return true;
             }
-            fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s, dropped\n", frames, q.x, q.y,
-                    mui.pan ? "right click without a drag" : "left drag on no button");
-            return true;
-          }
-          if (!mui.pan) {  // a left drag on no button moves nothing
-            if (std::abs(q.x - mui.down_x) > kDrag || std::abs(q.y - mui.down_y) > kDrag) mui.moved = true;
+            fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click without a drag, dropped\n", frames, q.x, q.y);
             return true;
           }
           if (std::abs(q.x - mui.down_x) <= kDrag && std::abs(q.y - mui.down_y) <= kDrag) return true;
-          // A right drag: a touch drag from the press point (the town pans).
-          fprintf(stderr, "[mouseui] right drag from %d,%d: touch takes over (pan)\n", mui.down_x, mui.down_y);
+          // A left or right drag: a touch drag from the press point (the town pans). Nick, 2026-12-02, after trying
+          // left drags that moved nothing: "need to bring that back feels wrong".
+          fprintf(stderr, "[mouseui] %s drag from %d,%d: touch takes over (pan)\n", mui.pan ? "right" : "left",
+                  mui.down_x, mui.down_y);
           mui.miss = false;
           mui.drag = true;
           const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);
@@ -3197,15 +3193,6 @@ int main(int argc, char** argv) {
           // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
           if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
           mui.button = 0;
-          if (!mui.list && !touch_clicks) {
-            // A HUD button or a town indicator: the drag is a left drag over the town, which moves nothing (Nick,
-            // 2026-12-02: "left click drag still pans" - it did when it started on one of these).
-            fprintf(stderr, "[mouseui] left drag from %d,%d off a town button: button cancelled, nothing moves\n",
-                    mui.down_x, mui.down_y);
-            mui.miss = true;
-            mui.moved = true;
-            return true;
-          }
           fprintf(stderr, "[mouseui] drag from %d,%d: button released, touch takes over\n", mui.down_x, mui.down_y);
           mui.drag = true;
           const uint64_t dx = static_cast<uint32_t>(mui.down_x), dy = static_cast<uint32_t>(mui.down_y);

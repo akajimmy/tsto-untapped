@@ -56,7 +56,16 @@ struct IndicatorButton {
   uint64_t button = 0;  // the BGMenuButton child (the tap area)
   uint64_t item = 0;    // the IndicatorItem
   int type = 0;         // item +0x164 (1 quest-giver bubble, 43 job done, 44 quest mark, 5 / 7 dropped rewards)
-  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // the game's own tap box (the button through its world matrix)
+  // The icon: the union of the item's drawn picture children (flags & 0x8). icon false when it has none (dropped
+  // rewards are drawn elsewhere); then the mouse uses the game's box.
+  bool icon = false;
+  float ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+  int pictures = 0;     // how many picture children went into the icon box
+  // The mouse's hit box: the icon plus margins, by default 20 % of its size left and top and 50 % right and bottom
+  // (ARC_INDICATOR_HIT_MARGINS; Nick, 2026-12-02: the building under the icon is part of what you click). Equals the
+  // game's box when there is no icon.
+  float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
   bool drawn = false;   // item and button drawable bytes both 1
   // Raw numbers for checking the box (2026-12-02): item a, d, tx, ty; button a, d, tx, ty; world matrix used (1/0),
   // its a, d, -, tx, ty; button size w, h.

@@ -181,6 +181,127 @@ void GameUpdateHook(Hooked& h) {
   if (scale) ScaleIndicators(game);
 }
 
+// The mouse hit box's margins around the icon, as fractions of the icon's width (left, right) and height (top,
+// bottom). ARC_INDICATOR_HIT_MARGINS = "left top right bottom" in percent (settings.ini IndicatorClickMargins);
+// default 20 20 50 50 (Nick, 2026-12-02, after a first try at 10 10 30 30; the right and bottom are larger because the
+// building under the icon is part of what you click). Read once at the first lookup.
+const float* HitMargins() {
+  static float m[4] = {0.20f, 0.20f, 0.50f, 0.50f};
+  static bool read = false;
+  if (!read) {
+    read = true;
+    if (const char* v = Setting("ARC_INDICATOR_HIT_MARGINS")) {
+      float p[4];
+      if (sscanf(v, "%f%*[ ,/]%f%*[ ,/]%f%*[ ,/]%f", &p[0], &p[1], &p[2], &p[3]) == 4)
+        for (int k = 0; k < 4; ++k) m[k] = p[k] / 100.f;
+      else
+        Log("[mods] ARC_INDICATOR_HIT_MARGINS '%s' not understood (want four percentages); using 20 20 50 50\n", v);
+    }
+    Log("[mods] indicator click margins: left %.0f%% top %.0f%% right %.0f%% bottom %.0f%%\n", m[0] * 100,
+        m[1] * 100, m[2] * 100, m[3] * 100);
+  }
+  return m;
+}
+
+// An indicator item's icon on screen: every drawn picture child (flags & 0x8, not a button), and their picture
+// children one level down, each through the game's world matrix for it (0x13fb318 after identity 0x13de444); the
+// union of those boxes as x0, y0, x1, y1. False when the item has no drawn picture (job done and dropped rewards are
+// drawn elsewhere). *pictures: how many went in.
+bool IconBox(uint64_t item, float box[4], int* pictures) {
+  *pictures = 0;
+  box[0] = box[1] = 1e9f;
+  box[2] = box[3] = -1e9f;
+  const uint64_t list = Ptr(item + 0xe0);
+  if (!list || !Readable(list, 16)) return false;
+  const uint64_t b = Ptr(list), e = Ptr(list + 8);
+  if (!b || e < b || e - b > 8 * 64 || (e - b) % 8) return false;
+  auto add_picture = [&](uint64_t el) {
+    if (!el || !Readable(el, 0x150)) return;
+    const uint32_t fl = Get<uint32_t>(el + 0xb0);
+    if (!(fl & 0x8) || (fl & 0x24) == 0x24 || Get<uint8_t>(el + 0xd1) != 1) return;
+    const float pw = static_cast<float>(Get<int32_t>(el + 0xb8)), ph = static_cast<float>(Get<int32_t>(el + 0xbc));
+    if (pw <= 0 || ph <= 0 || pw > 4096 || ph > 4096) return;
+    alignas(16) static float pm[16];
+    if (!Call(0x13de444, Regs{reinterpret_cast<uint64_t>(pm)}).ok ||
+        !Call(0x13fb318, Regs{el, reinterpret_cast<uint64_t>(pm)}).ok)
+      return;
+    // Drawn bottom-centre on its origin, not from it: measured on run mui6b (a 70x118 dollar sign whose origin is
+    // 960,394 is drawn at 925..995 x 276..394; a 138x132 cash pile the same way). The element has no anchor field
+    // in +0x90..+0xef (only flags, size, scale 1), so the anchor likely comes from the sprite; not found yet.
+    const float cx[4] = {-pw / 2, pw / 2, -pw / 2, pw / 2}, cy[4] = {-ph, -ph, 0, 0};
+    for (int k = 0; k < 4; ++k) {
+      const float sx = pm[0] * cx[k] + pm[1] * cy[k] + pm[3], sy = pm[4] * cx[k] + pm[5] * cy[k] + pm[7];
+      if (sx < box[0]) box[0] = sx;
+      if (sx > box[2]) box[2] = sx;
+      if (sy < box[1]) box[1] = sy;
+      if (sy > box[3]) box[3] = sy;
+    }
+    ++*pictures;
+  };
+  for (uint64_t q = b; q < e; q += 8) {
+    const uint64_t child = Ptr(q);
+    if (!child || !Readable(child, 0x150)) continue;
+    add_picture(child);
+    const uint64_t sub = Ptr(child + 0xe0);
+    if (!sub || !Readable(sub, 16)) continue;
+    const uint64_t sb = Ptr(sub), se = Ptr(sub + 8);
+    if (!sb || se < sb || se - sb > 8 * 64 || (se - sb) % 8) continue;
+    for (uint64_t r = sb; r < se; r += 8) add_picture(Ptr(r));
+  }
+  return *pictures > 0;
+}
+
+// The click box: the icon box plus the margins (HitMargins).
+void AddMargins(const float icon[4], float hit[4]) {
+  const float iw = icon[2] - icon[0], ih = icon[3] - icon[1];
+  const float* m = HitMargins();
+  hit[0] = icon[0] - m[0] * iw;
+  hit[1] = icon[1] - m[1] * ih;
+  hit[2] = icon[2] + m[2] * iw;
+  hit[3] = icon[3] + m[3] * ih;
+}
+
+// A BGMenuButton's own contains-point test (button vtable 0x1a518b0 method 6, 0x13fde34(this, int x, int y, slop
+// flag); the generic element one 0x13fb398 is not used by buttons). It needs drawable +0xd1 and +0x78, inverts the
+// button's world matrix, tests the local point against the bounds +0xdc..+0xec (the slop flag widens them by 10 % of
+// the screen) and stores the local point at +0x10c / +0x110. With the mouse going straight to the UI (ARC_MOUSE_UI),
+// an indicator's tap button answers with the click box instead, after the game's own test has run (so its stored
+// point stays as the game sets it). A click the mouse path passes on to the touch layer (outside every click box) then
+// reaches the building under it, not the indicator: runs mui7 / mui8 showed a click inside the old box but outside the
+// new one still collecting rent. Buttons without an icon (job done, dropped rewards) keep the game's test.
+void ContainsPointHook(Hooked& h) {
+  const uint64_t self = h.X(0);
+  const uint64_t item = Readable(self, 0x150) ? Ptr(self + 0x80) : 0;
+  if (!item || !Readable(item, 0x180) || !IsIndicator(item) || (Get<uint32_t>(self + 0xb0) & 0x24) != 0x24 ||
+      !Get<uint8_t>(self + 0xd1)) {
+    h.Original();
+    return;
+  }
+  float icon[4], hit[4];
+  int pictures = 0;
+  if (!IconBox(item, icon, &pictures)) {
+    h.Original();
+    return;
+  }
+  AddMargins(icon, hit);
+  const int32_t xi = static_cast<int32_t>(h.X(1)), yi = static_cast<int32_t>(h.X(2));
+  const int slop = static_cast<int>(h.X(3) & 1);
+  const float x = static_cast<float>(xi), y = static_cast<float>(yi);
+  const bool inside = x >= hit[0] && x <= hit[2] && y >= hit[1] && y <= hit[3];
+  h.Original();  // the game's answer, for the log only
+  const bool game = (h.X(0) & 1) != 0;
+  static int logged = 0;
+  if ((game != inside || SettingIs("ARC_TRACE_INDICATOR_HIT", '1')) && logged < 40) {
+    ++logged;
+    Log("[mods] indicator %#llx at %d,%d (slop %d): game says %s (bounds x %.0f..%.0f y %.0f..%.0f, point %.0f,%.0f), "
+        "click box %.0f,%.0f-%.0f,%.0f says %s\n",
+        static_cast<unsigned long long>(item), xi, yi, slop, game ? "in" : "out",
+        Get<float>(self + 0xdc), Get<float>(self + 0xe8), Get<float>(self + 0xe0), Get<float>(self + 0xec),
+        Get<float>(self + 0x10c), Get<float>(self + 0x110), hit[0], hit[1], hit[2], hit[3], inside ? "in" : "out");
+  }
+  h.SetX(0, inside ? 1 : 0);
+}
+
 }  // namespace
 
 // Every indicator's tap button with its screen box (mouse to the UI, 2026-12-02): an item's children are a button
@@ -201,6 +322,9 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
     if (!list || !Readable(list, 16)) continue;
     const uint64_t b = Ptr(list), e = Ptr(list + 8);
     if (!b || e < b || e - b > 8 * 64 || (e - b) % 8) continue;
+    float ibox[4];
+    int pictures = 0;
+    const bool icon = IconBox(item, ibox, &pictures);
     for (uint64_t q = b; q < e; q += 8) {
       const uint64_t child = Ptr(q);
       if (!child || !Readable(child, 0x150)) continue;
@@ -212,8 +336,13 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
                           A[2] * L[1] + A[3] * L[3], A[0] * L[4] + A[1] * L[5] + A[4],
                           A[2] * L[4] + A[3] * L[5] + A[5]};
       const float w = static_cast<float>(Get<int32_t>(child + 0xb8)), h = static_cast<float>(Get<int32_t>(child + 0xbc));
-      IndicatorButton ib{child, item, Get<int32_t>(item + 0x164), 1e9f, 1e9f, -1e9f, -1e9f,
-                         Get<uint8_t>(item + 0xd1) == 1 && Get<uint8_t>(child + 0xd1) == 1};
+      IndicatorButton ib;
+      ib.button = child;
+      ib.item = item;
+      ib.type = Get<int32_t>(item + 0x164);
+      ib.x0 = ib.y0 = 1e9f;
+      ib.x1 = ib.y1 = -1e9f;
+      ib.drawn = Get<uint8_t>(item + 0xd1) == 1 && Get<uint8_t>(child + 0xd1) == 1;
       // The game's own world matrix for the button (0x13fb318 after identity 0x13de444): what its contains-point test
       // (element method 6, 0x13fb398) inverts to map a touch into the button. Row-major 4x4: x' = m0 x + m1 y + m3,
       // y' = m4 x + m5 y + m7. The composition above (item o button) missed part of it: run mui5 / tapboxes.png.
@@ -227,13 +356,28 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
       const float raw[16] = {A[0], A[3], A[4], A[5], L[0], L[3], L[4], L[5],
                              world ? 1.f : 0.f, M[0], M[3], 0, M[4], M[5], w, h};
       for (int k = 0; k < 16; ++k) ib.raw[k] = raw[k];
-      const float cx[4] = {0, w, 0, w}, cy[4] = {0, 0, h, h};
+      // The button's own tap bounds (+0xdc x0, +0xe0 y0, +0xe8 x1, +0xec y1, local), what its contains-point test
+      // 0x13fde34 checks: -w/2..w/2 x -h/2..h/2 for indicators, centred on the item's origin (run mui8). Not 0..w x
+      // 0..h: that was the generic element test 0x13fb398, which buttons do not use.
+      const float bx0 = Get<float>(child + 0xdc), by0 = Get<float>(child + 0xe0);
+      const float bx1 = Get<float>(child + 0xe8), by1 = Get<float>(child + 0xec);
+      const float cx[4] = {bx0, bx1, bx0, bx1}, cy[4] = {by0, by0, by1, by1};
       for (int k = 0; k < 4; ++k) {
         const float sx = M[0] * cx[k] + M[1] * cy[k] + M[4], sy = M[2] * cx[k] + M[3] * cy[k] + M[5];
         if (sx < ib.x0) ib.x0 = sx;
         if (sx > ib.x1) ib.x1 = sx;
         if (sy < ib.y0) ib.y0 = sy;
         if (sy > ib.y1) ib.y1 = sy;
+      }
+      ib.icon = icon;
+      ib.pictures = pictures;
+      if (icon) {
+        float hit[4];
+        AddMargins(ibox, hit);
+        ib.ix0 = ibox[0]; ib.iy0 = ibox[1]; ib.ix1 = ibox[2]; ib.iy1 = ibox[3];
+        ib.hx0 = hit[0]; ib.hy0 = hit[1]; ib.hx1 = hit[2]; ib.hy1 = hit[3];
+      } else {
+        ib.hx0 = ib.x0; ib.hy0 = ib.y0; ib.hx1 = ib.x1; ib.hy1 = ib.y1;
       }
       out->push_back(ib);
     }
@@ -245,6 +389,9 @@ namespace detail {
 void InstallIndicators() {
   // Always: IndicatorButtons needs the game object; the scaling inside stays under ARC_INDICATOR_SCALE.
   Hook(0x9d4f70, GameUpdateHook);
+  // Only with the mouse going straight to the UI: a touch screen keeps the game's own finger-sized boxes.
+  const char* mouse = Setting("ARC_MOUSE_UI");
+  if (mouse && *mouse == '1') Hook(0x13fde34, ContainsPointHook);
 }
 
 }  // namespace detail

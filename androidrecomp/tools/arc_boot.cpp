@@ -3088,12 +3088,13 @@ int main(int argc, char** argv) {
           mods::IndicatorButtons(&ind);
           float best_d = 1e18f;
           for (const auto& ib : ind) {
-            if (!ib.drawn || px < ib.x0 || px > ib.x1 || py < ib.y0 || py > ib.y1) continue;
-            const float cx = (ib.x0 + ib.x1) / 2 - px, cy = (ib.y0 + ib.y1) / 2 - py;
+            // The mouse's own box (icon + margins, mods::IndicatorButton hx0..hy1), not the game's larger tap box.
+            if (!ib.drawn || px < ib.hx0 || px > ib.hx1 || py < ib.hy0 || py > ib.hy1) continue;
+            const float cx = (ib.hx0 + ib.hx1) / 2 - px, cy = (ib.hy0 + ib.hy1) / 2 - py;
             if (verbose)
-              fprintf(stderr, "[mouseui]   hit indicator type %d item %#llx button %#llx box %.0f,%.0f-%.0f,%.0f\n",
+              fprintf(stderr, "[mouseui]   hit indicator type %d item %#llx button %#llx hit box %.0f,%.0f-%.0f,%.0f\n",
                       ib.type, static_cast<unsigned long long>(ib.item), static_cast<unsigned long long>(ib.button),
-                      ib.x0, ib.y0, ib.x1, ib.y1);
+                      ib.hx0, ib.hy0, ib.hx1, ib.hy1);
             if (cx * cx + cy * cy < best_d) { best_d = cx * cx + cy * cy; best = ib.button; }
           }
         }
@@ -3464,6 +3465,7 @@ int main(int argc, char** argv) {
               } else if (act.rfind("clickindicator=", 0) == 0) {
                 // clickindicator=TYPE (test tooling, 2026-12-02): a mouse click on the centre of a drawn indicator of
                 // that type (any for the first drawn one), found when the step runs; the release two frames later.
+                // clickindicator=TYPE/DX/DY: DX, DY pixels from the centre of its icon instead.
                 out.push_back({f, "mdownind=" + act.substr(15)});
                 out.push_back({f + 2, "mupind"});
               } else if (act.rfind("click=", 0) == 0) {
@@ -3925,14 +3927,26 @@ int main(int argc, char** argv) {
                         "game world matrix %s a %.3f d %.3f t %.1f,%.1f | size %.0fx%.0f\n",
                         r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8] != 0 ? "yes" : "NO", r[9], r[10], r[12],
                         r[13], r[14], r[15]);
+                fprintf(stderr, "[indicators]     icon %s %.0f,%.0f-%.0f,%.0f (%d pictures) hit %.0f,%.0f-%.0f,%.0f\n",
+                        ib.icon ? "yes" : "no", ib.ix0, ib.iy0, ib.ix1, ib.iy1, ib.pictures, ib.hx0, ib.hy0, ib.hx1,
+                        ib.hy1);
               }
               return true;
             }
-            const std::string want = a.substr(9);
+            // TYPE: the centre of the mouse's hit box (icon + margins). TYPE/DX/DY: DX, DY pixels from the centre of
+            // the icon itself (indicators with an icon only), e.g. above it but inside the game's own tap box.
+            std::string want = a.substr(9);
+            int dx = 0, dy = 0;
+            const bool offset = sscanf(want.c_str(), "%*[^/]/%d/%d", &dx, &dy) == 2;
+            if (offset) want = want.substr(0, want.find('/'));
             ind_x = ind_y = -1;
             for (const auto& ib : ind) {
               if (!ib.drawn || (want != "any" && ib.type != atoi(want.c_str()))) continue;
-              const int cx = static_cast<int>((ib.x0 + ib.x1) / 2), cy = static_cast<int>((ib.y0 + ib.y1) / 2);
+              if (offset && !ib.icon) continue;
+              const int cx = offset ? static_cast<int>((ib.ix0 + ib.ix1) / 2) + dx
+                                    : static_cast<int>((ib.hx0 + ib.hx1) / 2);
+              const int cy = offset ? static_cast<int>((ib.iy0 + ib.iy1) / 2) + dy
+                                    : static_cast<int>((ib.hy0 + ib.hy1) / 2);
               if (cx < 0 || cy < 0 || cx >= window.width() || cy >= window.height()) continue;  // off screen
               ind_x = cx;
               ind_y = cy;

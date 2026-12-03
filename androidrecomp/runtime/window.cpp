@@ -286,7 +286,7 @@ bool Window::PumpEvents() {
         // as a window resize (SDL_WINDOWEVENT_SIZE_CHANGED below), and F11 again puts the window back as it was.
         if (e.key.keysym.sym == SDLK_F11 && !e.key.repeat) {
           SDL_Window* w = static_cast<SDL_Window*>(window_);
-          const bool full = IsFull();
+          const bool full = (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
 #if defined(_WIN32)
           // Going fullscreen: keep the windowed placement for the window state file (SaveWindowState).
           if (!full) {
@@ -302,10 +302,9 @@ bool Window::PumpEvents() {
             }
           }
 #endif
-          (void)w;
-          const bool ok = SetFull(!full);
+          const int rc = SDL_SetWindowFullscreen(w, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
           fprintf(stderr, "[window] +%.1fs F11: %s%s\n", ShimSecondsSinceLaunch(),
-                  full ? "windowed" : "borderless fullscreen", ok ? "" : " (refused)");
+                  full ? "windowed" : "borderless fullscreen", rc == 0 ? "" : " (SDL refused)");
           fflush(stderr);
         }
         break;
@@ -648,68 +647,6 @@ void Window::Hide() {
   if (window_) SDL_HideWindow(static_cast<SDL_Window*>(window_));
 }
 
-bool Window::IsFull() const {
-  if (full_) return true;
-  return window_ && (SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_FULLSCREEN_DESKTOP) ==
-                        SDL_WINDOW_FULLSCREEN_DESKTOP;
-}
-
-bool Window::SetFull(bool on) {
-  if (!window_) return false;
-  SDL_Window* w = static_cast<SDL_Window*>(window_);
-  if (on) {
-    // Fullscreen covers a real monitor, which would put a hidden test window on the user's screen.
-    if (const char* h = getenv("ARC_HIDDEN_WINDOW"); h && *h && *h != '0') {
-      fprintf(stderr, "[window] fullscreen refused in a hidden run\n");
-      return false;
-    }
-  }
-  static const bool exact = [] {
-    const char* e = getenv("ARC_FULLSCREEN_EXACT");
-    return e && *e == '1';
-  }();
-#if defined(_WIN32)
-  if (!exact) {
-    HWND hwnd = NativeWindow(window_);
-    if (!hwnd) return false;
-    if (on) {
-      if (IsFull()) return true;
-      // A maximized window is put back to normal first (its placement was kept by the caller), else the
-      // borderless window would keep the maximized state's work-area size.
-      if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_SHOWNORMAL);
-      MONITORINFO mi{};
-      mi.cbSize = sizeof mi;
-      if (!GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return false;
-      SDL_SetWindowBordered(w, SDL_FALSE);
-      const RECT& m = mi.rcMonitor;
-      // One pixel taller than the monitor (the bottom row is off screen): not an exact cover, so it stays composed.
-      SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top + 1,
-                   SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-      full_ = true;
-      fprintf(stderr, "[window] borderless fullscreen %ldx%ld+1 at %ld,%ld\n", m.right - m.left, m.bottom - m.top,
-              m.left, m.top);
-    } else {
-      if (!full_) return true;
-      full_ = false;
-      SDL_SetWindowBordered(w, SDL_TRUE);
-      if (have_pre_full_) {
-        WINDOWPLACEMENT wp{};
-        wp.length = sizeof wp;
-        if (GetWindowPlacement(hwnd, &wp)) {
-          wp.rcNormalPosition = RECT{pre_full_[0], pre_full_[1], pre_full_[2], pre_full_[3]};
-          wp.showCmd = pre_full_[4] ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
-          SetWindowPlacement(hwnd, &wp);
-        }
-      }
-    }
-    fflush(stderr);
-    return true;
-  }
-#endif
-  (void)exact;
-  return SDL_SetWindowFullscreen(w, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0;
-}
-
 // window state file: "Key = value" lines -- fullscreen, maximized, left, top, right, bottom (the normal window's
 // outer rectangle, in Windows' placement coordinates).
 void Window::SaveWindowState() {
@@ -718,7 +655,8 @@ void Window::SaveWindowState() {
   if (!path || state_saved_ || !window_) return;
   HWND hwnd = NativeWindow(window_);
   if (!hwnd) return;
-  const bool full = IsFull();
+  const bool full = (SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_FULLSCREEN_DESKTOP) ==
+                    SDL_WINDOW_FULLSCREEN_DESKTOP;
   int r[5];
   if (full && have_pre_full_) {
     memcpy(r, pre_full_, sizeof r);  // fullscreen: the window as it was before F11
@@ -787,7 +725,7 @@ void Window::LoadWindowState() {
       pre_full_[4] = wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
       have_pre_full_ = true;
     }
-    SetFull(true);
+    SDL_SetWindowFullscreen(static_cast<SDL_Window*>(window_), SDL_WINDOW_FULLSCREEN_DESKTOP);
   }
   fprintf(stderr, "[window] state restored from %s: %s%s%s\n", path, full ? "fullscreen" : "windowed",
           maxi ? ", maximized" : "", rect_ok ? "" : " (saved rectangle not used: off every monitor)");

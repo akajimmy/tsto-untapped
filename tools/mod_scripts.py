@@ -23,6 +23,11 @@ Mods:
   store settings button (2026-12-02, with --store-settings): the picture (mod_ico_sortfilter.rgb) and script
     (MOD_OpenStoreSettings) for the port's sort-and-filter button in the store's title bar, which opens the store at
     General Settings. See STORE_BUTTON_SCRIPT.
+  no winter (2026-12-03, with --no-winter, Nick: "get rid of the snow theme, back to the non-winter springfield"):
+    settings_config.xml Snow 1 -> 0 (grass, unfrozen river, green mountain edges, the clear colour: landinfo.xml and
+    settings.xml pick them by Settings_Config:Settings:Snow) and dates.xml FLAG_SNOW true -> false (falling snow,
+    blizzards: flybys.xml, screeneffects.xml). play.ps1 uses the overlay built with it when settings.ini says
+    NoWinter = yes.
 """
 import glob
 import io
@@ -38,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ASSETS = os.path.join(ROOT, "work", "assets")
 ART = os.path.join(ROOT, "mods", "art")
+NO_WINTER = False
 
 # The bar (Nick's mockup, 2026-12-03): under the daily missions button at the top right (menu 25, 88 canvas units
 # wide: 132 px at the 1.5 px per unit of 2560x1440, run zb1) and exactly as wide, three buttons in a row; anchored
@@ -175,6 +181,105 @@ def mod_miscscripts(text):
     return text[:end] + store_settings_scripts() + text[end:]
 
 
+def no_winter(zin):
+    """The two switches the gamescripts use for the winter look, turned off (see the docstring)."""
+    rd = lambda n: zin.read(n).decode("utf-8")
+    cfg = rd("settings_config.xml")
+    old = '<Attribute name="Snow" value="1" />'
+    assert cfg.count(old) == 1, "settings_config.xml: Snow attribute not as expected"
+    dates = rd("dates.xml")
+    flag = '<Flag name="FLAG_SNOW" value="true" />'
+    assert dates.count(flag) == 1, "dates.xml: FLAG_SNOW not as expected"
+    return {"settings_config.xml": cfg.replace(old, '<Attribute name="Snow" value="0" />').encode("utf-8"),
+            "dates.xml": dates.replace(flag, '<Flag name="FLAG_SNOW" value="false" />').encode("utf-8")}
+
+
+# The snowy buildings, decorations, construction sites, ground pieces and sand road (2026-12-03, run nw1: with only
+# the two switches the ground was grass but the roofs were snowy). They are separate packs (dlc\WinterEA,
+# WinterGround, SeasonWinter, in the DLC index with no season data) whose files have the same names as the normal
+# art in other packs and win over them. Their overlay copies keep only the files no other pack has (12 of 9,990:
+# a few winter-only pictures), so the normal art is used for the rest.
+# Run nw2: with those filtered most buildings were normal, but others fell back to the events' own snow packs
+# (XMAS2023BuildDecoGameSnow, tutorialsnowgame, HotDiggityDohBuildDecoGameSnow ...). Any pack whose name has
+# "snow" counts as a winter pack too.
+WINTER_PACK_DIRS = ("WinterEA", "WinterGround", "SeasonWinter")
+
+
+def is_winter_pack(rel):
+    parts = rel.split(os.sep)
+    return parts[0] in WINTER_PACK_DIRS or "snow" in parts[-1].lower()
+
+
+def winter_packs():
+    out = []
+    for root, _, files in os.walk(os.path.join(ASSETS, "dlc")):
+        if "0" in files and "1" in files and is_winter_pack(os.path.relpath(root, os.path.join(ASSETS, "dlc"))):
+            out.append(root)
+    return sorted(out)
+
+
+def all_pack_files():
+    """Lower-case file name -> whether some non-winter pack has it."""
+    normal = set()
+    for root, _, files in os.walk(os.path.join(ASSETS, "dlc")):
+        if "0" in files and "1" in files and not is_winter_pack(os.path.relpath(root, os.path.join(ASSETS, "dlc"))):
+            try:
+                normal.update(n.lower() for n in zipfile.ZipFile(os.path.join(root, "1")).namelist())
+            except zipfile.BadZipFile:
+                continue
+    return normal
+
+
+def filter_package(src, out_root, keep):
+    """Copy package src to the overlay with only the files named in keep (index entries and zip)."""
+    out = os.path.join(out_root, os.path.relpath(src, ASSETS))
+    idx = bytes(open(os.path.join(src, "0"), "rb").read())
+    zpath = os.path.join(src, "1")
+    old_crc = zlib.crc32(open(zpath, "rb").read()) & 0xFFFFFFFF
+    at = idx.find(struct.pack(">I", old_crc))
+    assert at == 0xE + idx[0xD] + 8, f"unexpected header layout in {src}"
+    count_at = at + 4
+    q, entries = count_at + 2, []
+    while q < len(idx) - 4:
+        ln = struct.unpack_from(">H", idx, q)[0]
+        nl = idx[q + 2]
+        entries.append((idx[q + 3:q + 3 + nl - 1].decode(), idx[q:q + 2 + ln]))
+        q += 2 + ln
+    assert q == len(idx) - 4 and len(entries) == struct.unpack_from(">H", idx, count_at)[0], f"{src}: entries"
+    zin = zipfile.ZipFile(zpath)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            if info.filename in keep:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = info.external_attr
+                zout.writestr(zi, zin.read(info.filename))
+    zbytes = buf.getvalue()
+    kept = [e for n, e in entries if n in keep]
+    new = bytearray(idx[:count_at]) + struct.pack(">H", len(kept)) + b"".join(kept) + b"\0\0\0\0"
+    struct.pack_into(">I", new, at, zlib.crc32(zbytes) & 0xFFFFFFFF)
+    struct.pack_into(">I", new, 6, len(new))
+    struct.pack_into(">I", new, len(new) - 4, zlib.crc32(bytes(new[:-4])) & 0xFFFFFFFF)
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, "1"), "wb").write(zbytes)
+    open(os.path.join(out, "0"), "wb").write(new)
+    return len(entries), len(kept)
+
+
+def no_winter_packs(out_root):
+    normal = all_pack_files()
+    total = kept_total = 0
+    packs = winter_packs()
+    for pack in packs:
+        names = zipfile.ZipFile(os.path.join(pack, "1")).namelist()
+        keep = {n for n in names if n.lower() not in normal}
+        n, k = filter_package(pack, out_root, keep)
+        total += n
+        kept_total += k
+    print(f"winter packs: {len(packs)}, kept {kept_total} of {total} files (the rest use the normal art)")
+
+
 def zoom_bar_block():
     x0, y0, x1, y1 = BAR
     third = (x1 - x0) // 3
@@ -290,6 +395,8 @@ def main():
     # the variables is promoted; tests use mods\overlay-test with the flag.
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     store_settings = "--store-settings" in sys.argv
+    global NO_WINTER
+    NO_WINTER = "--no-winter" in sys.argv
     if len(args) != 1:
         print(__doc__)
         return 2
@@ -305,6 +412,8 @@ def main():
         r = mod_one(s, menu, out_root, store_settings)
         if r:
             return r
+    if NO_WINTER:
+        no_winter_packs(out_root)
     return 0
 
 
@@ -318,6 +427,8 @@ def mod_one(script_dir, menu, out_root, store_settings):
     # package refused a longer index (runs zb5, zb7: index read, zip never opened). A stale copy of that package in
     # the overlay is removed so the game's own one is used again.
     changed = {"mainhud.mnt": hud}
+    if NO_WINTER:
+        changed.update(no_winter(zin))
     # Store sort / filter cards in the store's Settings category (see STORE_SETTINGS).
     rd = lambda n: zin.read(n).decode("utf-8")
     if not store_settings:

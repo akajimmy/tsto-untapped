@@ -59,7 +59,28 @@ if (Test-Path "$T\settings.ini") {
 if ($settings.ContainsKey("Font") -and $settings.Font -in @("helvetica", "game")) { $envs.ARC_FONT = $settings.Font }
 # MouseStraightToUI: yes = the mouse presses the game's buttons and indicators directly, left clicks elsewhere do
 # nothing, a right drag pans (ARC_MOUSE_UI). no or no line = every click is a touch, as before.
-if ($settings.ContainsKey("MouseStraightToUI") -and $settings.MouseStraightToUI -eq "yes") { $envs.ARC_MOUSE_UI = "1" }
+if ($settings.ContainsKey("MouseStraightToUI")) {
+    $envs.ARC_MOUSE_UI = $(if ($settings.MouseStraightToUI -eq "yes") { "1" } else { "0" })
+}
+# The F1 settings panel (2026-12-03) reads and writes settings.ini itself, so it is told where the file is.
+$envs.ARC_SETTINGS_INI = "$T\settings.ini"
+# The panel's other yes / no keys: each is on unless its line says no.
+$toggles = [ordered]@{ RightClickMove = "ARC_RIGHT_CLICK_MOVE"; WasdPan = "ARC_PAN"; JobListTop = "ARC_JOBLIST_TOP"
+    StoreOpenLeft = "ARC_STORE_OPEN_LEFT"; ZoomMemory = "ARC_ZOOM_MEMORY" }
+foreach ($k in $toggles.Keys) {
+    if ($settings.ContainsKey($k)) { $envs[$toggles[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
+}
+# ZoomLimits: vanilla (the stock 0.6 to 1.4), recommended (0.3 to 1.5) or custom (ZoomMin and ZoomMax).
+if ($settings.ContainsKey("ZoomLimits")) {
+    switch ($settings.ZoomLimits) {
+        "vanilla" { $envs.ARC_ZOOM_MIN = "0.6"; $envs.ARC_ZOOM_MAX = "1.4" }
+        "recommended" { $envs.ARC_ZOOM_MIN = "0.3"; $envs.ARC_ZOOM_MAX = "1.5" }
+        "custom" {
+            if ($settings.ContainsKey("ZoomMin")) { $envs.ARC_ZOOM_MIN = $settings.ZoomMin }
+            if ($settings.ContainsKey("ZoomMax")) { $envs.ARC_ZOOM_MAX = $settings.ZoomMax }
+        }
+    }
+}
 # IndicatorClickMargins: "left top right bottom" percents around a floating icon for the mouse (ARC_INDICATOR_HIT_MARGINS).
 if ($settings.ContainsKey("IndicatorClickMargins")) { $envs.ARC_INDICATOR_HIT_MARGINS = $settings.IndicatorClickMargins }
 if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
@@ -69,6 +90,10 @@ if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }
 if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
+# NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.
+if ($settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes" -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {
+    $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay-nowinter"
+}
 
 Write-Host "Server profile: $($p.Name) ($Profile)"
 if ($DryRun) {

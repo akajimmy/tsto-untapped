@@ -4971,6 +4971,20 @@ int main(int argc, char** argv) {
             }
             return true;
           }
+          if (a == "atlasdump") {
+            // atlasdump (tests, 2026-12-04, pop-out again in Nick's grown town): each runtime art atlas page
+            // (manager [0x1ae0118] +0x38 + 8 x class): images held +0xacc, images per texture +0xad0, textures in
+            // use +0xae0, texture limit +0xae4 (CODE-MAP "Buildings vanishing anywhere on screen at zoom 0.3").
+            const uint64_t mgr = ui_rd8(ctx.image_base + 0x1ae0118);
+            for (int i = 0; mgr && i < 8; ++i) {
+              const uint64_t page = ui_rd8(mgr + 0x38 + 8 * i);
+              if (!page || !ReadableHere(reinterpret_cast<const void*>(page + 0xac8), 0x40)) continue;
+              fprintf(stderr, "[script] frame %ld atlas page %d: images %d, per texture %d, textures %d of %d%s\n", frames,
+                      i, ui_rd4(page + 0xacc), ui_rd4(page + 0xad0), ui_rd4(page + 0xae0), ui_rd4(page + 0xae4),
+                      ui_rd4(page + 0xae0) >= ui_rd4(page + 0xae4) ? " FULL" : "");
+            }
+            return true;
+          }
           if (a.rfind("setcam=", 0) == 0 || a.rfind("movecam=", 0) == 0) {
             // setcam=XxY / movecam=DXxDY (tests, 2026-12-03, Nick's pop-out spots): put the town camera's position
             // (+0x3c / +0x40) at X,Y, or move it by DX,DY. The game's camera update still clamps it to the town.

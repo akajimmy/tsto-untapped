@@ -81,6 +81,42 @@ bool MenuDrawnArea(uint64_t menu, std::array<int, 4>* out) {
   return true;
 }
 
+// A character's job list opens at the top (2026-12-03, Nick: "when clicking a character (or clicking the top left
+// icon to select an idle character) their list of activities should load at the top of the scrollable list, not
+// somewhere random in the middle. this should not take precedence over navigating to a task job from the task
+// interface"). GameState_CharacterSelected's panel builder 0x891a10(state, mode) in mode 0 builds menu 19's job rows;
+// when the state holds a job to show (+0x168, copied on entry from the job its caller passed to 0x123e0a8, as a quest
+// task's "Do it" does) it scrolls that row to the top through the list's SetScroll (BGMenuScrollable method 27,
+// vtable +0xd8, 0x1406a10). With no job (a click on the character, the idle-character button: 0x104bbe0 passes 0) it
+// does not touch the scroll, and menu 19's list is reused between panels, so it opened wherever the previous list
+// had been scrolled. Here, after the game's builder and only when it had no job: the same SetScroll with y 0.
+// ARC_JOBLIST_TOP=0 turns it off.
+void CharacterPanelHook(Hooked& h) {
+  const uint64_t st = h.X(0);
+  const uint64_t mode = h.X(1) & 0xffffffffu;
+  h.Original();
+  // Mode 1 is the busy character's panel (no job list; runs jt21 / jt22).
+  if (mode != 0 || SettingOff("ARC_JOBLIST_TOP")) return;
+  const uint64_t job = st && Readable(st + 0x160, 0x10) ? Ref<uint64_t>(st + 0x168) : 0;
+  if (!st || !Readable(st + 0x160, 0x10) || job) return;  // a job to show: the game's scroll
+  uint64_t mgr = 0;
+  if (!Read(Base() + 0x1ae0128, &mgr) || !mgr) return;
+  const uint64_t menu = Call(0x1293234, {mgr, 0x13, 1}).x0;  // MenuManager_GetMenu(mgr, 19, 1), as the builder does
+  uint64_t mvt = 0, find = 0;
+  if (!menu || !Read(menu, &mvt) || !Read(mvt + 0x40, &find) || !find) return;
+  const uint64_t list = CallAt(find, {menu, 0, 0x31}).x0;  // the builder's lookup of the scrolling list (0x89208c)
+  uint64_t lvt = 0, set_scroll = 0;
+  if (!list || !Read(list, &lvt) || lvt != At(0x1a51e50) || !Readable(list + 0x118, 8)) return;
+  if (!Read(lvt + 0xd8, &set_scroll) || !set_scroll) return;
+  const float sx = Ref<float>(list + 0x118), sy = Ref<float>(list + 0x11c);
+  // In every hidden run (2026-12-03, jt13-jt22: reopening, switching characters, the pan route) the game had
+  // already put the list at 0 here, so this acts only in whatever case Nick saw the list open mid-way.
+  if (sy == 0.0f) return;
+  CallAt(set_scroll, {list, static_cast<uint64_t>(static_cast<int64_t>(static_cast<int>(sx))) & 0xffffffffu, 0});
+  static int said = 0;
+  if (said++ < 20) Log("[joblist] character panel with no job to show: list scroll %.0f,%.0f -> %.0f,0\n", sx, sy, sx);
+}
+
 }  // namespace
 
 namespace detail {
@@ -88,6 +124,7 @@ namespace detail {
 void InstallTown() {
   Hook(0x805a04, BuildingStateUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
+  Hook(0x891a10, CharacterPanelHook);
 }
 
 // Wheel mode (2026-11-30): zoom (a two-finger pinch) when the town is what is on screen -- the MenuManager shows only

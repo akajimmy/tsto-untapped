@@ -4695,6 +4695,119 @@ int main(int argc, char** argv) {
             if (!ok) alive = false;
             return true;
           }
+          if (a == "charremember" || a == "selectchar" || a == "selectcharpan" || a.rfind("selectchar=", 0) == 0 ||
+              a.rfind("selectcharpan=", 0) == 0 || a.rfind("dojob=", 0) == 0) {
+            // selectchar / selectcharpan (test tooling, 2026-12-03): select again the character that
+            // GameState_CharacterSelected (vtable 0x19f3388) last showed (its +0x158), the game's own way:
+            // 0x123e0a8(state machine from 0x123dbe4, params) with params {character, skin 0, job 0, 0, pan}, as the
+            // idle-character button does (0x104bbe0: job 0, pan 1). selectchar passes pan 0 (no camera move first).
+            // Clicks on walking characters miss; the idle button in the test town drops back to the town.
+            // The state clears +0x158 when its panel closes, so charremember (while the panel is up) keeps the
+            // character for a later selectchar.
+            static uint64_t objs[16];
+            static uint64_t remembered = 0;
+            const int n = FindObjects(ctx.image_base + 0x19f3388, objs, 16);
+            uint64_t chr = 0;
+            if (n > 0 && ReadableHere(reinterpret_cast<const void*>(objs[0] + 0x158), 8))
+              memcpy(&chr, reinterpret_cast<const void*>(objs[0] + 0x158), 8);
+            if (a == "charremember") {
+              if (chr) remembered = chr;
+              fprintf(stderr, "[script] charremember: %#llx\n", static_cast<unsigned long long>(remembered));
+              return true;
+            }
+            if (!chr) chr = remembered;
+            // selectchar=NAME: a CharacterInstance (vtable 0x1a26368) by the name its method +0x48 returns, as
+            // "Character Selected: NAME" logs it (Homer, Burns, HankScorpio).
+            const bool pan_named = a.rfind("selectcharpan=", 0) == 0;  // selectcharpan=NAME: the same with pan 1
+            if (a.rfind("selectchar=", 0) == 0 || pan_named) {
+              const std::string want_name = a.substr(a.find('=') + 1);
+              static uint64_t chars[1024];
+              const int nc = FindObjects(ctx.image_base + 0x1a26368, chars, 1024);
+              chr = 0;
+              for (int i = 0; i < nc && !chr; ++i) {
+                uint64_t cvt = 0, fn = 0;
+                memcpy(&cvt, reinterpret_cast<const void*>(chars[i]), 8);
+                if (cvt) memcpy(&fn, reinterpret_cast<const void*>(cvt + 0x48), 8);
+                if (!fn) continue;
+                ctx.sp = stack_top;
+                memset(ctx.x, 0, sizeof(ctx.x));
+                ctx.x[0] = chars[i];
+                EntryCall nc2{};
+                call_guest(fn, &nc2);
+                const char* nm = reinterpret_cast<const char*>(ctx.x[0]);
+                if (nc2.rc == 0 && nm && ReadableHere(nm, 1) && want_name == nm) chr = chars[i];
+              }
+              if (!chr) {
+                fprintf(stderr, "[script] %s: not among %d characters\n", a.c_str(), nc);
+                return true;
+              }
+            }
+            if (!chr) {
+              fprintf(stderr, "[script] %s: no character selected before (%d states)\n", a.c_str(), n);
+              return true;
+            }
+            // dojob=N (with the panel up): select the same character with the job of row N (the panel's rows,
+            // state +0x138..+0x140, job at row +0x48) and pan 1, as a quest task's "Do it" does (0x8c47f4 / 0x8c6070
+            // pass a job), so the builder scrolls that row to the top.
+            uint64_t job = 0;
+            if (a.rfind("dojob=", 0) == 0) {
+              const int row = atoi(a.c_str() + 6);
+              uint64_t b = 0, e = 0, r = 0;
+              if (n > 0 && ReadableHere(reinterpret_cast<const void*>(objs[0] + 0x138), 16)) {
+                memcpy(&b, reinterpret_cast<const void*>(objs[0] + 0x138), 8);
+                memcpy(&e, reinterpret_cast<const void*>(objs[0] + 0x140), 8);
+              }
+              if (b && e > b && row >= 0 && static_cast<uint64_t>(row) < (e - b) / 8) {
+                memcpy(&r, reinterpret_cast<const void*>(b + 8 * row), 8);
+                uint32_t id = 0;
+                if (r && ReadableHere(reinterpret_cast<const void*>(r + 0x48), 4))
+                  memcpy(&id, reinterpret_cast<const void*>(r + 0x48), 4);
+                // The row holds the job's id (the builder matches the state's job +0x48 against row +0x48). The job
+                // object: a pointer in the row whose target has the same id at +0x48. Not found in run jt18, so
+                // dojob does nothing yet (0x113dbe8 looks up characters by id, not jobs).
+                for (int off = 0; id && !job && off < 0x200; off += 8) {
+                  uint64_t p = 0;
+                  if (!ReadableHere(reinterpret_cast<const void*>(r + off), 8)) break;
+                  memcpy(&p, reinterpret_cast<const void*>(r + off), 8);
+                  if (p < 0x10000 || (p & 7) || !ReadableHere(reinterpret_cast<const void*>(p + 0x48), 4)) continue;
+                  uint32_t pid = 0;
+                  memcpy(&pid, reinterpret_cast<const void*>(p + 0x48), 4);
+                  if (pid == id && p != r) {
+                    job = p;
+                    fprintf(stderr, "[script] %s: job object at row +%#x\n", a.c_str(), off);
+                  }
+                }
+                fprintf(stderr, "[script] %s: job id %#x\n", a.c_str(), id);
+              }
+              fprintf(stderr, "[script] %s: %llu rows, job %#llx\n", a.c_str(),
+                      static_cast<unsigned long long>(b && e > b ? (e - b) / 8 : 0), static_cast<unsigned long long>(job));
+              if (!job) return true;
+            }
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            EntryCall mc{};
+            call_guest(ctx.image_base + 0x123dbe4, &mc);
+            const uint64_t machine = mc.rc == 0 ? ctx.x[0] : 0;
+            static uint64_t params[4];
+            params[0] = chr;
+            params[1] = 0;
+            params[2] = job;
+            params[3] = a == "selectcharpan" || pan_named || job ? 0x100 : 0;  // +0x18 byte 0, +0x19 byte pan
+            bool ok = false;
+            if (machine) {
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = machine;
+              ctx.x[1] = reinterpret_cast<uint64_t>(params);
+              EntryCall sc{};
+              call_guest(ctx.image_base + 0x123e0a8, &sc);
+              ok = sc.rc == 0;
+            }
+            fprintf(stderr, "[script] %s %#llx: %s\n", a.c_str(), static_cast<unsigned long long>(chr),
+                    ok ? "done" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
           if (a.rfind("type=", 0) == 0 || a == "typeenter") {
             // type=TEXT / typeenter (local, 2026-12-01): text and Enter into the window's text entry, as if typed
             // (only while the game's keyboard is up). Commas cannot appear in TEXT (they separate steps).

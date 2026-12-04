@@ -69,17 +69,89 @@ uint64_t NextNode(uint64_t node) {
   return x;
 }
 
-void ScaleIndicators(uint64_t game, bool full_size) {
-  const uint64_t base = Base();
+// The icon scale for the camera's zoom now: 1 at or above ARC_INDICATOR_ZOOM_REF (0.75), zoom / ref below it; full_size
+// forces 1. Negative when there is no town camera. *zoom_out: the zoom.
+float IndicatorScale(bool full_size, float* zoom_out) {
   static const float ref = [] {
     const float v = SettingFloat("ARC_INDICATOR_ZOOM_REF", 0.75f);
     return v > 0.05f ? v : 0.75f;
   }();
   const uint64_t cam = detail::TownCamera();
-  if (!cam || !Readable(cam + 0x84, 4)) return;
+  if (!cam || !Readable(cam + 0x84, 4)) return -1.f;
   const float zoom = Ref<float>(cam + 0x84);
-  if (!(zoom > 0.01f && zoom < 10.f)) return;
-  const float s = zoom < ref && !full_size ? zoom / ref : 1.f;
+  if (!(zoom > 0.01f && zoom < 10.f)) return -1.f;
+  if (zoom_out) *zoom_out = zoom;
+  return zoom < ref && !full_size ? zoom / ref : 1.f;
+}
+
+// One indicator item put at scale s, where it is drawn (see ScaleIndicators). Running it twice in a frame changes
+// nothing the second time: it remembers what it wrote and undoes its own shift before applying it again. The click
+// test runs it too (2026-12-04, Nick: collect icons in a friend's town only collected when clicked well above them):
+// a tap is handled inside the game's frame update, after the game has placed the icons for the frame and before this
+// pass, and icons that move by themselves (the bobbing ones in a friend's town) are placed anew every frame, so they
+// were measured at the game's unshifted place, above where they are drawn.
+void ScaleItem(uint64_t item, float s) {
+  if (!item || !Readable(item, 0x180) || !IsIndicator(item)) return;
+  float* m = &Ref<float>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
+  const int32_t type = Ref<int32_t>(item + 0x164);
+  const int32_t w = Ref<int32_t>(item + 0xb8);
+  const int32_t h = Ref<int32_t>(item + 0xbc);
+  // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
+  // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
+  // area. They are left as the game has them.
+  // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
+  // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
+  // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
+  // Zero-size types that DO draw through their own matrix and so can be scaled (2026-12-01):
+  // ARC_INDICATOR_ZERO_TYPES=43,NN lists them (default below, once confirmed by runs).
+  static const std::set<int> zero_ok = [] {
+    std::set<int> out;
+    // Default 43 (job done, the thumbs up) and 44 (quest mark): runs ind21 / ind22 / ind23, 2026-12-01.
+    // And 1: the quest-giver "!" bubble over a character (IndicatorItemWithJobCompletionListener, 0 x 0), which
+    // Nick's Springfield town has and the local test town does not (run sf1, 2026-12-01).
+    const char* e = Setting("ARC_INDICATOR_ZERO_TYPES");
+    if (!e) e = "1,43,44";
+    for (const char* p = e; *p;) {
+      char* end = nullptr;
+      const long v = strtol(p, &end, 10);
+      if (end == p) break;
+      out.insert(static_cast<int>(v));
+      p = *end == ',' ? end + 1 : end;
+    }
+    return out;
+  }();
+  if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) {
+    g_indicator_fix.erase(item);
+    return;
+  }
+  const bool unshifted = type == 1 || type == 28 || type == 44;
+  const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
+  const float offy = unshifted ? 0.f : static_cast<float>(h);
+  float sx = Ref<float>(item + 0x70), sy = Ref<float>(item + 0x74);
+  if (!(sx > 0.f)) sx = 1.f;
+  if (!(sy > 0.f)) sy = 1.f;
+  auto it = g_indicator_fix.find(item);
+  float gx = m[3], gy = m[7];  // the game's placement this frame
+  if (it != g_indicator_fix.end() && m[3] == it->second.x && m[7] == it->second.y) {
+    // Not moved by the game since our last write: undo our own shift first.
+    gx = m[3] - (1.f - it->second.s) * offx;
+    gy = m[7] - (1.f - it->second.s) * offy;
+  }
+  // At full size with nothing of ours to undo, the game's matrix is left as it is.
+  if (s != 1.f || it != g_indicator_fix.end()) {
+    m[0] = s * sx;
+    m[5] = s * sy;
+    m[3] = gx + (1.f - s) * offx;
+    m[7] = gy + (1.f - s) * offy;
+    g_indicator_fix[item] = {m[3], m[7], s};
+  }
+}
+
+void ScaleIndicators(uint64_t game, bool full_size) {
+  const uint64_t base = Base();
+  float zoom = 0;
+  const float s = IndicatorScale(full_size, &zoom);
+  if (s < 0) return;
   const uint64_t mgr = Ptr(game ? game + 0x20 : 0);
   if (!mgr || !Readable(mgr, 0x38)) return;
   const uint64_t header = mgr + 0x28;
@@ -101,66 +173,7 @@ void ScaleIndicators(uint64_t game, bool full_size) {
       k.first++;
       k.second = where;
     }
-    if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) {
-      if (Readable(item, 0x180)) {
-        float* m = &Ref<float>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
-        const int32_t type = Ref<int32_t>(item + 0x164);
-        const int32_t w = Ref<int32_t>(item + 0xb8);
-        const int32_t h = Ref<int32_t>(item + 0xbc);
-        // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
-        // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
-        // area. They are left as the game has them.
-        // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
-        // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
-        // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
-        // Zero-size types that DO draw through their own matrix and so can be scaled (2026-12-01):
-        // ARC_INDICATOR_ZERO_TYPES=43,NN lists them (default below, once confirmed by runs).
-        static const std::set<int> zero_ok = [] {
-          std::set<int> out;
-          // Default 43 (job done, the thumbs up) and 44 (quest mark): runs ind21 / ind22 / ind23, 2026-12-01.
-          // And 1: the quest-giver "!" bubble over a character (IndicatorItemWithJobCompletionListener, 0 x 0), which
-          // Nick's Springfield town has and the local test town does not (run sf1, 2026-12-01).
-          const char* e = Setting("ARC_INDICATOR_ZERO_TYPES");
-          if (!e) e = "1,43,44";
-          for (const char* p = e; *p;) {
-            char* end = nullptr;
-            const long v = strtol(p, &end, 10);
-            if (end == p) break;
-            out.insert(static_cast<int>(v));
-            p = *end == ',' ? end + 1 : end;
-          }
-          return out;
-        }();
-        if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) {
-          g_indicator_fix.erase(item);
-          goto next;
-        }
-        {
-          const bool unshifted = type == 1 || type == 28 || type == 44;
-          const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
-          const float offy = unshifted ? 0.f : static_cast<float>(h);
-          float sx = Ref<float>(item + 0x70), sy = Ref<float>(item + 0x74);
-          if (!(sx > 0.f)) sx = 1.f;
-          if (!(sy > 0.f)) sy = 1.f;
-          auto it = g_indicator_fix.find(item);
-          float gx = m[3], gy = m[7];  // the game's placement this frame
-          if (it != g_indicator_fix.end() && m[3] == it->second.x && m[7] == it->second.y) {
-            // Not moved by the game since our last write: undo our own shift first.
-            gx = m[3] - (1.f - it->second.s) * offx;
-            gy = m[7] - (1.f - it->second.s) * offy;
-          }
-          // At full size with nothing of ours to undo, the game's matrix is left as it is.
-          if (s != 1.f || it != g_indicator_fix.end()) {
-            m[0] = s * sx;
-            m[5] = s * sy;
-            m[3] = gx + (1.f - s) * offx;
-            m[7] = gy + (1.f - s) * offy;
-            g_indicator_fix[item] = {m[3], m[7], s};
-          }
-        }
-      }
-    }
-  next:
+    if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) ScaleItem(item, s);
     node = NextNode(node);
   }
   if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
@@ -287,6 +300,11 @@ void ContainsPointHook(Hooked& h) {
       !Get<uint8_t>(self + 0xd1)) {
     h.Original();
     return;
+  }
+  // Measured where it is drawn: this frame's scale and shift first (ScaleItem; the frame pass then finds it done).
+  if (!SettingOff("ARC_INDICATOR_SCALE")) {
+    const float s = IndicatorScale(false, nullptr);
+    if (s >= 0) ScaleItem(item, s);
   }
   float icon[4], hit[4];
   int pictures = 0;

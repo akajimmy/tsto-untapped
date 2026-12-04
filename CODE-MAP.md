@@ -318,6 +318,23 @@ ARC_WINDOW_SCRIPT steps FRAME:ACTION, comma-separated. Window: maximize, restore
 - Files: assets\dlc\cutscene01 to 03, intro, maggieintro, maggieoutro, superheroes_questfailed, superheroesbossfight_end (.mp4), H.264 1280x720 with AAC mono 48 kHz. The path the game passes is a host path under the asset root.
 - The port: jni_env.cpp notes displayVideo and stopVideoIfPlaying; runtime\video.cpp decodes with Media Foundation and plays the sound on its own XAudio2 voice (its position is the clock; ARC_VIDEO_VOLUME, silent under ARC_AUDIO_SILENT); window.cpp DrawVideo draws it fitted on black; arc_boot calls videoVisibleCallback on the first frame shown and videoCompleteCallback at the end or on a skip. While a video plays every pointer event is consumed. Test action playvideo=NAME[:FLAGS] starts one through 0x12d34c8.
 
+## Winter look (2026-12-03, confirmed in runs nw1 to nw3 on the local server)
+
+- Ground, river and mountain edges: gamescripts settings_config.xml, Attribute Snow = 1. landinfo.xml and settings.xml pick the art through Settings_Config:Settings:Snow.
+- Falling snow flybys and the snow screen effect: dates.xml, Flag FLAG_SNOW = true.
+- Snowy buildings and decorations: DLC packs whose files have the same names as the normal art and override it: dlc\WinterEA, WinterGround, SeasonWinter, and every pack with snow in its name (events' own Snow packs too). 264 packs. The DLC index has no season data.
+- tools\mod_scripts.py --no-winter sets Snow 0 and FLAG_SNOW false and writes filtered copies of those packs that keep only the 47 files (of 21,697) with no normal copy. Built so far only into testruns\overlay-nowinter. play.ps1 uses mods\overlay-nowinter when NoWinter = yes and that folder exists.
+- Not checked: whether Project Springfield's server sends its own Snow value in gameplayconfig.
+
+## F1 settings panel (2026-12-03, confirmed in runs panel1 to panel6)
+
+- runtime\settings_panel.cpp. F1 opens it, F1 or Esc or a click outside closes it. While open it takes all SDL input (window.cpp asks it first and sends the game a pointer Up if a press was in progress).
+- Drawing: the frame is blitted to 1/8 size, read back, box-blurred twice and dimmed, then stretched over the window; the card is drawn with GDI+ and composited on the CPU, then blitted, the same GL route as the cutscene video. Scale is window height / 1440.
+- Values: settings.ini first (path in ARC_SETTINGS_INI, set by play.ps1), then the environment, then defaults. A change is saved to settings.ini at once (temp file plus MoveFileEx) and put in arc::LiveSetting, which game::Setting reads before getenv, so mods that read their switch each frame follow it live.
+- Live: icon scaling (indicators.cpp puts icons back to full size when turned off), mouse mode, right click to move, WASD pan, job list top, store first page, zoom memory, zoom limits (camera.cpp clamps a zoom outside new limits through SetZoom). Next start: NoWinter (overlay chosen at launch) and Game Font. A live font rebuild (the font rebuild block in arc_boot, run panel4) ran without error but the town's existing labels kept the old font, so Font is saved only.
+- Zoom limits: vanilla 0.6 to 1.4, recommended 0.3 to 1.5, custom with ZoomMin 0.2 to 1.0 and ZoomMax 1.0 to 3.0, steps of 0.05.
+- Test actions: panel toggles it, panelclick=XxY clicks in window pixels. In tests point ARC_SETTINGS_INI at a copy (testruns\panel-settings.ini), never at the real settings.ini.
+
 ## Backlog (open items Nick reported)
 
 - **Quest "Go to" does not land on the item (2026-12-01, Nick) - FIXED 2026-12-01 (confirmed on the Nu-cular quest path with screenshots)**: StoreBuildOverride now treats a request as targeted when its type (+8) is not 0 and it names the category (+0x40); the targeted card is found again after the sort and focused, and the focus is clamped to the list. Nick's crash after a quest Do It (NVIDIA driver, in a store draw) was most likely the old focus pointing past the shortened list; not reproduced, so unproven. Original note: a quest's Go to opens the store but not at the item it points to. Likely the port's own store mods (static guess, not tested): the open-at-left code in StoreBuildOverride sets the category's focus (+0x98) to 0 on every fresh open, overwriting the explicit focus the quest request put there; and the sort reorders the display list after the game chose the item's position, so even a kept index would point at the wrong card. MuMu solved both (make_zoom_patch.py step 11): keep an explicit focus (cat +0x98 >= 0 before the builder's defaults) and, after sorting, re-find that card by pointer and use its new index. Check first with ARC_STORE_OPEN_LEFT=0 and ARC_STORE_SORT=off.

@@ -28,7 +28,7 @@ Mods:
     settings.xml pick them by Settings_Config:Settings:Snow) and dates.xml FLAG_SNOW true -> false (falling snow,
     blizzards: flybys.xml, screeneffects.xml). play.ps1 uses the overlay built with it when settings.ini says
     NoWinter = yes. Winter packs keep only their files with no normal copy; sand is drawn with the dirt sheet it
-    wore all winter (sand_as_dirt).
+    wore all winter (sand_as_dirt). The Snow fly-by in specialevents.xml is switched off too (no_snow_flyby).
 """
 import glob
 import io
@@ -194,6 +194,25 @@ def no_winter(zin):
     assert dates.count(flag) == 1, "dates.xml: FLAG_SNOW not as expected"
     return {"settings_config.xml": cfg.replace(old, '<Attribute name="Snow" value="0" />').encode("utf-8"),
             "dates.xml": dates.replace(flag, '<Flag name="FLAG_SNOW" value="false" />').encode("utf-8")}
+
+
+# The Snow fly-by (2026-12-04, Nick: spring mode "i do indeed see snow"): revision r1758174218 ("winter 2026
+# snowfall") changed specialevents.xml's FlyBy "Snow" from a winter-variable gate to level 1 + Springfield + MyPad,
+# so it plays for everyone, over a fixed 920 x 760 area of the town (FlyByGrid). It does not read FLAG_SNOW. The
+# no-winter copy adds a requirement no player meets, so the fly-by never starts.
+NO_SNOW_FLYBY = '<Requirement type="level" level="9999" /><!-- port: no winter -->'
+
+
+def no_snow_flyby(text):
+    start = text.find('<FlyBy name="Snow"')
+    assert start > 0 and text.count('<FlyBy name="Snow"') == 1, "specialevents.xml: Snow fly-by not as expected"
+    end = text.find("</FlyBy>", start)
+    req = text.find("<Requirements>", start)
+    assert 0 < req < end, "specialevents.xml: Snow fly-by has no Requirements"
+    at = req + len("<Requirements>")
+    line_start = text.rfind("\n", 0, req) + 1
+    indent = text[line_start:req] + ("\t" if "\t" in text[line_start:req] else "  ")
+    return text[:at] + "\n" + indent + NO_SNOW_FLYBY + text[at:]
 
 
 # The snowy buildings, decorations, construction sites, ground pieces and sand road (2026-12-03, run nw1: with only
@@ -486,11 +505,17 @@ def mod_one(script_dir, menu, out_root, store_settings):
         changed.update(no_winter(zin))
     # Store sort / filter cards in the store's Settings category (see STORE_SETTINGS).
     rd = lambda n: zin.read(n).decode("utf-8")
+    events = rd("specialevents.xml")
+    if store_settings:
+        events = mod_specialevents(events)
+    if NO_WINTER:
+        events = no_snow_flyby(events)
+    if events != rd("specialevents.xml"):
+        changed["specialevents.xml"] = events.encode("utf-8")
     if not store_settings:
         write_package(scripts[0], out_root, changed, {"mod_zoombar.rgb": png_to_rgb(art)})
         return 0
     changed["miscscripts.xml"] = mod_miscscripts(rd("miscscripts.xml")).encode("utf-8")
-    changed["specialevents.xml"] = mod_specialevents(rd("specialevents.xml")).encode("utf-8")
     base = "storemenu_perm_settings.xml"
     changed[base] = mod_settings_objects(mod_settings_category(rd(base))).encode("utf-8")
     for n in zin.namelist():

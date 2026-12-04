@@ -104,15 +104,16 @@ struct Item {
 
 // Nick's wording (2026-12-03).
 const Item kItems[] = {
-    {L"TOWN", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!", L"No snow; grass + greenery",
-     kNext, false, -1, nullptr, 0, 0},
-    {L"TOWN", false, kToggle, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
+    {L"APPEARANCE", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!",
+     L"No snow; grass + greenery", kNext, false, -1, nullptr, 0, 0},
+    {L"APPEARANCE", false, kToggle, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
      L"Money, job and quest icons shrink as you zoom out instead of towering over buildings", kNow, true, -1, nullptr,
      0, 0},
+    {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
     {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
-     L"Right click a building or decoration to pick it up", kNow, true, 2, nullptr, 0, 0},
+     L"Right click a building or decoration to pick it up", kNow, true, 3, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning", L"W A S D and the arrow keys move the town",
      kNow, true, -1, nullptr, 0, 0},
     {L"ZOOM", false, kChoice, "ZoomLimits", "ARC_ZOOM_MIN", L"Zoom Limits", nullptr, kNow, false, -1, kZooms, 3, 1},
@@ -122,7 +123,6 @@ const Item kItems[] = {
      kNow, true, -1, nullptr, 0, 0},
     {L"TWEAKS", true, kToggle, "ZoomMemory", "ARC_ZOOM_MEMORY", L"Remember Zoom Between Sessions", nullptr, kQuiet,
      true, -1, nullptr, 0, 0},
-    {L"TEXT", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 

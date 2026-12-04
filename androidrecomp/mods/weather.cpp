@@ -20,6 +20,8 @@ using namespace game;
 
 namespace {
 
+uint64_t GridAtZoom(uint64_t tile);
+
 void WeatherGridHook(Hooked& h) {
   const uint64_t inst = h.X(0);
   const uint64_t vt = Ptr(inst);
@@ -29,7 +31,9 @@ void WeatherGridHook(Hooked& h) {
   if (get_node && tile) {
     const uint64_t node = CallAt(get_node, {inst}).x0;
     if (node && Readable(node + 0xd8, 24)) {
-      const uint64_t grid = Call(0x10cd2e0, {tile}).x0;
+      // The same answer the update will get through GridForZoomHook (a Call here runs the game's function
+      // directly, past the hook: run snb5 grew the node for 5 x 4 while the update wrote 10 x 7, and hung).
+      const uint64_t grid = GridAtZoom(tile);
       const long long cols = static_cast<int32_t>(grid & 0xffffffff), rows = static_cast<int32_t>(grid >> 32);
       const long long cells = cols * rows;
       const uint64_t b = Ptr(node + 0xd8), e = Ptr(node + 0xe0);
@@ -49,14 +53,71 @@ void WeatherGridHook(Hooked& h) {
   h.Original();
 }
 
+// Weather covering a box when zoomed out (2026-12-04, Nick: the new Snow fly-by "is only showing over what i bet is a
+// 1080p frame"; read from the code, confirmed run snb4). The grid query 0x10cd2e0(tile) returns
+//   cols = screen width / (tile width x A x K x 0.6) + 1, rows the same with heights,
+// where A x K is the art-tier scale (0xd70a60 on [0x1ae00f8], times the 0.25 at 0x1ad0ba8; 1 in practice) and 0.6 is
+// the constant at 0x3fae1c (through slot 0x1abf418): the game's own minimum camera zoom. The update 0x10cd3ac lays
+// the cells out tile x A x K apart, wrapped around the screen centre, in a node drawn with the town camera's zoom. So
+// the grid is sized for a camera that never shows more than screen / 0.6 town units. The port's zoom limits go
+// below 0.6; at 0.3 the 5 x 4 grid (4600 x 3040 units) is 1380 x 912 pixels in the middle of a 2560 x 1440 screen.
+// The hook sizes the grid for the camera's real zoom when that is below the game's minimum; the update, the node's
+// creation (0x10cd2ac) and the timed precipitation (0x10cf36c, raining donuts and confetti) all ask this function, and
+// WeatherGridHook grows the node to match. ARC_WEATHER_ZOOM_GRID=0 turns it off.
+bool ZoomGridOn() {
+  static const bool on = !SettingOff("ARC_WEATHER_ZOOM_GRID");
+  return on;
+}
+
+// A grid from 0x10cd2e0 for this tile, widened for the camera's zoom (the same answer however often it is applied).
+uint64_t WidenForZoom(uint64_t tile, uint64_t grid) {
+  if (!ZoomGridOn()) return grid;
+  const uint64_t cam = detail::TownCamera();
+  const float zoom = cam ? Get<float>(cam + 0x84) : 0.f;
+  const float min_zoom = Get<float>(At(0x3fae1c), 0.6f);
+  if (!tile || !(zoom > 0.05f && zoom < min_zoom)) return grid;
+  const uint64_t tiers = Ptr(At(0x1ae00f8));  // made by the game's function when missing
+  float tw = 0, th = 0, k = 0;
+  if (!tiers || !Read(tile, &tw) || !Read(tile + 4, &th) || !Read(At(0x1ad0ba8), &k)) return grid;
+  const float a = Call(0xd70a60, Regs{tiers, Call(0x13c867c).x0, 1}).s0;
+  const uint64_t screen = Call(0xe19c38).x0;
+  const float sw = static_cast<float>(static_cast<int32_t>(screen & 0xffffffff));
+  const float sh = static_cast<float>(static_cast<int32_t>(screen >> 32));
+  const float cw = tw * a * k * zoom, ch = th * a * k * zoom;
+  if (!(cw > 1.f && ch > 1.f)) return grid;
+  int64_t cols = static_cast<int64_t>(sw / cw + 1.f), rows = static_cast<int64_t>(sh / ch + 1.f);
+  const int64_t was_cols = static_cast<int32_t>(grid & 0xffffffff), was_rows = static_cast<int32_t>(grid >> 32);
+  if (cols < was_cols) cols = was_cols;
+  if (rows < was_rows) rows = was_rows;
+  if (cols > 64 || rows > 64) return grid;  // a bad read, not a camera
+  static int said = 0;
+  if ((cols != was_cols || rows != was_rows) && said < 4) {
+    ++said;
+    Log("[weather] grid for zoom %.2f (game minimum %.2f): %lldx%lld instead of %lldx%lld\n", zoom, min_zoom,
+        static_cast<long long>(cols), static_cast<long long>(rows), static_cast<long long>(was_cols),
+        static_cast<long long>(was_rows));
+  }
+  return (static_cast<uint64_t>(rows) << 32) | static_cast<uint32_t>(cols);
+}
+
+// What the node is grown for (WeatherGridHook) and what the game's callers get (GridForZoomHook) must be the same.
+uint64_t GridAtZoom(uint64_t tile) { return WidenForZoom(tile, Call(0x10cd2e0, {tile}).x0); }
+
+void GridForZoomHook(Hooked& h) {
+  const uint64_t tile = h.X(0);
+  h.Original();
+  h.SetX(0, WidenForZoom(tile, h.X(0)));
+}
+
 }  // namespace
 
 namespace detail {
 
 void InstallWeather() {
-  if (SettingOff("ARC_WEATHER_FIX")) return;
+  if (SettingOff("ARC_WEATHER_FIX")) return;  // the zoom grid needs the node growth, so it goes with it
   for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
     Hook(at, WeatherGridHook);
+  if (ZoomGridOn()) Hook(0x10cd2e0, GridForZoomHook);
 }
 
 }  // namespace detail

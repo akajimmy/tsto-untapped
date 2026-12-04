@@ -27,7 +27,8 @@ Mods:
     settings_config.xml Snow 1 -> 0 (grass, unfrozen river, green mountain edges, the clear colour: landinfo.xml and
     settings.xml pick them by Settings_Config:Settings:Snow) and dates.xml FLAG_SNOW true -> false (falling snow,
     blizzards: flybys.xml, screeneffects.xml). play.ps1 uses the overlay built with it when settings.ini says
-    NoWinter = yes.
+    NoWinter = yes. Winter packs keep only their files with no normal copy; sand is drawn with the dirt sheet it
+    wore all winter (sand_as_dirt).
 """
 import glob
 import io
@@ -207,7 +208,32 @@ WINTER_PACK_DIRS = ("WinterEA", "WinterGround", "SeasonWinter")
 
 def is_winter_pack(rel):
     parts = rel.split(os.sep)
-    return parts[0] in WINTER_PACK_DIRS or "snow" in parts[-1].lower()
+    # Christmas road tiles too (2026-12-03): XMAS2017_RiverRoadTiles_LTD carries a dirt road sheet with snowy edges
+    # that overrode Wild West's grass-edged one. Only the road-tile packs: the other XMAS packs hold ordinary
+    # buildings and characters.
+    xmas_roads = "xmas" in parts[0].lower() and "riverroadtiles" in parts[-1].lower()
+    return parts[0] in WINTER_PACK_DIRS or "snow" in parts[-1].lower() or xmas_roads
+
+
+# Sand drawn as dirt (2026-12-03, Nick: "spring mode is missing the dirt graphic"): all winter, SeasonWinter's
+# sand sheet is a dirt sheet (the same tiles as XMAS2017's snowy dirt road sheet), so sand tiles a player laid
+# looked like dirt. Without it the game's real sand shows, light tan. The no-winter overlay draws sand with the
+# grass-edged Wild West dirt sheet, which has the same tile layout, so those patches keep the look they had.
+SAND_PACK = os.path.join("4_68_SummerOfOurDiscontent_MNZPPEXMCV6O",
+                         "SummerOfOurDiscontent_RiverRoadTiles-100-r496099-RUD2EF3O")
+DIRT_PACK = os.path.join("4_20_WildWest_NI8B909RFITH", "WildWest_RiverRoadTiles-100-r308122-EY0OH128")
+
+
+def sand_as_dirt(out_root):
+    dlc = os.path.join(ASSETS, "dlc")
+    sand = zipfile.ZipFile(os.path.join(dlc, SAND_PACK, "1"))
+    dirt = zipfile.ZipFile(os.path.join(dlc, DIRT_PACK, "1"))
+    sname = [n for n in sand.namelist() if n.lower() == "sandroadtilesheet.rgb"]
+    dname = [n for n in dirt.namelist() if n.lower() == "dirtroadtilesheet.rgb"]
+    assert len(sname) == 1 and len(dname) == 1, (sname, dname)
+    data = dirt.read(dname[0])
+    assert len(data) == sand.getinfo(sname[0]).file_size, "dirt and sand sheets differ in size"
+    write_package(os.path.join(dlc, SAND_PACK), out_root, {sname[0]: data}, {})
 
 
 def winter_packs():
@@ -414,6 +440,7 @@ def main():
             return r
     if NO_WINTER:
         no_winter_packs(out_root)
+        sand_as_dirt(out_root)
     return 0
 
 

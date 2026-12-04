@@ -751,6 +751,23 @@ size_t StreamPut(StreamBuf& s, GLenum target, const void* data, size_t n) {
   return at;
 }
 
+// The Squidport water flicker (2026-12-04, Nick: water under the Squidport flickers while the task list
+// scrolls; runs sq5 to sqc): when a scroll ends the game deletes a vertex buffer while an enabled attribute still
+// reads from it (attribute 1, offset 0xc) and then draws the Squidport's water layer without setting the attribute
+// again. Desktop GL detaches the attribute on delete, so its pointer became offset 0xc, and that draw was skipped
+// for a frame (the pale water under the layer showed). A phone driver keeps a deleted buffer's storage while an
+// attribute is attached to it, so the draw reads the old data. Here the same: a buffer still read by an attribute
+// is not deleted until no attribute reads from it (DeleteBuffers, VertexAttribPointer). ARC_GL_KEEP_ATTACHED=0
+// goes back to deleting at once.
+bool KeepAttachedOn() {
+  static const bool on = [] {
+    const char* s = getenv("ARC_GL_KEEP_ATTACHED");
+    return !(s && *s == '0');
+  }();
+  return on;
+}
+std::vector<GLuint> g_deferred_delete;  // buffers the game deleted that an attribute still reads from
+
 bool IndicesAreUnusableTracked(const void* indices) {
   if (LooksLikeAnOffset(indices) && g_bound_element == 0) {
     SkipNote("index offset with no element array buffer bound", reinterpret_cast<uintptr_t>(indices));
@@ -1128,19 +1145,46 @@ void GenBuffers(GLsizei n, GLuint* ids) {
   if (real) real(n, ids);
   g_buf_gen.fetch_add(n, std::memory_order_relaxed);
 }
+bool AttributeReads(GLuint id) {
+  for (const ClientAttrib& a : g_attr)
+    if (a.buffer == id) return true;
+  return false;
+}
+
 void DeleteBuffers(GLsizei n, const GLuint* ids) {
   static auto real = reinterpret_cast<void (*)(GLsizei, const GLuint*)>(Real("glDeleteBuffers"));
-  if (real) real(n, ids);
   g_buf_del.fetch_add(n, std::memory_order_relaxed);
   // What GL does on delete, mirrored in the tracked state (local, 2026-11-30): a deleted buffer is unbound
   // from the current bindings and from every attribute that was reading from it. Such an attribute's pointer
   // is then a client pointer -- in practice a small offset like 0xc -- and drawing with it reads the first
   // page of memory inside the driver. Missing this let a Daily Challenges "Go to" crash nvoglv64.dll.
+  // Since 2026-12-04 (KeepAttachedOn): a buffer an attribute still reads from is kept, as a phone driver does;
+  // it is only unbound from the current bindings, and deleted once no attribute reads from it.
+  std::vector<GLuint> now;
   for (GLsizei k = 0; ids && k < n; ++k) {
     const GLuint id = ids[k];
     if (!id) continue;
     if (g_bound_array == id) g_bound_array = 0;
     if (g_bound_element == id) g_bound_element = 0;
+    if (KeepAttachedOn() && AttributeReads(id)) {
+      // Unbound as the game expects, but not deleted (deleting would detach it from the attributes).
+      static auto bind = RealBindBuffer();
+      GLint cur = 0;
+      if (auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"))) {
+        get_int(0x8894 /* ARRAY_BUFFER_BINDING */, &cur);
+        if (static_cast<GLuint>(cur) == id) bind(0x8892, 0);
+        cur = 0;
+        get_int(0x8895 /* ELEMENT_ARRAY_BUFFER_BINDING */, &cur);
+        if (static_cast<GLuint>(cur) == id) bind(0x8893, 0);
+      }
+      g_deferred_delete.push_back(id);
+      static long kept = 0;
+      if (++kept <= 3 || (kept & (kept - 1)) == 0)
+        fprintf(stderr, "[gl] buffer %u kept after delete: an attribute still reads from it (%ld so far)\n", id,
+                kept);
+      continue;
+    }
+    now.push_back(id);
     for (ClientAttrib& a : g_attr)
       if (a.buffer == id) {
         a.buffer = 0;
@@ -1150,6 +1194,20 @@ void DeleteBuffers(GLsizei n, const GLuint* ids) {
           fprintf(stderr, "[gl] buffer %u deleted while attribute pointer %p still read from it (%s)\n", id,
                   a.ptr, a.enabled ? "enabled" : "disabled");
       }
+  }
+  if (real && !now.empty()) real(static_cast<GLsizei>(now.size()), now.data());
+}
+
+// A kept buffer is deleted once the last attribute that read from it is pointed somewhere else.
+void DeleteKeptBuffers() {
+  if (g_deferred_delete.empty()) return;
+  static auto real = reinterpret_cast<void (*)(GLsizei, const GLuint*)>(Real("glDeleteBuffers"));
+  for (size_t k = 0; k < g_deferred_delete.size();) {
+    const GLuint id = g_deferred_delete[k];
+    if (AttributeReads(id)) { ++k; continue; }
+    if (real) real(1, &id);
+    g_deferred_delete[k] = g_deferred_delete.back();
+    g_deferred_delete.pop_back();
   }
 }
 
@@ -1249,6 +1307,7 @@ void VertexAttribPointer(GLuint index, GLint size, GLenum type,
   }
   if (real)
     real(i, size, type, normalized, stride, pointer);
+  DeleteKeptBuffers();
 }
 
 void EnableVertexAttribArray(GLuint index) {

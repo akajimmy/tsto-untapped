@@ -1,4 +1,5 @@
 #include "window.h"
+#include "settings_panel.h"
 #include "shim.h"
 #include <algorithm>
 #include <cstdio>
@@ -203,6 +204,16 @@ bool Window::PumpEvents() {
   SDL_Event e;
   bool open = true;
   while (SDL_PollEvent(&e)) {
+    // The F1 settings panel (local, 2026-12-03): F1 opens it; while it is open it takes the mouse and keyboard and
+    // the game sees none of it. A button the game was holding is released first, as when focus is lost.
+    if (SettingsPanelEvent(&e, width_, height_)) {
+      if (SettingsPanelOpen() && down_) {
+        down_ = false;
+        pointers_.push_back({Pointer::Up, last_x_, last_y_, last_x_, last_y_, 0, true, down_right_});
+        fprintf(stderr, "[window] settings panel opened with a button held: released at %d,%d\n", last_x_, last_y_);
+      }
+      continue;
+    }
     switch (e.type) {
       case SDL_QUIT:
         open = false;
@@ -635,7 +646,7 @@ void Window::DrawVideo(const void* bgrx, int w, int h, bool fresh) {
 
 void Window::PanKeys(int* dx, int* dy) const {
   *dx = *dy = 0;
-  if (!window_ || text_active_) return;
+  if (!window_ || text_active_ || SettingsPanelOpen()) return;
   if (!(SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_INPUT_FOCUS)) return;
   const Uint8* k = SDL_GetKeyboardState(nullptr);
   if (!k) return;

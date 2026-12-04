@@ -216,7 +216,7 @@ void StoreBuildHook(Hooked& h) {
   // focus index (+0x98) -- Buildings opened at card 31 -- and show_category then starts the page there. Unless the
   // store's own scroll asked for a card (g_store_focus: wheel, resize), the page starts at card 0.
   // ARC_STORE_OPEN_LEFT=0 keeps the game's default.
-  static const bool open_left = !SettingOff("ARC_STORE_OPEN_LEFT");
+  const bool open_left = !SettingOff("ARC_STORE_OPEN_LEFT");  // live: the F1 panel
   // Only a fresh open counts: a different category, or the store was closed since (g_store_last_cat is cleared while
   // the store is not showing). A page being rebuilt (it runs again inside the store's own build, after a wheel step
   // or resize) keeps whatever first card it has (run ol1: zeroing every call undid the wheel).

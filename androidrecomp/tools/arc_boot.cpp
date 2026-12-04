@@ -43,6 +43,7 @@
 #include "elf_image.h"
 #include "jni_env.h"
 #include "lifted.h"
+#include "settings_panel.h"
 #include "shim.h"
 #include "video.h"
 #include "window.h"
@@ -2986,7 +2987,9 @@ int main(int argc, char** argv) {
       // an ordinary touch drag from the press point, so lists still scroll. A click on anything that is not a button
       // (the town, buildings, characters) is dropped; a drag there still goes through touch (see touch_clicks below).
       // CODE-MAP "Mouse straight to the UI".
-      static const bool mouse_ui = [] { const char* v = getenv("ARC_MOUSE_UI"); return v && *v == '1'; }();
+      // Read each time (2026-12-03): the F1 panel's Desktop mouse mode switches it while the game runs. The panel
+      // holds every click while it is open, so no press is in flight when it changes.
+      const bool mouse_ui = [] { const char* v = arc::LiveSetting("ARC_MOUSE_UI"); return v && *v == '1'; }();
       struct MouseUi {
         uint64_t button = 0;  // the button held by the mouse, 0 when none
         int down_x = 0, down_y = 0;
@@ -3517,6 +3520,13 @@ int main(int argc, char** argv) {
             }
             // A right click: the game's tap and hold at the press point, done for the player (see SynthHold). Not on
             // a button, where a held touch would press it.
+            // ARC_RIGHT_CLICK_MOVE=0 (the F1 panel's Right Click to Move, 2026-12-03, read live): a right click
+            // does nothing; a right drag still pans.
+            if (const char* rc = arc::LiveSetting("ARC_RIGHT_CLICK_MOVE"); rc && *rc == '0') {
+              fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click, Right Click to Move is off\n", frames, q.x,
+                      q.y);
+              return true;
+            }
             if (button_at(mui.down_x, mui.down_y, false)) {
               fprintf(stderr, "[mouseui] frame %ld up %d,%d: right click on a button, dropped\n", frames, q.x, q.y);
               return true;
@@ -3925,7 +3935,10 @@ int main(int argc, char** argv) {
           if (in_dlc && !now_dlc) dlc_ended = true;
           in_dlc = now_dlc;
         }
-        if (alive && ((!fr_done && arc::ShimLoadCompleted()) || dlc_ended)) {
+        // The F1 panel's Game Font (2026-12-03): the same rebuild, mid-game, once the town has loaded. Taken only then,
+        // so a change made earlier waits for the load's own rebuild (which reads the live value too).
+        const bool panel_font = fr_done && arc::ShimLoadCompleted() && arc::SettingsPanelTakeFontChange();
+        if (alive && ((!fr_done && arc::ShimLoadCompleted()) || dlc_ended || panel_font)) {
           if (arc::ShimLoadCompleted()) fr_done = true;
           auto plain = [&](uint64_t off, uint64_t x0, bool* ok) -> uint64_t {
             ctx.sp = stack_top;
@@ -3945,14 +3958,24 @@ int main(int argc, char** argv) {
           // server to 0). The choice is the byte FontChooser 0x9d965c reads, settings object *0x1adea98 + 0x6e
           // (0 = helveticaneue.ttf, 1 = comiccrazyrevised.otf); it is set here, just before the game's own
           // rebuild below registers the fonts again. Unset: the server decides, as before.
-          if (const char* font = getenv("ARC_FONT"); font && *font) {
+          // Read live (the F1 panel). The server's own value is kept from before the first override, so "Let the
+          // server decide" (ARC_FONT unset) can put it back.
+          {
+            static int server_flag = -1;
+            const char* font = arc::LiveSetting("ARC_FONT");
             uint64_t settings = 0;
             memcpy(&settings, reinterpret_cast<const void*>(ctx.image_base + 0x1adea98), 8);
             if (settings && ReadableHere(reinterpret_cast<const void*>(settings + 0x6e), 1)) {
               auto* flag = reinterpret_cast<volatile uint8_t*>(settings + 0x6e);
-              const uint8_t want = strcmp(font, "game") == 0 ? 1 : 0;
-              fprintf(stderr, "[boot] font choice %s: flag was %d, set to %d\n", font, *flag, want);
-              *flag = want;
+              if (font && *font) {
+                if (server_flag < 0) server_flag = *flag;
+                const uint8_t want = strcmp(font, "game") == 0 ? 1 : 0;
+                fprintf(stderr, "[boot] font choice %s: flag was %d, set to %d\n", font, *flag, want);
+                *flag = want;
+              } else if (server_flag >= 0) {
+                fprintf(stderr, "[boot] font choice: the server's (flag %d)\n", server_flag);
+                *flag = static_cast<uint8_t>(server_flag);
+              }
             }
           }
           bool ok = true;
@@ -3961,8 +3984,9 @@ int main(int argc, char** argv) {
           if (ok) plain(0x9d5738, x, &ok);
           const uint64_t y = ok ? plain(0xe955ec, 0, &ok) : 0;
           if (ok) plain(0xa603bc, y, &ok);
-          fprintf(stderr, "[boot] font rebuild (%s) at frame %ld: %s\n", dlc_ended ? "after DLCTask" : "after load",
-                  frames, ok ? "done" : "FAILED");
+          fprintf(stderr, "[boot] font rebuild (%s) at frame %ld: %s\n",
+                  panel_font ? "settings panel" : dlc_ended ? "after DLCTask" : "after load", frames,
+                  ok ? "done" : "FAILED");
           if (!ok) alive = false;
         }
       }
@@ -5003,6 +5027,19 @@ int main(int argc, char** argv) {
             if (!ok) alive = false;
             return true;
           }
+          // panel: F1 (the settings panel opens or closes); panelclick=XxY: a left click on it at window pixels
+          // (test tooling, 2026-12-03).
+          if (a == "panel") {
+            arc::SettingsPanelToggle();
+            return true;
+          }
+          if (a.rfind("panelclick=", 0) == 0) {
+            int px = 0, py = 0;
+            if (sscanf(a.c_str() + 11, "%dx%d", &px, &py) == 2) arc::SettingsPanelClick(px, py);
+            fprintf(stderr, "[script] panelclick %d,%d (panel %s)\n", px, py,
+                    arc::SettingsPanelOpen() ? "open" : "closed");
+            return true;
+          }
           if (a == "back" || a.rfind("key=", 0) == 0) {
             const uint64_t code = a == "back" ? 4 : strtoull(a.c_str() + 4, nullptr, 10);
             const bool ok = key_pressed && key_released && call(key_pressed, {code}) && call(key_released, {code});
@@ -5704,6 +5741,8 @@ int main(int argc, char** argv) {
             }
           }
         }
+        // The F1 settings panel over everything (runtime\settings_panel.cpp), before any screenshot of the frame.
+        arc::SettingsPanelDraw(window.width(), window.height());
         if (shot && frames == (frame_limit ? frame_limit : 1))
           SaveFrame(shot, window.width(), window.height());
         if (!pending_shot.empty()) {

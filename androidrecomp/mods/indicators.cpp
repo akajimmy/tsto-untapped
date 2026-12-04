@@ -69,7 +69,7 @@ uint64_t NextNode(uint64_t node) {
   return x;
 }
 
-void ScaleIndicators(uint64_t game) {
+void ScaleIndicators(uint64_t game, bool full_size) {
   const uint64_t base = Base();
   static const float ref = [] {
     const float v = SettingFloat("ARC_INDICATOR_ZOOM_REF", 0.75f);
@@ -79,7 +79,7 @@ void ScaleIndicators(uint64_t game) {
   if (!cam || !Readable(cam + 0x84, 4)) return;
   const float zoom = Ref<float>(cam + 0x84);
   if (!(zoom > 0.01f && zoom < 10.f)) return;
-  const float s = zoom < ref ? zoom / ref : 1.f;
+  const float s = zoom < ref && !full_size ? zoom / ref : 1.f;
   const uint64_t mgr = Ptr(game ? game + 0x20 : 0);
   if (!mgr || !Readable(mgr, 0x38)) return;
   const uint64_t header = mgr + 0x28;
@@ -177,8 +177,15 @@ void GameUpdateHook(Hooked& h) {
   const uint64_t game = h.X(0);
   h.Original();
   g_game = game;
-  static const bool scale = !SettingOff("ARC_INDICATOR_SCALE");
-  if (scale) ScaleIndicators(game);
+  // Live (the F1 panel's Keep Icons in Proportion, 2026-12-03). Switched off: one pass at full size puts back every
+  // icon this changed (the s == 1 branch below undoes its shift), then nothing more is touched.
+  const bool scale = !SettingOff("ARC_INDICATOR_SCALE");
+  if (scale) {
+    ScaleIndicators(game, false);
+  } else if (!g_indicator_fix.empty()) {
+    ScaleIndicators(game, true);
+    g_indicator_fix.clear();
+  }
 }
 
 // The mouse hit box's margins around the icon, as fractions of the icon's width (left, right) and height (top,

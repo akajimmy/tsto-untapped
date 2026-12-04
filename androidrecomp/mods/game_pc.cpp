@@ -17,6 +17,7 @@
 #endif
 
 #include "arm64_context.h"
+#include "settings_panel.h"
 #include "shim.h"
 
 extern "C" {
@@ -86,15 +87,16 @@ void Hook(uint64_t offset, HookFn fn) {
   arc_register_override(at, Dispatch);
 }
 
-const char* Setting(const char* name) { return getenv(name); }
+// The F1 panel's live values first (2026-12-03), then the environment play.ps1 set from settings.ini.
+const char* Setting(const char* name) { return arc::LiveSetting(name); }
 
 float SettingFloat(const char* name, float fallback) {
-  const char* v = getenv(name);
+  const char* v = arc::LiveSetting(name);
   return v ? static_cast<float>(atof(v)) : fallback;
 }
 
 long SettingLong(const char* name, long fallback) {
-  const char* v = getenv(name);
+  const char* v = arc::LiveSetting(name);
   return v ? atol(v) : fallback;
 }
 

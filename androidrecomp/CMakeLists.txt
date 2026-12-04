@@ -29,6 +29,7 @@ add_library(androidrecomp STATIC
   runtime/shim_zlib.cpp
   runtime/shim_varargs.cpp
   runtime/window.cpp
+  runtime/settings_panel.cpp
   runtime/jni_env.cpp
   runtime/video.cpp
   runtime/arm64_runtime.c
@@ -43,6 +44,8 @@ if(WIN32)
   target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32)
   # Media Foundation: cutscene video decoding in video.cpp (local, 2026-12-02).
   target_link_libraries(androidrecomp PUBLIC mfplat mfreadwrite mfuuid)
+  # GDI+: the F1 settings panel's card (settings_panel.cpp, local, 2026-12-03).
+  target_link_libraries(androidrecomp PUBLIC gdiplus)
 endif()
 
 # zlib satisfies a dozen imports directly -- Bionic ships stock zlib, so every

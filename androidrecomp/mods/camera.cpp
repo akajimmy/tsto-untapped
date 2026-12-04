@@ -30,14 +30,9 @@ bool SetZoom(uint64_t cam, float zoom) {
   return Call(0x71bc4c, Regs().S(0, zoom)).ok;
 }
 
-float ZoomMin() {
-  static const float v = SettingFloat("ARC_ZOOM_MIN", 0.3f);
-  return v;
-}
-float ZoomMax() {
-  static const float v = SettingFloat("ARC_ZOOM_MAX", 1.5f);
-  return v;
-}
+// Read each frame (2026-12-03): the F1 panel's Zoom Limits change them while the game runs.
+float ZoomMin() { return SettingFloat("ARC_ZOOM_MIN", 0.3f); }
+float ZoomMax() { return SettingFloat("ARC_ZOOM_MAX", 1.5f); }
 
 }  // namespace detail
 
@@ -111,7 +106,7 @@ float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) 
     const char* v = Setting("ARC_VIEW_STATE");
     if (v && *v) return std::string(v);
     const char* w = Setting("ARC_WINDOW_STATE");
-    if (SettingOff("ARC_ZOOM_MEMORY") || SettingIs("ARC_HIDDEN_WINDOW", '1') || !w || !*w) return std::string();
+    if (SettingIs("ARC_HIDDEN_WINDOW", '1') || !w || !*w) return std::string();
     std::string p(w);
     const size_t slash = p.find_last_of("\\/");
     return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) + "view.ini";
@@ -128,7 +123,9 @@ float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) 
     Log("[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
     return v;
   }();
-  if (vpath.empty()) return z;
+  // ARC_ZOOM_MEMORY=0 is read live (the F1 panel's Remember Zoom Between Sessions, 2026-12-03): off stops both the
+  // saving and the restore on the next town camera; the file is left as it is.
+  if (vpath.empty() || SettingOff("ARC_ZOOM_MEMORY")) return z;
   // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame the new
   // camera exists, still behind the loading screen. Whether the camera is his town's: the session's first camera is
   // (a load always lands there), and so is a new camera after a friend's town was showing (menu 4, the friend HUD).
@@ -191,7 +188,7 @@ float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) 
 // +0x3c (run pan1), so looking right is a negative x velocity. ARC_PAN_SPEED (screen pixels a second, default 1400);
 // ARC_PAN=0 turns it off. Only in town and never during a drag.
 void Pan(uint64_t cam, bool town, int kx, int ky) {
-  static const bool pan_on = !SettingOff("ARC_PAN");
+  const bool pan_on = !SettingOff("ARC_PAN");  // live: the F1 panel's WASD Panning
   static const float pan_speed = SettingFloat("ARC_PAN_SPEED", 1400.f);
   static auto pan_last = std::chrono::steady_clock::now();
   const auto pan_now = std::chrono::steady_clock::now();
@@ -377,6 +374,12 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
               static_cast<unsigned long long>(cam), lim[0], lim[1], zmin, zmax, zoom);
         lim[0] = zmin;
         lim[1] = zmax;
+        // New limits from the F1 panel with the zoom outside them: brought inside through the zoom routine.
+        if (zoom < zmin - 0.001f || zoom > zmax + 0.001f) {
+          const float zc = zoom < zmin ? zmin : zmax;
+          Log("[zoom] zoom %.3f outside the new limits: set to %.3f\n", zoom, zc);
+          if (!SetZoom(cam, zc)) ok = false;
+        }
       }
       // Wheel notches since last frame (town only): the zoom moves by ARC_ZOOM_STEP (default 0.1) per notch, clamped
       // to the limits. No synthetic fingers, so nothing for the game to read as a drag.

@@ -46,6 +46,82 @@ HWND NativeWindow(void* w) {
   SDL_VERSION(&info.version);
   return SDL_GetWindowWMInfo(static_cast<SDL_Window*>(w), &info) ? info.info.win.window : nullptr;
 }
+
+// Aspect lock (local, 2026-12-03, Nick: "constrain the window resizing to proper aspect ratio"). The inside of the
+// window keeps the monitor's shape (16:9 on a 2560x1440 screen) while its edges or corners are dragged: Windows'
+// own WM_SIZING, where the dragged rectangle can be corrected before it is used. SDL2 has no aspect setting (SDL3
+// added one), so SDL's window procedure is wrapped. ARC_WINDOW_ASPECT=W:H picks another shape, 0 turns it off.
+// Maximize, Windows snapping and fullscreen are left alone: they fill the space they are given.
+WNDPROC g_sdl_proc = nullptr;
+
+double WindowAspect(HWND hwnd) {
+  if (const char* e = getenv("ARC_WINDOW_ASPECT"); e && *e) {
+    double a = 0, b = 0;
+    if (sscanf(e, "%lf:%lf", &a, &b) == 2 && a > 0 && b > 0) return a / b;
+    return 0;  // "0", "off" or anything else: no lock
+  }
+  MONITORINFO mi{};
+  mi.cbSize = sizeof mi;
+  if (!GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return 16.0 / 9.0;
+  const int w = mi.rcMonitor.right - mi.rcMonitor.left, h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  return w > 0 && h > 0 ? static_cast<double>(w) / h : 16.0 / 9.0;
+}
+
+// The frame's thickness around the inside: window rectangle minus client rectangle, both read now.
+void FrameSize(HWND hwnd, int* fw, int* fh) {
+  RECT wr, cr;
+  GetWindowRect(hwnd, &wr);
+  GetClientRect(hwnd, &cr);
+  *fw = (wr.right - wr.left) - (cr.right - cr.left);
+  *fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+}
+
+LRESULT CALLBACK AspectWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_SIZING) {
+    const double aspect = WindowAspect(hwnd);
+    if (aspect > 0) {
+      RECT* r = reinterpret_cast<RECT*>(lp);
+      int fw, fh;
+      FrameSize(hwnd, &fw, &fh);
+      const int cw = (r->right - r->left) - fw, ch = (r->bottom - r->top) - fh;
+      switch (wp) {
+        case WMSZ_TOP:
+        case WMSZ_BOTTOM:  // the height was dragged: the width follows, growing to the right
+          r->right = r->left + fw + static_cast<int>(ch * aspect + 0.5);
+          break;
+        case WMSZ_LEFT:
+        case WMSZ_RIGHT:  // the width was dragged: the height follows, growing downward
+          r->bottom = r->top + fh + static_cast<int>(cw / aspect + 0.5);
+          break;
+        default: {  // a corner: the side that changed more (as a share of its size now) leads
+          RECT now;
+          GetClientRect(hwnd, &now);
+          const int ow = std::max(1, static_cast<int>(now.right)), oh = std::max(1, static_cast<int>(now.bottom));
+          const bool by_width = std::abs(cw - ow) * oh >= std::abs(ch - oh) * ow;
+          const int nw = by_width ? cw : static_cast<int>(ch * aspect + 0.5);
+          const int nh = by_width ? static_cast<int>(cw / aspect + 0.5) : ch;
+          if (wp == WMSZ_TOPLEFT || wp == WMSZ_BOTTOMLEFT) r->left = r->right - fw - nw;
+          else r->right = r->left + fw + nw;
+          if (wp == WMSZ_TOPLEFT || wp == WMSZ_TOPRIGHT) r->top = r->bottom - fh - nh;
+          else r->bottom = r->top + fh + nh;
+        }
+      }
+      // SDL's own handler still sees the corrected rectangle.
+      CallWindowProcA(g_sdl_proc, hwnd, msg, wp, lp);
+      return TRUE;
+    }
+  }
+  return CallWindowProcA(g_sdl_proc, hwnd, msg, wp, lp);
+}
+
+void InstallAspectLock(HWND hwnd) {
+  if (!hwnd || g_sdl_proc) return;
+  g_sdl_proc = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&AspectWindowProc)));
+  const double a = WindowAspect(hwnd);
+  if (a > 0) fprintf(stderr, "[window] aspect lock %.4f (resizing keeps the inside at this shape)\n", a);
+  else fprintf(stderr, "[window] aspect lock off (ARC_WINDOW_ASPECT)\n");
+}
 #endif
 }  // namespace
 
@@ -147,6 +223,7 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
   // ARC_WINDOW_ICON (local, 2026-12-01): a .ico file for the title bar, taskbar and Alt+Tab. The port carries no
   // game art of its own, so the file is made from the player's APK (tstorecomp tools\make_icon.py). A missing or
   // unreadable file leaves SDL's default icon and says so in the log.
+  InstallAspectLock(NativeWindow(w));
   if (const char* ico = getenv("ARC_WINDOW_ICON"); ico && *ico) {
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
@@ -720,6 +797,19 @@ void Window::LoadWindowState() {
   // The rectangle only if it is a sane size and still on a monitor (one may have been unplugged since).
   RECT rc{l, t, r, b};
   const bool rect_ok = r - l >= 320 && b - t >= 200 && MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr;
+  // A size saved before the aspect lock (2026-12-03) is brought to the locked shape: the width stays, the height
+  // follows.
+  if (rect_ok) {
+    if (const double aspect = WindowAspect(hwnd); aspect > 0) {
+      int fw, fh;
+      FrameSize(hwnd, &fw, &fh);
+      const int want = t + fh + static_cast<int>((r - l - fw) / aspect + 0.5);
+      if (want != b) {
+        fprintf(stderr, "[window] saved size %dx%d brought to the aspect lock: height %d\n", r - l, b - t, want - t);
+        rc.bottom = want;
+      }
+    }
+  }
   if (rect_ok || maxi) {
     WINDOWPLACEMENT wp{};
     wp.length = sizeof wp;

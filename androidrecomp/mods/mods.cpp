@@ -6,6 +6,7 @@
 //   camera.cpp      zoom limits, wheel zoom, zoom memory (view.ini), the HUD zoom buttons and zoom bar image, WASD pan
 //   indicators.cpp  floating indicators shrink with the zoom
 //   weather.cpp     the weather sprite grid grows with the screen (a game bug a bigger window or zoom-out triggers)
+//   tap.cpp         a click on a building's own ground goes to it when the game's pick is a building behind it
 //   town.cpp        whether the town is on screen, the town's lists for the wheel, the building panel refresh, the
 //                   save-now at exit
 
@@ -42,6 +43,7 @@ void Install() {
   detail::InstallIndicators();
   detail::InstallTown();
   detail::InstallTitle();
+  detail::InstallTap();
 }
 
 bool Frame(const FrameIn& in, FrameOut* out) {

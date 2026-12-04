@@ -3311,6 +3311,24 @@ int main(int argc, char** argv) {
                       cat, static_cast<unsigned long long>(c.obj), static_cast<unsigned long long>(ui_rd8(c.obj) - B),
                       c.s, box[0], box[1], box[2], box[3], box[4], box[5], foot ? " UNDER" : " ray only",
                       mov == 1 ? " movable" : mov == 0 ? " not movable" : "");
+            // The town tap's own building predicate 0x8a88c8 and the values it branches on (2026-12-04, the
+            // construction lot Nick could not tap): +0xb0 nonzero, +0x1d1 bit 1 or +0x64 bit 0 reject; then
+            // 0x11efb80(b, 1), state +0x27c, 0x12a8d50(mgr, b, 1, 1, 1, 0), definition list +0x78 and 0xfd4998.
+            if (log && movable_check) {
+              const int tp = gcall(B + 0x8a88c8, {c.obj}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+              const int vb0 = gcall(ui_rd8(ui_rd8(c.obj) + 0xb0), {c.obj}) ? static_cast<int>(ctx.x[0] & 0xffffffff) : -1;
+              const int e80 = gcall(B + 0x11efb80, {c.obj, 1}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+              const uint64_t def = ui_rd8(c.obj + 0x1f0);
+              const uint64_t m2 = ui_rd8(B + 0x1ae0210);
+              const int d50 = m2 && gcall(B + 0x12a8d50, {m2, c.obj, 1, 1, 1, 0}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+              const int l78 = def ? (ui_rd8(def + 0x78) != ui_rd8(def + 0x80)) : -1;
+              const int f98 = def && gcall(B + 0xfd4998, {def}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+              fprintf(stderr,
+                      "[whatat]     tap predicate %d: +0xb0 %d, +0x1d1 %#x, +0x64 %#x, 11efb80 %d, state +0x27c %d, "
+                      "12a8d50 %d, def +0x78 nonempty %d, fd4998 %d\n",
+                      tp, vb0, ui_rd4(c.obj + 0x1d0) >> 8 & 0xff, ui_rd4(c.obj + 0x64) & 0xff, e80,
+                      ui_rd4(c.obj + 0x27c), d50, l78, f98);
+            }
           }
         };
         // A std::list in the scene (node: +0 next, +0x10 object), as 0x1067350 / 0x10673d8 walk it.
@@ -3434,6 +3452,21 @@ int main(int argc, char** argv) {
         if (gcall(B + 0xe1bd6c, {t})) w.flyby = ctx.x[0];
         if (gcall(B + 0xe1bcec, {t, reinterpret_cast<uint64_t>(ckind)})) w.character = ctx.x[0];
         if (bkind && gcall(B + 0xe1bb0c, {t, 0, bkind})) w.building = ctx.x[0];
+        if (log && bkind && gcall(B + 0xe1bb0c, {t, B + 0x8a88c8, bkind}))
+          fprintf(stderr, "[whatat] game building with the tap's predicate 0x8a88c8: %#llx\n",
+                  static_cast<unsigned long long>(ctx.x[0]));
+        // The tap's own kind (0x8a9658..0x8a9728): TouchPriority from 0x109168c, then {on - 1, (on - 1) & 1, on}.
+        if (log) {
+          const uint64_t tpo = ui_rd8(B + 0x1adf8b0);
+          const int on = tpo && gcall(B + 0x109168c, {tpo}) ? static_cast<int>(ctx.x[0] & 1) : -1;
+          alignas(16) static int32_t tkind[2];
+          tkind[0] = (on == 1) ? 0 : -1;
+          tkind[1] = (on == 1) ? 0x0100 : 0x0001;
+          const uint64_t pick = gcall(B + 0xe1bb0c, {t, B + 0x8a88c8, reinterpret_cast<uint64_t>(tkind)}) ? ctx.x[0] : 0;
+          const uint64_t def_ = pick ? ui_rd8(pick + 0x1f0) : 0;
+          fprintf(stderr, "[whatat] TouchPriority %d; the tap's exact pick %#llx (priority %d)\n", on,
+                  static_cast<unsigned long long>(pick), def_ ? ui_rd4(def_ + 0x24c) : -1);
+        }
         if (log)
           fprintf(stderr, "[whatat] game flyby %#llx character %#llx building %#llx; movable %#llx\n",
                   static_cast<unsigned long long>(w.flyby), static_cast<unsigned long long>(w.character),

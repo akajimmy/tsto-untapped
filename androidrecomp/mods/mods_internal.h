@@ -35,6 +35,7 @@ void InstallCamera();
 void InstallIndicators();
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
+void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)
 
 bool TownShowing(uint64_t mgr);                                         // town.cpp
 void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas);   // town.cpp

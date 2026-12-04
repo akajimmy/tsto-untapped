@@ -33,6 +33,7 @@ Mods:
 import glob
 import io
 import os
+import shutil
 import struct
 import sys
 import zipfile
@@ -421,12 +422,39 @@ def main():
     # the variables is promoted; tests use mods\overlay-test with the flag.
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     store_settings = "--store-settings" in sys.argv
-    global NO_WINTER
+    global NO_WINTER, ASSETS
     NO_WINTER = "--no-winter" in sys.argv
+    # --assets=PATH: the profile's own assets folder (play.ps1 passes it). --new-scripts-only (2026-12-04, Nick:
+    # "can we accomodate that automatically going forward"): only gamescripts revisions the overlay does not have
+    # yet are modded and added; nothing already in the overlay is touched or removed, and the winter packs are left
+    # as they are (they do not change with the scripts). play.ps1 runs this before each launch.
+    for a in sys.argv[1:]:
+        if a.startswith("--assets="):
+            ASSETS = os.path.abspath(a.split("=", 1)[1])
+    new_only = "--new-scripts-only" in sys.argv
     if len(args) != 1:
         print(__doc__)
         return 2
     out_root = args[0]
+    if new_only:
+        scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
+        menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
+        missing = [s for s in scripts if not os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))]
+        for s in missing:
+            print(f"modding new revision {os.path.basename(s)}")
+            # Built in a temporary folder and moved in whole, so a failure never leaves half a package behind.
+            tmp = out_root.rstrip("\\/") + "-new"
+            if os.path.isdir(tmp):
+                shutil.rmtree(tmp)
+            r = mod_one(s, menu, tmp, store_settings)
+            if r:
+                return r
+            dst = os.path.join(out_root, os.path.relpath(s, ASSETS))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(os.path.join(tmp, os.path.relpath(s, ASSETS)), dst)
+            shutil.rmtree(tmp)
+        print(f"new revisions added: {len(missing)}")
+        return 0
     # The server delivers new gamescripts revisions (r3695899304 arrived 2026-12-02 and the game loaded it, so the
     # overlay of the old one was ignored: no zoom bar art, no sort button). Every revision present gets a modded copy,
     # so whichever one the game picks is covered.

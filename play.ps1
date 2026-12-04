@@ -89,6 +89,42 @@ if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }
+# New game scripts from the server (2026-12-04, Nick: "can we accomodate that automatically going forward and/or
+# can we throw up a warning when it does"). The server sometimes sends a new gamescripts revision, downloaded during
+# one session and used from the next; the overlays only carried the revisions there were when they were built, so
+# the game read the plain scripts again: winter back, no zoom bar art, no store sort button. Before each start the
+# overlays get a modded copy of any revision they lack (tools\mod_scripts.py --new-scripts-only adds, never
+# removes). If that fails, a message box says so before the game starts.
+$scriptRevs = @(Get-ChildItem "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
+    ForEach-Object Name)
+$modsUncovered = @()
+if (-not $DryRun) {
+    foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
+        $dir = "$T\mods\$($ov[0])"
+        if (-not (Test-Path "$dir\dlc")) { continue }
+        $missing = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
+        if (-not $missing) { continue }
+        Write-Host "new game scripts from the server ($($missing -join ', ')): adding them to mods\$($ov[0])..."
+        $flags = $ov[1] -split ' '
+        # Never stops the launch: Python's warnings on stderr would be errors under "Stop" in PowerShell 5.1, and a
+        # missing Python is reported by the box below like any other failure.
+        $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { $out = & py -I "$T\tools\mod_scripts.py" $dir @flags --new-scripts-only "--assets=$work\assets" 2>&1 }
+        catch { $out = "could not run Python: $_" }
+        $ErrorActionPreference = $eap
+        $out | Out-File -Encoding utf8 "$T\_mod_update.log"
+        $still = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
+        if ($still) { $modsUncovered += "mods\$($ov[0]): $($still -join ', ')" }
+    }
+}
+if ($modsUncovered) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show(
+        "The game server sent new game scripts and the mods could not be added to them:`n`n" +
+        ($modsUncovered -join "`n") + "`n`nThe game will start without the script mods (snow may be back, the zoom " +
+        "bar and the store sort button may be missing). Details: _mod_update.log in the game folder.",
+        "Tapped Out: Untapped - mods not updated", "OK", "Warning")
+}
 if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.
 if ($settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes" -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {

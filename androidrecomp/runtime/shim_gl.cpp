@@ -149,9 +149,11 @@ void CompileShader(GLuint shader) {
             InfoLog(shader, false).c_str());
 }
 
+void ForgetProgram(GLuint program);
 void LinkProgram(GLuint program) {
   static auto real = reinterpret_cast<void (*)(GLuint)>(Real("glLinkProgram"));
   if (real) real(program);
+  ForgetProgram(program);  // its active attributes may have changed (IndicesAreUnusableTracked)
   auto get_iv = reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(
       Real("glGetProgramiv"));
   GLint ok = 1;
@@ -768,13 +770,87 @@ bool KeepAttachedOn() {
 }
 std::vector<GLuint> g_deferred_delete;  // buffers the game deleted that an attribute still reads from
 
+// The Home Whale pop-out (2026-12-04, runs popd1 to popd9): one mesh the town draws at start has no vertices (size 0,
+// so no vertex buffer; its draw 0x1455a90 binds buffer 0) and sets attribute 3 (colour, offset 0xc) with no buffer
+// bound. The game's colourless meshes never set attribute 3 again and leave it enabled (the GL cache at [0x1b00bf8]
+// +0x92), so from then on about 20 building draws a frame had an enabled attribute at offset 0xc with no buffer, and
+// every one was skipped: the missing buildings at the top of the town. Their shaders do not read attribute 3, and a
+// phone driver fetches only the attributes the program reads. So such an attribute is now a reason to skip the draw
+// only if the current program reads it; otherwise it is switched off for that draw (desktop GL may still fetch an
+// enabled client array) and switched back on afterwards. ARC_GL_UNUSED_ATTRIB=skip goes back to skipping.
+std::map<GLuint, uint32_t> g_program_reads;  // program -> the attribute locations it reads (bit per real index)
+uint32_t g_off_for_draw = 0;                 // attributes switched off for the current draw
+
+void ForgetProgram(GLuint program) { g_program_reads.erase(program); }
+
+uint32_t ProgramReads() {
+  static auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+  static auto get_iv = reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(Real("glGetProgramiv"));
+  static auto active = reinterpret_cast<void (*)(GLuint, GLuint, GLsizei, GLsizei*, GLint*, GLenum*, char*)>(
+      Real("glGetActiveAttrib"));
+  static auto location = reinterpret_cast<GLint (*)(GLuint, const char*)>(Real("glGetAttribLocation"));
+  if (!get_int || !get_iv || !active || !location) return ~0u;
+  GLint program = 0;
+  get_int(0x8B8D /* CURRENT_PROGRAM */, &program);
+  if (program <= 0) return ~0u;
+  const auto found = g_program_reads.find(static_cast<GLuint>(program));
+  if (found != g_program_reads.end()) return found->second;
+  GLint count = 0;
+  get_iv(static_cast<GLuint>(program), 0x8B89 /* ACTIVE_ATTRIBUTES */, &count);
+  uint32_t mask = 0;
+  for (GLint k = 0; k < count; ++k) {
+    char name[128] = {};
+    GLsizei len = 0;
+    GLint size = 0;
+    GLenum type = 0;
+    active(static_cast<GLuint>(program), static_cast<GLuint>(k), sizeof(name), &len, &size, &type, name);
+    const GLint at = location(static_cast<GLuint>(program), name);
+    for (GLint s = 0; at >= 0 && s < (size > 0 ? size : 1) && at + s < 32; ++s) mask |= 1u << (at + s);
+  }
+  g_program_reads[static_cast<GLuint>(program)] = mask;
+  return mask;
+}
+
+void RestoreOffForDraw() {
+  if (!g_off_for_draw) return;
+  static auto enable = reinterpret_cast<void (*)(GLuint)>(Real("glEnableVertexAttribArray"));
+  for (GLuint i = 0; i < 16; ++i)
+    if (g_off_for_draw & (1u << i)) {
+      g_attr[i].enabled = true;
+      if (enable) enable(i);
+    }
+  g_off_for_draw = 0;
+}
+
 bool IndicesAreUnusableTracked(const void* indices) {
   if (LooksLikeAnOffset(indices) && g_bound_element == 0) {
     SkipNote("index offset with no element array buffer bound", reinterpret_cast<uintptr_t>(indices));
     return true;
   }
-  for (const ClientAttrib& a : g_attr) {
+  static const bool skip_unused = [] {
+    const char* s = getenv("ARC_GL_UNUSED_ATTRIB");
+    return s && strcmp(s, "skip") == 0;
+  }();
+  uint32_t reads = 0;
+  bool asked = false;
+  for (unsigned i = 0; i < 16; ++i) {
+    ClientAttrib& a = g_attr[i];
     if (!a.enabled || !a.client || !LooksLikeAnOffset(a.ptr)) continue;
+    if (!skip_unused) {
+      if (!asked) { reads = ProgramReads(); asked = true; }
+      if (!(reads & (1u << i))) {
+        static auto disable = reinterpret_cast<void (*)(GLuint)>(Real("glDisableVertexAttribArray"));
+        if (disable) disable(i);
+        a.enabled = false;
+        g_off_for_draw |= 1u << i;
+        static long off = 0;
+        if (++off <= 3 || (off & (off - 1)) == 0)
+          fprintf(stderr, "[gl] attribute %u (offset %p, no buffer) is not read by the program: off for this draw "
+                  "(%ld so far)\n", i, a.ptr, off);
+        continue;
+      }
+    }
+    RestoreOffForDraw();
     SkipNote("an enabled attribute is an offset with no array buffer bound", reinterpret_cast<uintptr_t>(a.ptr));
     return true;
   }
@@ -995,6 +1071,7 @@ void RestorePadded() {
 
 void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
   if (IndicesAreUnusable(indices)) return;
+  struct OffRestore { ~OffRestore() { RestoreOffForDraw(); } } off_restore;
   if (ClientDrawOverreads(count, type, indices)) return;
   struct PadRestore { ~PadRestore() { RestorePadded(); } } pad_restore;
   // Local, 2026-11-30: the bound texture is a glGet, needed only by the diagnostics; the GL entry points are

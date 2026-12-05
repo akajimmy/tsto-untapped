@@ -304,7 +304,7 @@ Totals DropRewards(uint64_t q, bool dry, std::vector<Piece>* list) {
   // The reward: a copy of the source's, resolved to plain numbers, then the rules and the town's bonuses.
   const uint64_t reward = Addr(d.reward);
   Call(kRewardCopy, {reward, Ref<uint64_t>(q + kReqSource) + kSourceReward});
-  Call(kRewardResolve, {reward, 0});
+  CallHooked(kRewardResolve, {reward, 0});
   if (Ref<uint32_t>(reward + kRewRules)) Call(kRewardRules, {reward, Ref<uint64_t>(q + kReqRuleA), Ref<uint64_t>(q + kReqRuleB)});
   Call(kRewardBonus, {Ref<uint64_t>(At(kBonusManagerGlobal)), reward});
 
@@ -316,29 +316,29 @@ Totals DropRewards(uint64_t q, bool dry, std::vector<Piece>* list) {
                           .S(0, Ref<float>(q + kReqAwardScale)));
   }
 
-  t.money = W0(Call(kRewardMoney, {reward}));
+  t.money = W0(CallHooked(kRewardMoney, {reward}));
   Split(d, kMoney, t.money, 0xffffffff);
 
   // XP: all plain, or (bonus XP on) a share as plain XP and the rest as bonus XP.
   const uint64_t xp_mode = Singleton(kXpModeGlobal, 0x1e0, kXpModeCtor);
   if (!Ref<uint8_t>(xp_mode + 0x1d9)) {
-    t.xp = W0(Call(kRewardXp, {reward}));
+    t.xp = W0(CallHooked(kRewardXp, {reward}));
     Split(d, kXp, t.xp, 0xffffffff);
   } else {
-    const float all = static_cast<float>(W0(Call(kRewardXp, {reward})));
+    const float all = static_cast<float>(W0(CallHooked(kRewardXp, {reward})));
     const float rate = Ref<float>(Singleton(kXpRateGlobal, 0xa8, kXpRateCtor) + 0xa0);
     t.xp = ToUnsigned(all / rate);
     Split(d, kXp, t.xp, 0xffffffff);
-    t.bonus_xp = W0(Call(kRewardXp, {reward})) - t.xp;
+    t.bonus_xp = W0(CallHooked(kRewardXp, {reward})) - t.xp;
     Split(d, kBonusXp, t.bonus_xp, 0xffffffff);
   }
 
-  t.donuts = W0(Call(kRewardDonuts, {reward}));
+  t.donuts = W0(CallHooked(kRewardDonuts, {reward}));
   Split(d, kDonuts, t.donuts, 0xffffffff);
 
   // Special currencies: one that has a limit and is marked as limited drops no more than the player may still hold.
   for (uint64_t i = 0; i < Ref<uint32_t>(reward + kRewSpecials); ++i) {
-    uint32_t amount = W0(Call(kRewardSpecial, {reward, i}));
+    uint32_t amount = W0(CallHooked(kRewardSpecial, {reward, i}));
     const uint32_t id = Ref<uint32_t>(Ref<uint64_t>(reward + kRewSpecialList) + i * kSpecialSize + kSpecialId);
     const uint64_t currencies = Ref<uint64_t>(Singleton(kDataGlobal, 0x150, kDataCtor) + 0xb8);
     uint64_t key[2] = {At(kKeyVtable), id};

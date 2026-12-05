@@ -11,6 +11,11 @@
 0x12ac160  # floating text over the town (14 direct calls): mods\landing_src.cpp FloatingShowHook, check mode only
 0x129dc34  # HUD: an element flies to a counter (4 direct calls): mods\landing_src.cpp HudFlyToHook, check mode only
 0x129e088  # HUD: an element flies to a listed counter (4 direct calls): mods\landing_src.cpp HudFlyToListedHook, check mode only
+0x103f500  # reward getter: money (91 direct calls): mods\reward_src.cpp MoneyHook
+0x103f66c  # reward getter: XP (69 direct calls): mods\reward_src.cpp XpHook
+0x103f7d8  # reward getter: donuts (90 direct calls): mods\reward_src.cpp DonutsHook
+0x103f944  # reward getter: a special currency (81 direct calls): mods\reward_src.cpp SpecialHook
+0x1040424  # reward resolve (7 direct calls): mods\reward_src.cpp ResolveHook
 0x12a9f08  # indicator manager's per-frame update (3 direct calls): mods\update_src.cpp UpdateHook
 0x12ad758  # reward drop (8 direct calls): mods\drops_src.cpp DropHook
 0x12a03fc  # indicator item on an owner (30 direct calls): mods\drops_src.cpp CreateOnOwnerHook, check mode only

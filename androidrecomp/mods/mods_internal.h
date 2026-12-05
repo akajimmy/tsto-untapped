@@ -46,6 +46,9 @@ void InstallItems();
 // update_src.cpp: the indicator manager's per-frame update 0x12a9f08, with its self-collect pass 0x12a9ce8 and the
 // floating text step 0x12aa578, from readable source (ARC_SRC_UPDATE).
 void InstallUpdate();
+// reward_src.cpp: the reward getters 0x103f500 / 0x103f66c / 0x103f7d8 / 0x103f944 and resolve 0x1040424 from
+// readable source (ARC_SRC_REWARD).
+void InstallReward();
 void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();

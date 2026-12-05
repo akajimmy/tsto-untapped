@@ -1,3 +1,2 @@
 # Hooks that check_hooks.py flags and that are accepted as they are. Image offset, hex, then why.
 0x9dc3fc   # Quit Game YES: the dialog calls it through a pointer; 0x9d2a1c (YES of the Quit Game dialog on an error screen) jumps to it directly and has its own override since 2026-12-05; 0x9d2bac is a one-instruction function nothing refers to
-0x10cd3ac  # precipitation update: its 6 direct callers (0x10cf36c, 0x10cf410, 0x10cf580, 0x10cf5f0) are all hooked themselves, by design (mods\weather.cpp)

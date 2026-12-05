@@ -771,6 +771,7 @@ void ShimMemReport(FILE* out) {
 
 std::atomic<long> g_saves_done{0};
 std::atomic<long> g_saves_started{0};
+std::atomic<int64_t> g_last_save_done_ms{-1};  // ms since launch of the last "Server save Done!"; -1 none yet
 std::atomic<long> g_button_seq{0};
 std::atomic<int> g_button_id{0};
 void ShimNoteLogText(const char* text) {
@@ -797,7 +798,10 @@ void ShimNoteLogText(const char* text) {
     }
   }
 #endif
-  if (strstr(text, "Server save Done")) g_saves_done.fetch_add(1);
+  if (strstr(text, "Server save Done")) {
+    g_saves_done.fetch_add(1);
+    g_last_save_done_ms.store(ShimMsSinceLaunch());
+  }
   else if (strstr(text, "Server save on thread")) g_saves_started.fetch_add(1);
   else if (const char* b = strstr(text, "Button Selected: ButtonID:")) {
     g_button_id.store(atoi(b + 26));
@@ -810,6 +814,7 @@ long ShimLastButton(int* id) {
 }
 long ShimSavesDone() { return g_saves_done.load(); }
 long ShimSavesStarted() { return g_saves_started.load(); }
+int64_t ShimLastSaveDoneMs() { return g_last_save_done_ms.load(); }
 
 // Socket traffic (see shim.h, local 2026-12-01).
 std::atomic<int64_t> g_net_sent{0}, g_net_recv{0}, g_net_last_ms{0};

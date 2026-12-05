@@ -94,6 +94,7 @@ int64_t ShimNetBytesSent();
 int64_t ShimNetBytesReceived();
 int64_t ShimNetLastIoMs();
 int64_t ShimMsSinceLaunch();
+int64_t ShimLastSaveDoneMs();  // ms since launch of the last "Server save Done!", -1 when none (exit after a fault)
 // The same, for the title screen's FrontEndState_TapToContinue (ARC_AUTO_CONTINUE in arc_boot).
 void ShimNoteTapToContinue();
 bool ShimTapToContinueSeen();

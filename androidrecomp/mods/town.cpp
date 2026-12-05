@@ -190,14 +190,15 @@ bool RequestBuildingPanelRefresh() {
 
 bool SaveNow() {
   const uint64_t s = g_land_session.load();
-  if (!s || !Readable(s + 0xb00, 0x70)) return false;
+  if (!s || !Readable(s + 0xb00, 0x70) || !Readable(s + 0xf58, 8)) return false;
   float& t1 = Ref<float>(s + 0xf58);
   float& t2 = Ref<float>(s + 0xf5c);
   const uint8_t armed = Ref<uint8_t>(s + 0xb05);
   Log("[save] exit: save timers %.1f s and %.1f s (armed %u) set to 0\n", t1, t2, armed);
   t1 = 0.f;
   t2 = 0.f;
-  return true;
+  // Not armed: the game's update counts the timers down but posts no save (2026-12-04; was reported as asked).
+  return armed != 0;
 }
 
 }  // namespace mods

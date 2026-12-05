@@ -2376,6 +2376,9 @@ int main(int argc, char** argv) {
     printf("\nrunning. close the window to stop (Escape is the Back key: closes menus, asks to quit in town).\n");
     // Arguments after the environment and the object, in the order the Java
     // declarations give them.
+    // Set when a call into the guest faulted or trapped (as opposed to a script step that failed): the exit
+    // then makes no further guest calls and the process returns 2 (local, 2026-12-04).
+    bool faulted = false;
     auto call = [&](uint64_t fn, std::initializer_list<uint64_t> args) {
       if (!fn) return true;
       ctx.sp = stack_top;
@@ -2387,6 +2390,7 @@ int main(int argc, char** argv) {
       EntryCall c{};
       call_guest(fn, &c);
       if (c.rc == 0) return true;
+      faulted = true;
       // A frame that faults will fault again next frame on the same state, so
       // stopping is the only outcome that reports rather than repeats.
       if (c.rc == 1) printf("\n%s\n", c.trap);
@@ -5054,6 +5058,13 @@ int main(int argc, char** argv) {
                     ok ? "switched" : "FAILED");
             return true;
           }
+          if (a == "fault") {
+            // fault (local, 2026-12-04, tests of the exit after a fault): a guest call to an address with no
+            // code, through the same guarded call as every frame.
+            fprintf(stderr, "[script] fault: calling an address with no code\n");
+            alive = call(ctx.image_base + 0x10, {});
+            return true;
+          }
           if (a == "backifmenu") {
             // backifmenu (local, 2026-12-01): Back only while a screen other than the HUD family (2, 3, 24, 25, 71,
             // 75) and the event hub (99) is showing, so a run can clear whatever popups it starts with (they vary:
@@ -5658,6 +5669,9 @@ int main(int argc, char** argv) {
       if (g_hw_all_n && frames % 5 == 0) ArmHwWatchOtherThreads();
       ReportHwWatch();  // new ARC_HWWATCH locations from the previous frame (nothing when not armed)
 #endif
+      // A fault in an input or script call this frame ends the run here. The render below used to overwrite
+      // alive, so the game ran on from half-finished state (run crash1, 2026-12-04: 10 more frames).
+      if (faulted) break;
       // With ARC_FN_CENSUS set, count guest function entries per frame and print the busiest after a slow frame.
       static const bool census = getenv("ARC_FN_CENSUS") != nullptr;
       if (census) arc_census_clear();
@@ -5824,7 +5838,8 @@ int main(int argc, char** argv) {
     // running and merely quiet -- which sent a whole investigation after the
     // wrong thing.
     printf("\nstopped after %ld frames: %s\n", frames,
-           !alive ? "a call into the guest failed"
+           faulted ? "a call into the guest faulted"
+           : !alive ? "a step failed"
                   : (frame_limit && frames >= frame_limit)
                         ? "the frame limit was reached"
                         : "the window closed");
@@ -5853,7 +5868,8 @@ int main(int argc, char** argv) {
       // Save now rather than waiting for the timer (2026-12-01; see mods::SaveNow in mods\town.cpp). ARC_NO_EXIT_SAVE_NOW=1
       // goes back to only waiting.
       if (!getenv("ARC_NO_EXIT_SAVE_NOW") && !mods::SaveNow())
-        fprintf(stderr, "[save] exit: land session not known; waiting for the timer only\n");
+        fprintf(stderr, "[save] exit: no save could be asked for (land session not known, or its saving is not "
+                        "armed); waiting in case the game saves by itself\n");
       fprintf(stderr, "[boot] exit: window hidden, sound muted; running until the next server save (up to %ld s)\n", flush_s);
       const auto t0 = std::chrono::steady_clock::now();
       while (alive && arc::ShimSavesDone() == before &&
@@ -5919,6 +5935,40 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       if (arc::ShimSavesDone() < started)
         fprintf(stderr, "[boot] exit: a save was still in flight after %ld s\n", wait_s);
+    }
+    // Exit after a fault (local, 2026-12-04). It used to skip everything above and return 0, so a crash looked
+    // like a normal close to play.ps1 and the launcher. The game's state is suspect after a fault, so no save is
+    // forced and no further frame is run (a save made from damaged state would replace the good town on the
+    // server). What is done: a save the game had already started on its worker thread gets time to finish
+    // (ARC_EXIT_SAVE_WAIT seconds, default 20), the log says how old the last finished server save is, and the
+    // process returns 2, which the launcher reports.
+    if (faulted) {
+      window.Hide();
+      arc::ShimAudioMute();
+      const long started = arc::ShimSavesStarted();
+      const int64_t last = arc::ShimLastSaveDoneMs();
+      if (!arc::ShimLoadCompleted())
+        fprintf(stderr, "[boot] exit after a fault: the town had not loaded; nothing to save\n");
+      else if (last < 0)
+        fprintf(stderr, "[boot] exit after a fault: no server save finished in this session; no save forced\n");
+      else
+        fprintf(stderr,
+                "[boot] exit after a fault: last finished server save %.0f s before the exit (progress since then "
+                "is not on the server); no save forced\n",
+                (arc::ShimMsSinceLaunch() - last) / 1000.0);
+      if (arc::ShimSavesDone() < started) {
+        const char* w = getenv("ARC_EXIT_SAVE_WAIT");
+        const long wait_s = w ? strtol(w, nullptr, 10) : 20;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (arc::ShimSavesDone() < started &&
+               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(wait_s))
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        fprintf(stderr, "[boot] exit after a fault: a save already in flight %s\n",
+                arc::ShimSavesDone() < started ? "did NOT finish" : "finished");
+      }
+      fflush(stdout);
+      fflush(stderr);
+      return 2;
     }
   }
   return 0;

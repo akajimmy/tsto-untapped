@@ -46,7 +46,7 @@ bool RequestBuildingPanelRefresh();
 // ---- for the host's exit --------------------------------------------------------------------------------------------
 
 // Make the game save and upload the town on its next frame instead of when its timers run out. False when the land
-// session is not known yet.
+// session is not known yet or its saving is not armed (byte +0xb05), in which case the game will not save.
 bool SaveNow();
 
 // ---- for the host's mouse path (ARC_MOUSE_UI) ------------------------------------------------------------------------

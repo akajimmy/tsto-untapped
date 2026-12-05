@@ -153,7 +153,7 @@ void ForgetProgram(GLuint program);
 void LinkProgram(GLuint program) {
   static auto real = reinterpret_cast<void (*)(GLuint)>(Real("glLinkProgram"));
   if (real) real(program);
-  ForgetProgram(program);  // its active attributes may have changed (IndicesAreUnusableTracked)
+  ForgetProgram(program);  // its active attributes may have changed (VertexStateOk)
   auto get_iv = reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(
       Real("glGetProgramiv"));
   GLint ok = 1;
@@ -594,78 +594,12 @@ void ReportCensus() {
       DumpTexture(all[i].first, all[i].second.width, all[i].second.height);
 }
 
-// An address in the low pages is an offset that was meant to be relative to a
-// buffer, not a pointer to read.
-bool LooksLikeAnOffset(const void* p) {
-  const uintptr_t v = reinterpret_cast<uintptr_t>(p);
-  return v != 0 && v < 0x10000;
-}
-
-bool NoBufferFor(GLenum which, GLint* bound) {
-  auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(
-      Real("glGetIntegerv"));
-  if (!get_int) return false;
-  *bound = 0;
-  get_int(which, bound);
-  return *bound == 0;
-}
-
 void SkipNote(const char* why, unsigned long long at) {
   static long skipped = 0;
   ++skipped;
   if (skipped <= 3 || skipped % 1000 == 0)
     fprintf(stderr, "[gl] skipped a draw: %s (%#llx) (%ld so far)\n", why,
             at, skipped);
-}
-
-bool IndicesAreUnusableTracked(const void* indices);
-bool GlQueriesPerDraw() {
-  static const bool on = getenv("ARC_GL_QUERY_STATE") != nullptr;
-  return on;
-}
-
-bool IndicesAreUnusable(const void* indices) {
-  // Local, 2026-11-30: answered from the bindings this shim tracks (glBindBuffer, glVertexAttribPointer and
-  // glEnable/DisableVertexAttribArray all come through here) instead of ~20 glGet queries per draw.
-  // ARC_GL_QUERY_STATE=1 asks the driver as before.
-  if (!GlQueriesPerDraw()) return IndicesAreUnusableTracked(indices);
-  GLint bound = 0;
-  if (LooksLikeAnOffset(indices) &&
-      NoBufferFor(0x8895 /* GL_ELEMENT_ARRAY_BUFFER_BINDING */, &bound)) {
-    SkipNote("index offset with no element array buffer bound",
-             reinterpret_cast<uintptr_t>(indices));
-    return true;
-  }
-  // And the same question about every attribute the draw will read. An
-  // attribute whose pointer is an offset and whose buffer binding is zero is
-  // a client pointer into the first page of memory, and the driver dereferences
-  // it without checking -- which is a fault inside the driver, blamed on the
-  // driver, with nothing to say the state was set up wrong two calls earlier.
-  auto get_attr = reinterpret_cast<void (*)(GLuint, GLenum, GLint*)>(
-      Real("glGetVertexAttribiv"));
-  auto get_attr_ptr = reinterpret_cast<void (*)(GLuint, GLenum, void**)>(
-      Real("glGetVertexAttribPointerv"));
-  auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(
-      Real("glGetIntegerv"));
-  if (!get_attr || !get_attr_ptr || !get_int) return false;
-  GLint most = 0;
-  get_int(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &most);
-  if (most <= 0 || most > 64) most = 16;
-  for (GLint i = 0; i < most; ++i) {
-    GLint on = 0;
-    get_attr(static_cast<GLuint>(i), 0x8622 /* ARRAY_ENABLED */, &on);
-    if (!on) continue;
-    GLint from = 0;
-    get_attr(static_cast<GLuint>(i), 0x889F /* ARRAY_BUFFER_BINDING */, &from);
-    if (from) continue;
-    void* at = nullptr;
-    get_attr_ptr(static_cast<GLuint>(i), 0x8645 /* ARRAY_POINTER */, &at);
-    if (!LooksLikeAnOffset(at)) continue;
-    SkipNote("an enabled attribute is an offset with no array buffer bound",
-             reinterpret_cast<uintptr_t>(at));
-    return true;
-  }
-  return false;
 }
 
 // --- streaming client-side arrays (local, 2026-11-30), ARC_GL_STREAM=1 -------------------------------------
@@ -822,41 +756,6 @@ void RestoreOffForDraw() {
   g_off_for_draw = 0;
 }
 
-bool IndicesAreUnusableTracked(const void* indices) {
-  if (LooksLikeAnOffset(indices) && g_bound_element == 0) {
-    SkipNote("index offset with no element array buffer bound", reinterpret_cast<uintptr_t>(indices));
-    return true;
-  }
-  static const bool skip_unused = [] {
-    const char* s = getenv("ARC_GL_UNUSED_ATTRIB");
-    return s && strcmp(s, "skip") == 0;
-  }();
-  uint32_t reads = 0;
-  bool asked = false;
-  for (unsigned i = 0; i < 16; ++i) {
-    ClientAttrib& a = g_attr[i];
-    if (!a.enabled || !a.client || !LooksLikeAnOffset(a.ptr)) continue;
-    if (!skip_unused) {
-      if (!asked) { reads = ProgramReads(); asked = true; }
-      if (!(reads & (1u << i))) {
-        static auto disable = reinterpret_cast<void (*)(GLuint)>(Real("glDisableVertexAttribArray"));
-        if (disable) disable(i);
-        a.enabled = false;
-        g_off_for_draw |= 1u << i;
-        static long off = 0;
-        if (++off <= 3 || (off & (off - 1)) == 0)
-          fprintf(stderr, "[gl] attribute %u (offset %p, no buffer) is not read by the program: off for this draw "
-                  "(%ld so far)\n", i, a.ptr, off);
-        continue;
-      }
-    }
-    RestoreOffForDraw();
-    SkipNote("an enabled attribute is an offset with no array buffer bound", reinterpret_cast<uintptr_t>(a.ptr));
-    return true;
-  }
-  return false;
-}
-
 bool GlDiagnostics() {
   static const bool on = getenv("ARC_GL_SKIP_TEX") || getenv("ARC_GL_TRACE_FRAME") || getenv("ARC_GL_WHO") ||
                          getenv("ARC_GL_VERTS") || getenv("ARC_GL_CENSUS");
@@ -923,157 +822,190 @@ void BindBuffer(GLenum target, GLuint id) {
   if (auto f = RealBindBuffer()) f(target, id);
 }
 
-// Client-memory draw check (local, 2026-12-01; ARC_GL_CHECK_CLIENT=0 turns it off): before a draw from client
-// memory, find the highest vertex the indices use and check that every enabled client attribute is readable up
-// to it. A draw that would read past readable memory (a fault inside nvoglv64.dll) is logged and skipped.
-// Found once rand() gave real numbers: batched sprites flushed by 0x143c6c8 (textures 42 / 43 in runs rngC,
-// rngD) whose colour attribute (ubyte x4, stride 16, separate from the stride-20 position / UV array) runs
-// 2 to 5 KB past its allocation into a no-access page. Not yet known: who queues them, and whether the game reads
-// past the same allocation on Android (unconfirmed guess: yes, into readable heap).
-unsigned g_padded = 0;  // attributes pointed at scratch copies for the current draw (bit per index)
-bool ClientDrawOverreads(GLsizei count, GLenum type, const void* indices) {
-  static const bool on = [] {
+// --- The vertex-state check (2026-12-04): one rule for every draw, from both draw entry points ----------------
+//
+// An enabled attribute must have a source the driver can read: a buffer (kept alive while an attribute reads from
+// it, see KeepAttachedOn), or client memory that is readable up to the highest vertex the draw uses. An attribute
+// whose source fails that is
+//   - switched off for this draw and back on afterwards, if the current program does not read it (a phone driver
+//     fetches only what the program reads; desktop GL may fetch every enabled client array);
+//   - a reason to skip the draw, if the program reads it.
+// A client pointer below 0x10000, null included, is an offset left without its buffer, not memory. An index
+// pointer like that with no element buffer bound skips the draw too.
+//
+// This replaces three separate checks (the offset with no buffer, the read past readable memory, the unused
+// attribute) and closes their gaps: glDrawArrays had no check at all, a null pointer was exempt, and client
+// attributes were not checked when the indices came from a buffer (the shim now keeps a copy of every element
+// buffer's contents so the highest index is known).
+//
+// History of the cases, each in CODE-MAP: the Home Whale pop-out (an empty mesh leaves attribute 3 enabled at
+// offset 0xc with no buffer; about 20 building draws a frame were skipped until unread attributes were switched off
+// instead); the sprite batch flushed by 0x143c6c8 whose colour array runs 2 to 5 KB past its allocation into a
+// no-access page (still skipped; who queues it is not known); the Daily Challenges "Go to" crash in nvoglv64.dll.
+// Switches: ARC_GL_UNUSED_ATTRIB=skip skips instead of switching off; ARC_GL_CHECK_CLIENT=0 does not test whether
+// client memory is readable.
+struct DrawCheckStats {
+  long draws = 0, arrays = 0;
+  long skipped_index = 0, skipped_offset = 0, skipped_memory = 0;
+  long switched_off = 0, range_unknown = 0, buffers_kept = 0;
+};
+DrawCheckStats g_check;
+std::map<GLuint, std::vector<uint8_t>> g_element_data;  // element buffer -> a copy of its contents
+
+void NoteElementData(intptr_t at, intptr_t size, const void* data, bool whole) {
+  if (!g_bound_element || size < 0 || at < 0) return;
+  std::vector<uint8_t>& v = g_element_data[g_bound_element];
+  if (whole) v.assign(static_cast<size_t>(size), 0);
+  if (!data || static_cast<size_t>(at) + static_cast<size_t>(size) > v.size()) return;
+  memcpy(v.data() + at, data, static_cast<size_t>(size));
+}
+
+// True if every byte of first..last is committed and readable.
+bool MemoryReadable(uintptr_t first, uintptr_t last) {
+#if defined(_WIN32)
+  for (uintptr_t at = first; at <= last;) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(at), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect)
+      return false;
+    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (end <= at) return false;
+    at = end;
+  }
+#else
+  (void)first;
+  (void)last;
+#endif
+  return true;
+}
+
+// The highest vertex an indexed draw uses. False when it cannot be known (an index type GLES2 does not have, or
+// indices outside the copy of the bound element buffer).
+bool HighestIndex(GLsizei count, GLenum type, const void* indices, unsigned* out) {
+  const size_t ib = type == 0x1401 ? 1 : type == 0x1403 ? 2 : type == 0x1405 ? 4 : 0;
+  if (!ib || count <= 0) return false;
+  const uint8_t* p = static_cast<const uint8_t*>(indices);
+  if (g_bound_element) {
+    const auto found = g_element_data.find(g_bound_element);
+    const size_t at = reinterpret_cast<uintptr_t>(indices);
+    if (found == g_element_data.end() || at + ib * static_cast<size_t>(count) > found->second.size()) return false;
+    p = found->second.data() + at;
+  } else if (!MemoryReadable(reinterpret_cast<uintptr_t>(p),
+                             reinterpret_cast<uintptr_t>(p) + ib * static_cast<size_t>(count) - 1)) {
+    return false;
+  }
+  unsigned most = 0;
+  for (GLsizei i = 0; i < count; ++i) {
+    unsigned v = 0;
+    if (ib == 1) v = p[i];
+    else if (ib == 2) { uint16_t w; memcpy(&w, p + 2 * i, 2); v = w; }
+    else { uint32_t w; memcpy(&w, p + 4 * static_cast<size_t>(i), 4); v = w; }
+    if (v > most) most = v;
+  }
+  *out = most;
+  return true;
+}
+
+void SayMemorySkip(unsigned i, const ClientAttrib& a, GLsizei count, GLenum type, const void* indices,
+                   unsigned highest, uintptr_t last) {
+  static int said = 0;
+  if (said >= 20) {
+    if ((said & (said - 1)) == 0)
+      fprintf(stderr, "[gl] skipped draws reading past readable memory: %d so far\n", said);
+    ++said;
+    return;
+  }
+  unsigned tex = 0;
+  static auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+  if (get_int) get_int(0x8069 /* TEXTURE_BINDING_2D */, reinterpret_cast<GLint*>(&tex));
+  fprintf(stderr,
+          "[gl] skipped a draw reading past readable memory: attribute %u at %p, stride %d, size %d type %#x, "
+          "%d vertices or indices (type %#x) up to vertex %u, last byte %#llx, texture %u\n",
+          i, a.ptr, a.stride, a.size, a.type, count, type, highest, static_cast<unsigned long long>(last), tex);
+  if (said++ >= 2) return;
+  for (GLuint k = 0; k < 16; ++k)
+    if (g_attr[k].enabled)
+      fprintf(stderr, "[gl]   attribute %u: %p stride %d size %d type %#x %s\n", k, g_attr[k].ptr,
+              g_attr[k].stride, g_attr[k].size, g_attr[k].type, g_attr[k].buffer ? "buffer" : "client");
+  fprintf(stderr, "[gl]   indices at %p\n", indices);
+  const size_t nf = arc_frame_count();
+  for (size_t f = 0; f < nf && f < 12; ++f)
+    fprintf(stderr, "[gl]   guest frame %#llx\n", static_cast<unsigned long long>(arc_frame_at(f)));
+}
+
+// False if the draw must be skipped. After a true answer the caller draws and then calls RestoreOffForDraw.
+// indexed: glDrawElements (count, type, indices); otherwise glDrawArrays (first, count).
+bool VertexStateOk(bool indexed, GLint first, GLsizei count, GLenum type, const void* indices) {
+  static const bool skip_unused = [] {
+    const char* s = getenv("ARC_GL_UNUSED_ATTRIB");
+    return s && strcmp(s, "skip") == 0;
+  }();
+  static const bool check_memory = [] {
     const char* e = getenv("ARC_GL_CHECK_CLIENT");
     return !(e && *e == '0');
   }();
-  if (!on || g_bound_element != 0 || !indices || count <= 0) return false;
-  bool any = false;
-  for (const ClientAttrib& a : g_attr) any |= a.enabled && a.client && a.ptr;
-  if (!any) return false;
-  unsigned max_index = 0;
-  if (type == 0x1401) {
-    const auto* p = static_cast<const uint8_t*>(indices);
-    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
-  } else if (type == 0x1403) {
-    const auto* p = static_cast<const uint16_t*>(indices);
-    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
-  } else if (type == 0x1405) {
-    const auto* p = static_cast<const uint32_t*>(indices);
-    for (GLsizei i = 0; i < count; ++i) max_index = p[i] > max_index ? p[i] : max_index;
-  } else {
+  ++g_check.draws;
+  if (!indexed) ++g_check.arrays;
+  if (indexed && g_bound_element == 0 && reinterpret_cast<uintptr_t>(indices) < 0x10000) {
+    ++g_check.skipped_index;
+    SkipNote("index offset with no element array buffer bound", reinterpret_cast<uintptr_t>(indices));
     return false;
   }
-  for (GLuint i = 0; i < 16; ++i) {
-    const ClientAttrib& a = g_attr[i];
-    if (!(a.enabled && a.client && a.ptr)) continue;
-    const size_t elem = static_cast<size_t>(a.size) * TypeBytes(a.type);
-    const size_t step = a.stride ? static_cast<size_t>(a.stride) : elem;
-    const uintptr_t first = reinterpret_cast<uintptr_t>(a.ptr);
-    const uintptr_t last = first + step * max_index + elem - 1;
-    bool ok = true;
-#if defined(_WIN32)
-    for (uintptr_t page = first & ~uintptr_t{0xfff}; ok && page <= last; page += 0x1000) {
-      MEMORY_BASIC_INFORMATION mbi{};
-      if (!VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
-          (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect)
-        ok = false;
-    }
-#endif
-    if (ok) continue;
-    static int said = 0;
-    if (said >= 20 && (said & (said - 1)) == 0)
-      fprintf(stderr, "[gl] skipped draws reading past readable memory: %d so far\n", said);
-#if defined(_WIN32)
-    if (said < 3) {
-      for (uintptr_t page = first & ~uintptr_t{0xfff}; page <= last; page += 0x1000) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi));
-        fprintf(stderr, "[gl]   page %#llx: state %#lx protect %#lx base %#llx region size %#llx\n",
-                static_cast<unsigned long long>(page), mbi.State, mbi.Protect,
-                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mbi.AllocationBase)),
-                static_cast<unsigned long long>(mbi.RegionSize));
+  if (count <= 0) return true;
+  bool asked_highest = false, highest_known = false, asked_reads = false;
+  unsigned highest = 0;
+  uint32_t reads = 0;
+  for (unsigned i = 0; i < 16; ++i) {
+    ClientAttrib& a = g_attr[i];
+    if (!a.enabled || a.buffer != 0) continue;  // a buffer is a good source: it is kept while an attribute reads it
+    const uintptr_t at = reinterpret_cast<uintptr_t>(a.ptr);
+    bool offset = at < 0x10000, memory = false;
+    uintptr_t last = 0;
+    if (!offset && check_memory) {
+      if (!asked_highest) {
+        asked_highest = true;
+        if (indexed) {
+          highest_known = HighestIndex(count, type, indices, &highest);
+        } else {
+          highest = static_cast<unsigned>((first > 0 ? first : 0) + count - 1);
+          highest_known = true;
+        }
+        if (!highest_known) ++g_check.range_unknown;  // only the first vertex is tested then
       }
+      const size_t elem = static_cast<size_t>(a.size) * TypeBytes(a.type);
+      const size_t step = a.stride ? static_cast<size_t>(a.stride) : elem;
+      last = at + step * (highest_known ? highest : 0) + elem - 1;
+      memory = !MemoryReadable(at, last);
     }
-#endif
-    if (said++ < 20) {
-      unsigned tex = 0;
-      static auto get_int = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
-      if (get_int) get_int(0x8069 /* TEXTURE_BINDING_2D */, reinterpret_cast<GLint*>(&tex));
-      fprintf(stderr,
-              "[gl] skipped a draw reading past readable memory: attribute %u at %p, stride %d, size %d type %#x, "
-              "%d indices (type %#x) up to vertex %u, last byte %#llx, texture %u\n",
-              i, a.ptr, a.stride, a.size, a.type, count, type, max_index, static_cast<unsigned long long>(last), tex);
+    if (!offset && !memory) continue;
+    if (!asked_reads) { reads = ProgramReads(); asked_reads = true; }
+    if (!skip_unused && !(reads & (1u << i))) {
+      static auto disable = reinterpret_cast<void (*)(GLuint)>(Real("glDisableVertexAttribArray"));
+      if (disable) disable(i);
+      a.enabled = false;
+      g_off_for_draw |= 1u << i;
+      if (++g_check.switched_off <= 3 || (g_check.switched_off & (g_check.switched_off - 1)) == 0)
+        fprintf(stderr, "[gl] attribute %u (%s %p) is not read by the program: off for this draw (%ld so far)\n", i,
+                offset ? "offset with no buffer" : "client memory not readable to the end", a.ptr,
+                g_check.switched_off);
+      continue;
     }
-    if (said <= 2) {
-      for (GLuint k = 0; k < 16; ++k)
-        if (g_attr[k].enabled)
-          fprintf(stderr, "[gl]   attribute %u: %p stride %d size %d type %#x %s\n", k, g_attr[k].ptr,
-                  g_attr[k].stride, g_attr[k].size, g_attr[k].type, g_attr[k].client ? "client" : "buffer");
-      fprintf(stderr, "[gl]   indices at %p\n", indices);
-#if defined(_WIN32)
-      void* frames[48];
-      const USHORT got = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
-      const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
-      fprintf(stderr, "[gl] call chain of that draw:\n");
-      for (USHORT f = 0; f < got; ++f) {
-        const uint64_t pc = reinterpret_cast<uint64_t>(frames[f]);
-        if (pc >= exe && pc < exe + 0x10000000)
-          fprintf(stderr, "      host arc_boot.exe         +%#llx\n", static_cast<unsigned long long>(pc - exe));
-      }
-#endif
-      const size_t nf = arc_frame_count();
-      for (size_t f = 0; f < nf && f < 12; ++f)
-        fprintf(stderr, "[gl]   guest frame %#llx\n", static_cast<unsigned long long>(arc_frame_at(f)));
+    RestoreOffForDraw();
+    if (offset) {
+      ++g_check.skipped_offset;
+      SkipNote("an enabled attribute is an offset with no array buffer bound", at);
+    } else {
+      ++g_check.skipped_memory;
+      SayMemorySkip(i, a, count, type, indices, highest, last);
     }
-    // ARC_GL_PAD_OVERREAD=1 (2026-12-03, experiment, off by default): draw instead of skip. The attribute is copied
-    // to a scratch buffer up to the first unreadable page; each vertex past that repeats the last readable one; the
-    // real pointer is put back after the draw (RestorePadded). Written while chasing Nick's vanishing buildings,
-    // which turned out to be the art atlas limits (mods\camera.cpp RaiseAtlasLimits), so its effect is unseen.
-    static const bool pad = [] {
-      const char* e = getenv("ARC_GL_PAD_OVERREAD");
-      return e && *e == '1';
-    }();
-    if (!pad) return true;
-    uintptr_t readable_end = first;
-#if defined(_WIN32)
-    for (uintptr_t page = first & ~uintptr_t{0xfff}; page <= last; page += 0x1000) {
-      MEMORY_BASIC_INFORMATION mbi{};
-      if (!VirtualQuery(reinterpret_cast<const void*>(page), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
-          (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect)
-        break;
-      readable_end = page + 0x1000;
-    }
-#endif
-    static std::vector<uint8_t> scratch[16];
-    std::vector<uint8_t>& s = scratch[i];
-    s.assign(step * max_index + elem, 0xff);
-    const uint8_t* src = static_cast<const uint8_t*>(a.ptr);
-    long good = -1;
-    for (unsigned v = 0; v <= max_index; ++v) {
-      const uintptr_t at = first + step * v;
-      if (at + elem <= readable_end) {
-        memcpy(s.data() + step * v, src + step * v, elem);
-        good = v;
-      } else if (good >= 0) {
-        memcpy(s.data() + step * v, s.data() + step * good, elem);
-      }
-    }
-    if (auto f = RealAttribPointer()) f(i, a.size, a.type, a.norm, a.stride, s.data());
-    g_padded |= 1u << i;
-    static long padded = 0;
-    if (++padded == 1 || (padded & (padded - 1)) == 0)
-      fprintf(stderr, "[gl] padded %ld overreading draws (attribute %u: %ld of %u vertices readable)\n", padded, i,
-              good + 1, max_index + 1);
+    return false;
   }
-  return false;
-}
-
-// Puts back the game's pointers for attributes ClientDrawOverreads pointed at scratch copies.
-void RestorePadded() {
-  if (!g_padded) return;
-  for (GLuint i = 0; i < 16; ++i)
-    if (g_padded & (1u << i)) {
-      const ClientAttrib& a = g_attr[i];
-      if (auto f = RealAttribPointer()) f(i, a.size, a.type, a.norm, a.stride, a.ptr);
-    }
-  g_padded = 0;
+  return true;
 }
 
 void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
-  if (IndicesAreUnusable(indices)) return;
+  if (!VertexStateOk(true, 0, count, type, indices)) return;
   struct OffRestore { ~OffRestore() { RestoreOffForDraw(); } } off_restore;
-  if (ClientDrawOverreads(count, type, indices)) return;
-  struct PadRestore { ~PadRestore() { RestorePadded(); } } pad_restore;
   // Local, 2026-11-30: the bound texture is a glGet, needed only by the diagnostics; the GL entry points are
   // looked up once; errors are checked for the first 3000 draws only (each check is two glGetError calls).
   if (GlDiagnostics()) {
@@ -1102,6 +1034,15 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) 
     fprintf(stderr, "glDrawElements(mode=%#x count=%d) -> GL error %#x\n", mode,
             count, e);
   }
+}
+
+// glDrawArrays had no wrapper before 2026-12-04, so no check applied to it.
+void DrawArrays(GLenum mode, GLint first, GLsizei count) {
+  if (!VertexStateOk(false, first, count, 0, nullptr)) return;
+  struct OffRestore { ~OffRestore() { RestoreOffForDraw(); } } off_restore;
+  NoteDraw();
+  static auto real = reinterpret_cast<void (*)(GLenum, GLint, GLsizei)>(Real("glDrawArrays"));
+  if (real) real(mode, first, count);
 }
 
 // The same argument for textures. A GLES-only format is an enum desktop GL
@@ -1241,6 +1182,7 @@ void DeleteBuffers(GLsizei n, const GLuint* ids) {
   for (GLsizei k = 0; ids && k < n; ++k) {
     const GLuint id = ids[k];
     if (!id) continue;
+    g_element_data.erase(id);
     if (g_bound_array == id) g_bound_array = 0;
     if (g_bound_element == id) g_bound_element = 0;
     if (KeepAttachedOn() && AttributeReads(id)) {
@@ -1255,6 +1197,7 @@ void DeleteBuffers(GLsizei n, const GLuint* ids) {
         if (static_cast<GLuint>(cur) == id) bind(0x8893, 0);
       }
       g_deferred_delete.push_back(id);
+      ++g_check.buffers_kept;
       static long kept = 0;
       if (++kept <= 3 || (kept & (kept - 1)) == 0)
         fprintf(stderr, "[gl] buffer %u kept after delete: an attribute still reads from it (%ld so far)\n", id,
@@ -1295,6 +1238,7 @@ void BufferData(GLenum target, intptr_t size, const void* data, GLenum use) {
   g_buf_data.fetch_add(1, std::memory_order_relaxed);
   g_buf_data_bytes.fetch_add(size, std::memory_order_relaxed);
   if (target == 0x8892) NoteBufferFill("glBufferData", size);
+  if (target == 0x8893) NoteElementData(0, size, data, true);
 }
 
 void BufferSubData(GLenum target, intptr_t at, intptr_t size,
@@ -1305,6 +1249,7 @@ void BufferSubData(GLenum target, intptr_t at, intptr_t size,
   g_buf_sub.fetch_add(1, std::memory_order_relaxed);
   g_buf_sub_bytes.fetch_add(size, std::memory_order_relaxed);
   if (target == 0x8892) NoteBufferFill("glBufferSubData", size);
+  if (target == 0x8893) NoteElementData(at, size, data, false);
 }
 
 // The other half of a sprite's colour. The shader multiplies the texture by
@@ -1609,6 +1554,8 @@ uint64_t ShimResolveGL(const char* name) {
     return reinterpret_cast<uint64_t>(&LinkProgram);
   if (strcmp(name, "glDrawElements") == 0)
     return reinterpret_cast<uint64_t>(&DrawElements);
+  if (strcmp(name, "glDrawArrays") == 0)
+    return reinterpret_cast<uint64_t>(&DrawArrays);
   if (strcmp(name, "glTexImage2D") == 0)
     return reinterpret_cast<uint64_t>(&TexImage2D);
   if (strcmp(name, "glTexSubImage2D") == 0)
@@ -1648,6 +1595,15 @@ uint64_t ShimResolveGL(const char* name) {
   (void)name;
   return 0;
 #endif
+}
+
+void ShimGlDrawCheckReport() {
+  fprintf(stderr,
+          "[gl] draw check: %ld draws (%ld through glDrawArrays), skipped %ld (index %ld, offset %ld, memory %ld), "
+          "attributes switched off %ld, range unknown %ld, buffers kept %ld\n",
+          g_check.draws, g_check.arrays, g_check.skipped_index + g_check.skipped_offset + g_check.skipped_memory,
+          g_check.skipped_index, g_check.skipped_offset, g_check.skipped_memory, g_check.switched_off,
+          g_check.range_unknown, g_check.buffers_kept);
 }
 
 }  // namespace arc

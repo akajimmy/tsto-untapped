@@ -5912,6 +5912,7 @@ int main(int argc, char** argv) {
     // running and merely quiet -- which sent a whole investigation after the
     // wrong thing.
     if (getenv("ARC_HOOK_REPORT")) game::pc::ReportHooks(stderr);
+    arc::ShimGlDrawCheckReport();
     printf("\nstopped after %ld frames: %s\n", frames,
            faulted ? "a call into the guest faulted"
            : !alive ? "a step failed"

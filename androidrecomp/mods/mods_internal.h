@@ -33,7 +33,7 @@ void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();
 void InstallIndicators();
-// indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (ARC_SRC_INDICATORS=1, or check).
+// indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).
 // True when it ran the step; false when the caller must run the game's own.
 bool IndicatorStepSource(game::Hooked& h);
 void InstallTown();

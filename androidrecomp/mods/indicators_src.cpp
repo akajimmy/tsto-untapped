@@ -5,7 +5,8 @@
 // Written from the function's 858 instructions and Ghidra's decompile (_deps\decomp\indicators and indicators1).
 // Float arithmetic is kept in the game's order, one operation at a time, so the results are the same bits.
 //
-// ARC_SRC_INDICATORS: unset or 0, the game's own function runs. 1, this one runs instead. check, both run on every
+// ARC_SRC_INDICATORS: unset or 1, this runs in place of the game's function (the default since 2026-12-05). 0, the
+// game's own function runs. check, both run on every
 // call and every byte of the item they leave is compared (see CheckedStep); differences go to the log.
 //
 // What one step does, in order:
@@ -677,7 +678,7 @@ int g_mode = -1;  // 0 the game's function, 1 the rewrite, 2 check
 bool IndicatorStepSource(Hooked& h) {
   if (g_mode < 0) {
     const char* v = Setting("ARC_SRC_INDICATORS");
-    g_mode = !v ? 0 : *v == '1' ? 1 : *v == 'c' ? 2 : 0;
+    g_mode = !v ? 1 : *v == '0' ? 0 : *v == 'c' ? 2 : 1;
     if (g_mode) Log("[indicators-src] the indicator step 0x12a10f4 runs %s\n", g_mode == 1 ? "from source" : "checked: source, then the game's, compared");
   }
   if (g_mode == 0) return false;

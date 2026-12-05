@@ -223,6 +223,14 @@ Sound engine, volumes, music.
 
 The graphics shim, draw calls, buffers, sprites.
 
+- **The vertex-state check: one rule for every draw (2026-12-04 night, runtime\shim_gl.cpp VertexStateOk; confirmed in the regression set, runs regress-vcheck1 and regress-vcheck2; in build-opt, not promoted)**: review item 1. Every draw, from glDrawElements and from glDrawArrays, passes one check. Each enabled attribute needs a source the driver can read: a buffer (kept alive while an attribute reads from it, see "Buffers deleted while still attached"), or client memory readable up to the highest vertex the draw uses. A client pointer below 0x10000, null included, is an offset left without its buffer. When an attribute fails: if the current program does not read it, it is switched off for that draw and back on afterwards; if the program reads it, the draw is skipped. An index pointer below 0x10000 with no element buffer bound skips the draw.
+  - What it replaced: three separate checks (offset with no buffer, read past readable memory, unused attribute), the driver-query variant (ARC_GL_QUERY_STATE, gone) and the padding experiment (ARC_GL_PAD_OVERREAD, gone; its effect was never seen).
+  - Gaps it closed: glDrawArrays had no wrapper, so no check ran on it (measured: 4,400 to 10,700 such draws in a 1,600-frame run, none flagged); a null pointer was exempt; client attributes were not checked when the indices came from an element buffer (the shim now keeps a copy of every element buffer's contents, so the highest index is known).
+  - Still not checked: whether a buffer is long enough for the draw (the shim does not track array buffer sizes).
+  - A draw with a count of 0 goes straight to the driver. That is the Home Whale's empty mesh, which used to be skipped about once a frame; skipped draws are now 0 in every regression run.
+  - Totals: one line at exit, "[gl] draw check: N draws (N through glDrawArrays), skipped N (index N, offset N, memory N), attributes switched off N, range unknown N, buffers kept N". Seen: 600,000 to 790,000 draws a run, 7 to 19,301 attributes switched off (the whale town the most), 3 to 7 buffers kept, range unknown 0.
+  - Switches kept: ARC_GL_UNUSED_ATTRIB=skip (skip instead of switching off; the whale-popout case fails with it, 19,456 skipped), ARC_GL_CHECK_CLIENT=0 (no readable-memory test), ARC_GL_KEEP_ATTACHED=0 (buffers deleted at once; the squidport-water case fails with it, buffers kept 0).
+
 *Below, unless an entry says otherwise: confirmed.*
 
 - The game draws about 270 times a frame from client-side arrays. The GL shim tracks buffer bindings and attribute pointers itself (no glGet per draw) and must mirror GL's rules: deleting a buffer detaches it from attributes still reading it. Missing that crashed nvoglv64.dll on a Daily Challenges "Go to" (an attribute offset 0xc read as an address).

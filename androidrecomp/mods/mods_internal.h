@@ -36,6 +36,13 @@ void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).
 // True when it ran the step; false when the caller must run the game's own.
 bool IndicatorStepSource(game::Hooked& h);
+// culling_src.cpp: the game's culling routines 0x71b8f0, 0x10544e4, 0x11dac8c from readable source (the default;
+// ARC_SRC_CULL=0 the game's own, check both). Each is true when it did the work, false when the caller must run
+// the game's own.
+bool CullDiagonalSource();
+bool CullOnScreenSource(game::Hooked& h, bool always_yes);
+bool CullBuildingSource(game::Hooked& h);
+void CullSourceReport();
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)

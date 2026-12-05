@@ -240,7 +240,8 @@ void RecacheDiagonal(float z, long frame) {
     return r >= 1.f && r <= 10.f ? r : 2.f;
   }();
   static float last_raw = 0;
-  if (!Call(0x71b8f0).ok) return;
+  detail::CullSourceReport();
+  if (!detail::CullDiagonalSource() && !Call(0x71b8f0).ok) return;  // from source (culling_src.cpp) or the game's own
   const float raw = Ref<float>(At(0x1adfb88));
   Ref<float>(At(0x1adfb88)) = raw * range * range;
   if (last_raw <= 0 || std::fabs(raw - last_raw) > last_raw * 0.01f) {
@@ -257,7 +258,7 @@ void RecacheDiagonal(float z, long frame) {
 // Logs the first such hides and a count, so a session that still shows pop-outs says whether this check did it.
 void BuildingCullHook(Hooked& h) {
   const uint64_t b = h.X(0);
-  h.Original();
+  if (!detail::CullBuildingSource(h)) h.Original();  // from source (culling_src.cpp) or the game's own
   if (!b || !Readable(b + 0x26c, 4)) return;
   const float d2 = Get<float>(b + 0x26c), lim = Ref<float>(At(0x1adfb88));
   // ARC_CULL_TRACE=1 (tests): every change of a building's distance verdict, with the numbers.
@@ -332,7 +333,8 @@ void RaiseAtlasLimits() {
 // see RecacheDiagonal) stays drawn. ARC_WIDE_CULL=0 gives the game's own test back.
 void WideCullHook(Hooked& h) {
   static const bool on = !SettingOff("ARC_WIDE_CULL");
-  h.Original();
+  // From source (culling_src.cpp), which does not project anything when the answer is yes anyway, or the game's.
+  if (!detail::CullOnScreenSource(h, on)) h.Original();
   if (!on || (h.X(0) & 1)) return;
   h.SetX(0, 1);
   static long overruled = 0;

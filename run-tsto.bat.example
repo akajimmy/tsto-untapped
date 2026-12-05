@@ -68,6 +68,11 @@ set ARC_PREF_MHClientVersion=4.69.0
 set ARC_PREF_ServerAPIVersion=1.0.0
 set ARC_PREF_Region=US
 set ARC_PREF_SubPlatform=android
+rem SellId (2026-12-04): the game keeps a shop item only if it has a product id for this store id, read once
+rem through getSharedPreference("SellId"). Unanswered, every item was dropped (the loader 0xd95c1c), and the
+rem product lookup then ran with an empty list and read past it: the fault ARC_JNI_ABSENT was added to hide.
+rem The same value as ARC_JNI_getSellId above; the real app has it in its init text.
+set ARC_PREF_SellId=857120
 
 rem How long to wait before retrying a request. Unanswered this reads as zero,
 rem and the title retries with no delay at all: about a thousand requests a

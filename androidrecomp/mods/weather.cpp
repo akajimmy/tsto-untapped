@@ -7,9 +7,12 @@
 // next heap block -- in about half of runs a parsed HUD layout command, which crashes the HUD's next layout. A phone
 // at a larger zoom-out would hit the same bug. The fix runs before the update: the same grid query, and the node's
 // own grow routine (0x115976c, appends zeroed positions, the one the creating code uses) when the grid has more
-// cells than the vector. Hooks on the update's vtable entries (PrecipitationInstance method 40,
-// TimedPrecipitationInstance methods 34, 40, 46 and its state setter 0x10cf410, which call it directly).
-// ARC_WEATHER_FIX=0 turns it off.
+// cells than the vector. ARC_WEATHER_FIX=0 turns it off.
+//
+// Since 2026-12-05 both game functions run from source (weather_src.cpp; ARC_SRC_WEATHER=0 gives the game's own
+// back, check compares them), and the source update grows the node itself. One hook on the update covers every
+// caller: 0x10cd3ac is in tools\direct_hooks.txt, so the four TimedPrecipitationInstance routines that call it
+// directly (0x10cf36c, 0x10cf410, 0x10cf580, 0x10cf5f0) no longer need hooks of their own.
 
 #include "game.h"
 #include "mods_internal.h"
@@ -23,6 +26,7 @@ namespace {
 uint64_t GridAtZoom(uint64_t tile);
 
 void WeatherGridHook(Hooked& h) {
+  if (detail::WeatherUpdateSource(h, GridAtZoom)) return;  // from source; else grow here, then the game's own
   const uint64_t inst = h.X(0);
   const uint64_t vt = Ptr(inst);
   const uint64_t get_node = Ptr(vt ? vt + 0xc0 : 0);  // the instance's sprite node (0xfb3774: inst +0x50)
@@ -101,11 +105,11 @@ uint64_t WidenForZoom(uint64_t tile, uint64_t grid) {
 }
 
 // What the node is grown for (WeatherGridHook) and what the game's callers get (GridForZoomHook) must be the same.
-uint64_t GridAtZoom(uint64_t tile) { return WidenForZoom(tile, Call(0x10cd2e0, {tile}).x0); }
+uint64_t GridAtZoom(uint64_t tile) { return WidenForZoom(tile, detail::WeatherGridValue(tile)); }
 
 void GridForZoomHook(Hooked& h) {
   const uint64_t tile = h.X(0);
-  h.Original();
+  if (!detail::WeatherGridSource(h)) h.Original();  // from source (weather_src.cpp) or the game's own
   h.SetX(0, WidenForZoom(tile, h.X(0)));
 }
 
@@ -115,9 +119,8 @@ namespace detail {
 
 void InstallWeather() {
   if (SettingOff("ARC_WEATHER_FIX")) return;  // the zoom grid needs the node growth, so it goes with it
-  for (const uint64_t at : {0x10cd3acull, 0x10cf5f0ull, 0x10cf36cull, 0x10cf580ull, 0x10cf410ull})
-    Hook(at, WeatherGridHook);
-  if (ZoomGridOn()) Hook(0x10cd2e0, GridForZoomHook);
+  Hook(0x10cd3ac, WeatherGridHook);
+  Hook(0x10cd2e0, GridForZoomHook);  // also with the zoom grid off: the function itself runs from source
 }
 
 }  // namespace detail

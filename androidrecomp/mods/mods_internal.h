@@ -43,6 +43,11 @@ bool CullDiagonalSource();
 bool CullOnScreenSource(game::Hooked& h, bool always_yes);
 bool CullBuildingSource(game::Hooked& h);
 void CullSourceReport();
+// weather_src.cpp: the weather grid routines 0x10cd2e0, 0x10cd3ac from readable source (the default;
+// ARC_SRC_WEATHER=0 the game's own, check both). The two Source calls are true when they did the work.
+uint64_t WeatherGridValue(uint64_t tile);  // the game's grid for a tile, before the port's zoom widening
+bool WeatherGridSource(game::Hooked& h);
+bool WeatherUpdateSource(game::Hooked& h, uint64_t (*grid_for)(uint64_t tile));
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)

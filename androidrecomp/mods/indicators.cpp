@@ -140,7 +140,7 @@ void ScaleItem(uint64_t item, float s) {
 // 0x12a9f08 and from three other places (0x12a03fc, 0x12a1f04, 0x12aad34).
 void PlaceHook(Hooked& h) {
   const uint64_t item = h.X(1);
-  h.Original();
+  if (!detail::IndicatorStepSource(h)) h.Original();
   const bool on = !SettingOff("ARC_INDICATOR_SCALE");  // live: the F1 panel's Keep Icons in Proportion
   const float s = IndicatorScale(!on, nullptr);
   if (s >= 0) ScaleItem(item, s);

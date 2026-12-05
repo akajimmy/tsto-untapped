@@ -33,6 +33,9 @@ void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();
 void InstallIndicators();
+// indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (ARC_SRC_INDICATORS=1, or check).
+// True when it ran the step; false when the caller must run the game's own.
+bool IndicatorStepSource(game::Hooked& h);
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)

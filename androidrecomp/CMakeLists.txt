@@ -125,7 +125,7 @@ if(ARC_LIFTED_DIR)
   # mods/ (local, 2026-12-02): the game mods, which reach the game only through mods/game.h; game_pc.cpp is the
   # PC port's implementation of it. arc_boot.cpp includes them by relative path: an include directory added to the
   # target would change the compile command of every lifted unit and rebuild them all.
-  set(ARC_MODS_SOURCES mods/game_pc.cpp mods/mods.cpp mods/store.cpp mods/store_src.cpp mods/camera.cpp mods/indicators.cpp
+  set(ARC_MODS_SOURCES mods/game_pc.cpp mods/mods.cpp mods/store.cpp mods/store_src.cpp mods/camera.cpp mods/indicators.cpp mods/indicators_src.cpp
                        mods/weather.cpp mods/town.cpp mods/title.cpp mods/tap.cpp)
   add_executable(arc_boot tools/arc_boot.cpp ${ARC_MODS_SOURCES} ${ARC_LIFTED_SOURCES})
   target_include_directories(arc_boot PRIVATE runtime "${ARC_LIFTED_DIR}")

@@ -5968,7 +5968,9 @@ int main(int argc, char** argv) {
       }
       fflush(stdout);
       fflush(stderr);
-      return 2;
+      // Leave without the C runtime's shutdown: the game's threads are still running, and one faulted while
+      // main's return was tearing the process down (run rg-fault-exit, 2026-12-04; its report cut into the log).
+      _exit(2);
     }
   }
   return 0;

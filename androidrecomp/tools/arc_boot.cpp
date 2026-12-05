@@ -626,6 +626,17 @@ void QuitYesOverride(Arm64Ctx* c, uint64_t target) {
   g_quit_requested = true;
 }
 
+// The same question asked from an error screen of the front end (2026-12-05). Back there (0x9db1a0 ->
+// 0x12313b0 -> 0x9d2e80, the front end's ErrorState_Error) builds a second Quit Game dialog whose YES callback
+// is 0x9d2a1c and NO is 0x9d2bb0. 0x9d2a1c looks its state up again and then jumps straight to 0x9dc3fc, a
+// branch inside the generated code that the override above never sees (tools\check_hooks.py flagged it), so
+// the answer was recorded and the window stayed. PopupManager calls 0x9d2a1c through a pointer, like the other.
+void QuitYesOnErrorOverride(Arm64Ctx* c, uint64_t target) {
+  arc_call_original(c, target);
+  fprintf(stderr, "[quit] YES in the Quit Game dialog of an error screen (0x9d2a1c): leaving\n");
+  g_quit_requested = true;
+}
+
 // The game's own HTTPS traffic, summarised (local, 2026-12-01; ARC_TLS_TRACE=1). The town download and the other
 // Mayhem requests go through the game's lifted curl and OpenSSL, which Nimble's log never shows; the socket trace
 // only sees ciphertext. SSL_write (0x151c20c) and SSL_read (0x151bc94) are reached through pointers, so overrides
@@ -2518,6 +2529,7 @@ int main(int argc, char** argv) {
       const char* e = getenv("ARC_SCISSOR_FIX");
       if (!(e && *e == '0')) HostOverride(ctx.image_base, 0x1461558, ScissorOverride);
       HostOverride(ctx.image_base, 0x9dc3fc, QuitYesOverride);
+      HostOverride(ctx.image_base, 0x9d2a1c, QuitYesOnErrorOverride);
       // Stop here rather than run with a hook that cannot fire (exit code 3).
       if (!hooks_checked() && !getenv("ARC_ANY_LIBRARY")) {
         fprintf(stderr, "[boot] SELF-CHECK FAILED: not starting. (ARC_ANY_LIBRARY=1 starts anyway.)\n");

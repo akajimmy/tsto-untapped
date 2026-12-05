@@ -15,6 +15,11 @@ namespace mods {
 // reads its own settings here (see the mod's file for its ARC_ names).
 void Install();
 
+// The version pin (2026-12-04). Every address in the mods, in the host's overrides and in CODE-MAP belongs to one
+// build of the game library. Given the SHA-256 of the library file (lower-case hex): the name of the known copy
+// it is, or nullptr for a file the mods were not written for.
+const char* KnownLibrary(const char* sha256_hex);
+
 // What the host collected for this frame.
 struct FrameIn {
   long frame = 0;          // frames drawn since start

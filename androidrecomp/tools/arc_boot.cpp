@@ -37,6 +37,7 @@
 #include <tlhelp32.h>
 #include <malloc.h>
 #include <dbghelp.h>
+#include <bcrypt.h>
 #endif
 
 #include "arm64_context.h"
@@ -520,6 +521,7 @@ std::atomic<long> g_frames_done{0};
 extern "C" {
 typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
 void arc_register_override(uint64_t address, ArcOverrideFn fn);
+int arc_lifted_function(uint64_t target);  // generated\dispatch.c
 void arc_call_original(Arm64Ctx* c, uint64_t target);
 }
 
@@ -1608,6 +1610,49 @@ void OnInvalidParameter(const wchar_t* expr, const wchar_t* fn,
 }
 #endif
 
+#if defined(_WIN32)
+// SHA-256 of a file as lower-case hex, empty when it cannot be read (version pin, local 2026-12-04).
+static std::string FileSha256(const std::string& path) {
+  std::string hex;
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return hex;
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_HASH_HANDLE h = nullptr;
+  unsigned char digest[32];
+  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+      BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0) {
+    std::vector<unsigned char> buf(1 << 20);
+    bool ok = true;
+    for (size_t n; ok && (n = fread(buf.data(), 1, buf.size(), f)) > 0;)
+      ok = BCryptHashData(h, buf.data(), static_cast<ULONG>(n), 0) == 0;
+    if (ok && !ferror(f) && BCryptFinishHash(h, digest, sizeof(digest), 0) == 0) {
+      char two[3];
+      for (unsigned char b : digest) {
+        snprintf(two, sizeof(two), "%02x", b);
+        hex += two;
+      }
+    }
+  }
+  if (h) BCryptDestroyHash(h);
+  if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+  fclose(f);
+  return hex;
+}
+#endif
+
+// A host override at a fixed address (start-up self-check, local 2026-12-04): refused and counted when the address
+// is not a function start in the generated code, where it would never run.
+static int g_host_override_errors = 0;
+static void HostOverride(uint64_t image_base, uint64_t offset, ArcOverrideFn fn) {
+  if (!arc_lifted_function(image_base + offset)) {
+    fprintf(stderr, "[boot] OVERRIDE ERROR: +%#llx is not the start of a function in the generated code\n",
+            static_cast<unsigned long long>(offset));
+    ++g_host_override_errors;
+    return;
+  }
+  arc_register_override(image_base + offset, fn);
+}
+
 int main(int argc, char** argv) {
   // Unbuffered: this program runs code that can abort the process, and
   // block-buffered output redirected to a file dies with it -- which turns a
@@ -1814,6 +1859,25 @@ int main(int argc, char** argv) {
     return 1;
   }
   arc::ShimRegisterImage(&g_image);
+#if defined(_WIN32)
+  // The version pin (local, 2026-12-04): the generated code, the mods and the host's overrides are all for one build
+  // of the library. A different file used to load and run with every hook on the wrong function. Exit code 3;
+  // ARC_ANY_LIBRARY=1 runs it anyway (for bringing up a new game version).
+  {
+    const std::string sha = FileSha256(path.string());
+    const char* known = sha.empty() ? nullptr : mods::KnownLibrary(sha.c_str());
+    fprintf(stderr, "[boot] library %s sha256 %s: %s\n", path.string().c_str(), sha.empty() ? "(unreadable)" : sha.c_str(),
+            known ? known : "NOT a library this build was made for");
+    if (!known) {
+      if (!getenv("ARC_ANY_LIBRARY")) {
+        fprintf(stderr, "[boot] VERSION PIN: this is not the game library this build was made for; its hooks and "
+                        "addresses would be wrong. Not starting. (ARC_ANY_LIBRARY=1 starts anyway.)\n");
+        return 3;
+      }
+      fprintf(stderr, "[boot] VERSION PIN: unknown library accepted because ARC_ANY_LIBRARY is set\n");
+    }
+  }
+#endif
   AnnounceImage(path.filename().string(),
                 reinterpret_cast<uint64_t>(g_image.base()), g_image.span(),
                 &g_image);
@@ -2445,13 +2509,23 @@ int main(int argc, char** argv) {
                      return c.rc == 0;
                    });
     mods::Install();
+    auto hooks_checked = [&]() {
+      const int bad = game::pc::HookErrors() + g_host_override_errors;
+      fprintf(stderr, "[boot] self-check: %d mod hooks installed, %d hook or override errors\n", game::pc::HookCount(), bad);
+      return bad == 0;
+    };
     {
       const char* e = getenv("ARC_SCISSOR_FIX");
-      if (!(e && *e == '0')) arc_register_override(ctx.image_base + 0x1461558, ScissorOverride);
-      arc_register_override(ctx.image_base + 0x9dc3fc, QuitYesOverride);
+      if (!(e && *e == '0')) HostOverride(ctx.image_base, 0x1461558, ScissorOverride);
+      HostOverride(ctx.image_base, 0x9dc3fc, QuitYesOverride);
+      // Stop here rather than run with a hook that cannot fire (exit code 3).
+      if (!hooks_checked() && !getenv("ARC_ANY_LIBRARY")) {
+        fprintf(stderr, "[boot] SELF-CHECK FAILED: not starting. (ARC_ANY_LIBRARY=1 starts anyway.)\n");
+        return 3;
+      }
       if (const char* t = getenv("ARC_TLS_TRACE"); t && *t && *t != '0') {
-        arc_register_override(ctx.image_base + 0x151c20c, SslWriteOverride);
-        arc_register_override(ctx.image_base + 0x151bc94, SslReadOverride);
+        HostOverride(ctx.image_base, 0x151c20c, SslWriteOverride);
+        HostOverride(ctx.image_base, 0x151bc94, SslReadOverride);
       }
       // ARC_TRACE_OVR=OFFSET,... (test tooling, 2026-12-02): log each call of these guest functions (x0 to x6 in,
       // x0 out, and the text x0 points to when it is readable) through an override. ARC_WATCH misses repeat
@@ -5837,6 +5911,7 @@ int main(int argc, char** argv) {
     // that quit after eight seconds look exactly like one that was still
     // running and merely quiet -- which sent a whole investigation after the
     // wrong thing.
+    if (getenv("ARC_HOOK_REPORT")) game::pc::ReportHooks(stderr);
     printf("\nstopped after %ld frames: %s\n", frames,
            faulted ? "a call into the guest faulted"
            : !alive ? "a step failed"

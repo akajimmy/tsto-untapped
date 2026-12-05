@@ -2862,6 +2862,25 @@ static void arc_dispatch_lifted(Arm64Ctx* c, uint64_t target) {
   slot->fn = 0;
   arc_dispatch_miss(c, target);
 }
+
+// 1 when target is the start of a function in the generated code. For the start-up check of hook addresses
+// (local, 2026-12-04): a hook on an address that is not a function start never runs.
+int arc_lifted_function(uint64_t target) {
+  for (size_t im = 0; im < ARC_IMAGE_COUNT; ++im) {
+    const uint64_t base = arc_image_bases[im];
+    if (!base || target < base || target >= base + g_spans[im]) continue;
+    const uint64_t off = target - base;
+    const ArcEntry* items = kTables[im].items;
+    size_t lo = 0, hi = kTables[im].count;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (items[mid].offset < off) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < kTables[im].count && items[lo].offset == off;
+  }
+  return 0;
+}
 """)
 
     for fh in handles:

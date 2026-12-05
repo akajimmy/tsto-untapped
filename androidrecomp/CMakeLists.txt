@@ -41,7 +41,7 @@ if(UNIX AND NOT APPLE)
 endif()
 if(WIN32)
   # xaudio2 + ole32: the OpenAL implementation in shim_audio.cpp (local, 2026-11-30).
-  target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32)
+  target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32 bcrypt)
   # Media Foundation: cutscene video decoding in video.cpp (local, 2026-12-02).
   target_link_libraries(androidrecomp PUBLIC mfplat mfreadwrite mfuuid)
   # GDI+: the F1 settings panel's card (settings_panel.cpp, local, 2026-12-03).

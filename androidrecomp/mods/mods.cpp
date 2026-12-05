@@ -12,6 +12,8 @@
 
 #include "mods.h"
 
+#include <cstring>
+
 #include "game.h"
 #include "mods_internal.h"
 
@@ -34,6 +36,20 @@ uint64_t Menu(uint64_t mgr, int id) {
 bool Showing(uint64_t menu) { return menu && Get<uint8_t>(menu + 0xa5) != 0; }
 
 }  // namespace detail
+
+const char* KnownLibrary(const char* sha256_hex) {
+  // libscorpio.so of The Simpsons: Tapped Out 4.70.5 (Project Springfield's APK), arm64-v8a. The two copies differ
+  // in 42 bytes at file offset 0x373234: the content address, which the host rewrites in memory anyway
+  // (ARC_CONTENT_URL). A new game version means: re-lift, re-check every address, then add its hash here.
+  static const struct { const char* sha; const char* name; } kKnown[] = {
+      {"162772cd6ec9d6e9ac1bc55995c357888d918d21e80541b0ecde470b4132cf64", "4.70.5 as shipped (lib-shipped)"},
+      {"ae7c33fa363f0ca4fa85fd6cc60560f2b1a46386dce2492d3fa8a0da713c648e",
+       "4.70.5 with the content address set to the local server (work\\lib)"},
+  };
+  for (const auto& k : kKnown)
+    if (strcmp(k.sha, sha256_hex) == 0) return k.name;
+  return nullptr;
+}
 
 void Install() {
   detail::InstallWeather();

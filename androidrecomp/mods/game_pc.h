@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 
 #include "game.h"
@@ -23,5 +24,12 @@ void Bind(uint64_t image_base, bool (*readable)(const void* at, size_t n), Frame
 // For the host's FrameCaller: put a call's arguments into a context, and read its results back.
 void FillRegs(Arm64Ctx* c, const Regs& regs);
 void TakeResult(const Arm64Ctx* c, Result* out);
+
+// Start-up self-check (2026-12-04). Hook refuses an address that is not a function start in the generated code
+// and a second hook on one address; HookErrors is how many it refused. ReportHooks lists how often each hook
+// ran (ARC_HOOK_REPORT=1 prints it at exit).
+int HookCount();
+int HookErrors();
+void ReportHooks(FILE* out);
 
 }  // namespace game::pc

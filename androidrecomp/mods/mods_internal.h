@@ -32,6 +32,8 @@ void InstallWeather();
 // drops_src.cpp: the reward drop 0x12ad758 from readable source (the default; ARC_SRC_DROPS=0 the game's own,
 // check compares a dry run with the game's).
 void InstallDrops();
+// landing_src.cpp: what a collected reward piece does, 0xfe7c64, from readable source (ARC_SRC_LANDING).
+void InstallLanding();
 void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();

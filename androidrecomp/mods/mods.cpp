@@ -54,6 +54,7 @@ const char* KnownLibrary(const char* sha256_hex) {
 void Install() {
   detail::InstallWeather();
   detail::InstallDrops();
+  detail::InstallLanding();
   detail::InstallStore();
   detail::InstallStoreSource();
   detail::InstallCamera();

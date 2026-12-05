@@ -4728,6 +4728,14 @@ int main(int argc, char** argv) {
               const int cy = from_icon ? static_cast<int>((ib.iy0 + ib.iy1) / 2) + dy
                                        : static_cast<int>((ib.hy0 + ib.hy1) / 2) + dy;
               if (cx < 0 || cy < 0 || cx >= window.width() || cy >= window.height()) continue;  // off screen
+              // With an offset the point must belong to this icon alone: which income icon comes first changes with
+              // the town's clock, and another icon's box under the point would take the click (2026-12-05).
+              bool shared = false;
+              for (const auto& other : ind)
+                if (offset && other.item != ib.item && other.drawn && cx >= other.hx0 - 60 && cx <= other.hx1 + 60 &&
+                    cy >= other.hy0 - 60 && cy <= other.hy1 + 60)
+                  shared = true;
+              if (shared) continue;
               ind_x = cx;
               ind_y = cy;
               fprintf(stderr, "[indicators] clicking type %d item %#llx at %d,%d\n", ib.type,

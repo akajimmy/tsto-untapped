@@ -90,8 +90,9 @@ if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }
 # New game scripts from the server (2026-12-04, Nick: "can we accomodate that automatically going forward and/or
-# can we throw up a warning when it does"). The server sometimes sends a new gamescripts revision, downloaded during
-# one session and used from the next; the overlays only carried the revisions there were when they were built, so
+# can we throw up a warning when it does"). The server sometimes sends a new gamescripts revision; the game uses it
+# in the session that downloads it (seen 2026-12-05; the game does the same step itself then, through
+# ARC_OVERLAY_REFRESH_CMD below). The overlays only carried the revisions there were when they were built, so
 # the game read the plain scripts again: winter back, no zoom bar art, no store sort button. Before each start the
 # overlays get a modded copy of any revision they lack (tools\mod_scripts.py --new-scripts-only adds, never
 # removes). If that fails, a message box says so before the game starts.
@@ -129,6 +130,14 @@ if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overla
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.
 if ($settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes" -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {
     $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay-nowinter"
+}
+# New game scripts that arrive while the game runs (2026-12-05, Nick: "it reverted to winter again"): the game
+# runs this same step itself, before it reads a scripts revision the overlay lacks, and waits for it (about 10
+# seconds on the loading screen, once per revision). Output: _mod_update_live.log.
+if ($envs.ARC_ASSET_OVERLAY) {
+    $liveFlags = if ($envs.ARC_ASSET_OVERLAY -like "*overlay-nowinter") { "--store-settings --no-winter" } else { "--store-settings" }
+    $envs.ARC_OVERLAY_REFRESH_CMD = "py -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
+    $envs.ARC_OVERLAY_REFRESH_LOG = "$T\_mod_update_live.log"
 }
 
 Write-Host "Server profile: $($p.Name) ($Profile)"

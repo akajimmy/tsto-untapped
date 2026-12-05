@@ -17,11 +17,13 @@
 // through this file.
 
 #include <cctype>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <random>
 #include <set>
@@ -154,11 +156,141 @@ void TraceFile(const char* what, const char* path, bool found) {
 // otherwise reaches the Windows CRT unchanged and names nothing. Added for the game's own curl/OpenSSL, whose
 // trust store is Android's /system/etc/security/cacerts (hashed PEM files); without it every https peer fails
 // verification. Returns the path to use: the mapped one in a thread-local buffer, or the original.
+// New game scripts in the session that downloads them (local, 2026-12-05). The server sometimes sends a new scripts
+// package, dlc\Main\gamescripts-rNNN (file 0 its index, file 1 the archive), and the game reads it in the same
+// session. The overlay only has the revisions there were when the launcher last ran, so the game ran on the plain
+// scripts until a restart: winter back, no script mods (Nick, 2026-12-05, "it reverted to winter again").
+// ARC_OVERLAY_REFRESH_CMD is the launcher's own command that adds a modded copy of every revision the overlay lacks
+// (tools\mod_scripts.py --new-scripts-only: it only adds a folder, built aside and moved in whole). When the game
+// opens file 0 or 1 of such a revision for reading, and both files are there, the command is run first and the
+// game waits for it; the open then goes to the modded copy. A package still being downloaded makes the command fail
+// (it checks the index and the archive); it is tried again at a later read, three times at most.
+// What the game does with a package it downloads (test run refresh-a, file trace): the zip goes to DOWNLOADCACHE,
+// files 0 and 1 are written from it, then file 0 is read once and compared with the server's index, then the
+// archive (file 1) is opened and file 0 read again. A modded file 0 at that first read fails the comparison and
+// the game downloads the package again (the first version of this did that, and the second unzip was written
+// into the overlay over the modded copy). So: a write is never redirected to the overlay; after a write to a
+// package, everything up to and including the next read of its file 0 gets the game's own files; the command
+// runs at the read after that.
+// rel is the path below the asset root. True, with the revision's folder in *folder, for file 0 or 1 of a scripts
+// package.
+bool ScriptsPackageFile(const char* rel, std::string* folder) {
+  static const char kPrefix[] = "/dlc/main/gamescripts-r";
+  size_t i = 0;
+  for (; kPrefix[i]; ++i) {
+    char c = rel[i];
+    if (c == '\\') c = '/';
+    if (tolower(static_cast<unsigned char>(c)) != kPrefix[i]) return false;
+  }
+  size_t j = i;
+  while (isdigit(static_cast<unsigned char>(rel[j]))) ++j;
+  if (j == i || (rel[j] != '/' && rel[j] != '\\')) return false;
+  const char* file = rel + j + 1;
+  if ((file[0] != '0' && file[0] != '1') || file[1] != 0) return false;
+  folder->assign(rel, j);
+  return true;
+}
+
+// Packages the game has written in this session and not yet verified (see above), by folder below the asset root.
+std::mutex g_written_mu;
+std::set<std::string> g_written;
+
+void NotePackageWritten(const std::string& folder) {
+  std::lock_guard<std::mutex> held(g_written_mu);
+  g_written.insert(folder);
+}
+
+// True while the package is between its download and the end of the game's check of it: the caller then uses the
+// game's own file. The read of file 0 that is the check ends that state.
+bool PackageBeingVerified(const std::string& folder, bool read_of_index) {
+  std::lock_guard<std::mutex> held(g_written_mu);
+  auto it = g_written.find(folder);
+  if (it == g_written.end()) return false;
+  if (read_of_index) {
+    g_written.erase(it);
+    fprintf(stderr, "[file] overlay: %s was downloaded in this session; its check reads the game's own file\n",
+            folder.c_str() + 1);
+  }
+  return true;
+}
+
+bool FileWithBytes(const std::string& path) {
+  struct stat st{};
+  return ::stat(path.c_str(), &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0;
+}
+
+bool PackageIn(const std::string& dir) { return FileWithBytes(dir + "/0") && FileWithBytes(dir + "/1"); }
+
+// Runs the launcher's command with no window and waits for it. Its output goes to ARC_OVERLAY_REFRESH_LOG.
+// Returns the exit code, or -1 when it could not be started or did not finish in three minutes.
+int RunRefreshCommand(const char* command) {
+#if defined(_WIN32)
+  SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+  const char* log = getenv("ARC_OVERLAY_REFRESH_LOG");
+  HANDLE out = CreateFileA(log && *log ? log : "NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+  STARTUPINFOA si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = in;
+  si.hStdOutput = out;
+  si.hStdError = out;
+  PROCESS_INFORMATION pi{};
+  std::string line(command);
+  int code = -1;
+  if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (WaitForSingleObject(pi.hProcess, 180000) == WAIT_OBJECT_0) {
+      DWORD exit_code = 0;
+      if (GetExitCodeProcess(pi.hProcess, &exit_code)) code = static_cast<int>(exit_code);
+    } else {
+      TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+  if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+  return code;
+#else
+  return system(command);
+#endif
+}
+
+// True when this call added the revision's modded copy to the overlay.
+bool AddScriptsToOverlay(const char* overlay, const char* root, const std::string& folder) {
+  static const char* const command = getenv("ARC_OVERLAY_REFRESH_CMD");
+  if (!command || !*command) return false;
+  static std::mutex mu;
+  static std::map<std::string, int> tries;
+  std::lock_guard<std::mutex> held(mu);
+  const std::string in_overlay = std::string(overlay) + folder;
+  if (PackageIn(in_overlay)) return false;                   // the usual case: one stat and out
+  if (!PackageIn(std::string(root) + folder)) return false;  // not downloaded yet
+  int& n = tries[folder];
+  if (n >= 3) return false;
+  ++n;
+  fprintf(stderr, "[file] overlay: new game scripts %s are not in the overlay; adding the mods to them, the game "
+                  "waits (try %d)\n", folder.c_str() + 1, n);
+  const auto t0 = std::chrono::steady_clock::now();
+  const int code = RunRefreshCommand(command);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  const bool added = PackageIn(in_overlay);
+  fprintf(stderr, "[file] overlay: %s after %.1f s (exit code %d)%s\n",
+          added ? "mods added to the new game scripts" : "the mods were NOT added to the new game scripts", seconds,
+          code, added ? "" : "; this session reads the plain scripts unless a later try works");
+  return added;
+}
+
 // Asset overlay (local, 2026-11-30, for mods): ARC_ASSET_OVERLAY=DIR. A file the game opens under the asset root
 // (ShimAssetRoot, work\assets) that also exists at the same relative path under DIR is opened from DIR instead --
 // e.g. a modded copy of the scripts package (tools\mod_scripts.py) without touching the game's own files, so the
 // stable build, which shares work\assets, only sees it when its launch sets the variable. Existence is cached.
-const char* OverlayPath(const char* path) {
+// use: kOpenRead / kOpenWrite for an open, kOther for stat, access and directory listing. A file opened for
+// writing is never redirected (2026-12-05): the overlay holds the mods' copies, and the game writing a package
+// it downloads again would replace one with the plain file.
+enum PathUse { kOther = 0, kOpenRead = 1, kOpenWrite = 2 };
+const char* OverlayPath(const char* path, int use) {
   static const char* const overlay = getenv("ARC_ASSET_OVERLAY");
   if (!overlay || !*overlay || !path) return path;
   const char* root = ShimAssetRoot();
@@ -173,7 +305,20 @@ const char* OverlayPath(const char* path) {
   if (root[n] != 0 || (path[n] != '/' && path[n] != '\\')) return path;
   static std::mutex mu;
   static std::map<std::string, std::string> cache;  // asset path -> overlay path, or "" for none
+  std::string scripts;
+  const bool package = ScriptsPackageFile(path + n, &scripts);
+  if (use == kOpenWrite) {
+    if (package) NotePackageWritten(scripts);
+    return path;
+  }
+  if (package && PackageBeingVerified(scripts, use == kOpenRead && path[strlen(path) - 1] == '0')) return path;
+  const bool added = package && use == kOpenRead && AddScriptsToOverlay(overlay, root, scripts);
   std::lock_guard<std::mutex> held(mu);
+  if (added) {
+    // Answers of "not in the overlay" are out of date for the new package. Only those are dropped: a caller
+    // on another thread may still hold the text of an entry that names an overlay file.
+    for (auto e = cache.begin(); e != cache.end();) e = e->second.empty() ? cache.erase(e) : std::next(e);
+  }
   auto it = cache.find(path);
   if (it == cache.end()) {
     std::string candidate = std::string(overlay) + (path + n);
@@ -187,9 +332,9 @@ const char* OverlayPath(const char* path) {
   return it->second.empty() ? path : it->second.c_str();
 }
 
-const char* MapGuestPath(const char* path) {
+const char* MapGuestPath(const char* path, int use = kOther) {
   static const char* const spec = getenv("ARC_PATH_MAP");
-  if (!spec || !path || path[0] != '/') return OverlayPath(path);
+  if (!spec || !path || path[0] != '/') return OverlayPath(path, use);
   thread_local std::string mapped;
   for (const char* p = spec; *p;) {
     const char* end = strchr(p, ';');
@@ -200,13 +345,13 @@ const char* MapGuestPath(const char* path) {
       if (!from.empty() && strncmp(path, from.c_str(), from.size()) == 0 &&
           (path[from.size()] == 0 || path[from.size()] == '/')) {
         mapped = item.substr(eq + 1) + (path + from.size());
-        return OverlayPath(mapped.c_str());
+        return OverlayPath(mapped.c_str(), use);
       }
     }
     if (!end) break;
     p = end + 1;
   }
-  return OverlayPath(path);
+  return OverlayPath(path, use);
 }
 
 // Which file a stream is, so that closing it can be traced by name.
@@ -335,7 +480,7 @@ FILE* Fopen(const char* path, const char* mode) {
     binary[n++] = *m;
   }
   if (!has_b) binary[n++] = 'b';
-  path = MapGuestPath(path);
+  path = MapGuestPath(path, binary[0] == 'r' && !strchr(binary, '+') ? kOpenRead : kOpenWrite);
   FILE* f = fopen(path, binary);
   TraceFile("fopen", path, f != nullptr);
   RememberOpen(f, path);
@@ -358,7 +503,7 @@ FILE* Freopen(const char* path, const char* mode, FILE* stream) {
 
 int Open(const char* path, int flags, ...) {
   if (IsRandomDevice(path)) return kRandomFd;
-  path = MapGuestPath(path);
+  path = MapGuestPath(path, (flags & 3) == 0 ? kOpenRead : kOpenWrite);  // O_RDONLY or not
 #if defined(_WIN32)
   const int fd = _open(path, TranslateOpenFlags(flags), _S_IREAD | _S_IWRITE);
 #else

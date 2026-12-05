@@ -56,6 +56,7 @@ void Install() {
   detail::InstallDrops();
   detail::InstallLanding();
   detail::InstallItems();
+  detail::InstallUpdate();
   detail::InstallStore();
   detail::InstallStoreSource();
   detail::InstallCamera();

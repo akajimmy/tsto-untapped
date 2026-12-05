@@ -43,6 +43,9 @@ void WatchItemCreation(ItemWatcher watcher);
 uint64_t ItemCreateOnOwner(uint64_t manager, uint64_t owner, uint64_t description);
 uint64_t ItemCreateAtPoint(uint64_t manager, uint64_t point, uint64_t description);
 void InstallItems();
+// update_src.cpp: the indicator manager's per-frame update 0x12a9f08, with its self-collect pass 0x12a9ce8 and the
+// floating text step 0x12aa578, from readable source (ARC_SRC_UPDATE).
+void InstallUpdate();
 void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();

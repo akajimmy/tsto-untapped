@@ -85,13 +85,15 @@ void Hooked::SetX(int i, uint64_t v) { Ctx(impl_)->x[i] = v; }
 float Hooked::S(int i) const { return Ctx(impl_)->q[i].f32[0]; }
 void Hooked::SetS(int i, float v) { arc_s_w(Ctx(impl_), static_cast<unsigned>(i), v); }
 double Hooked::D(int i) const { return Ctx(impl_)->q[i].f64[0]; }
-Result CallHooked(uint64_t offset, const Regs& regs) {
+Result CallHooked(uint64_t offset, const Regs& regs) { return CallHookedAt(g_base + offset, regs); }
+
+Result CallHookedAt(uint64_t address, const Regs& regs) {
   Arm64Ctx* const c = t_current;
-  if (!c) return CallAt(g_base + offset, regs);
+  if (!c) return CallAt(address, regs);
   Result out;
   Arm64Ctx t = *c;
   pc::FillRegs(&t, regs);
-  Dispatch(&t, g_base + offset);
+  Dispatch(&t, address);
   pc::TakeResult(&t, &out);
   out.ok = true;
   return out;

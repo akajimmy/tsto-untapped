@@ -6,7 +6,7 @@
 //   0x12a1f04  create at a point (manager, point, description): the item has no owner and starts at that point.
 //   0x12a0610  create (manager, description): the part both share. Whether the item may exist at all (the tutorial
 //              and the level's own table of item types), the item object, its place in the manager's lists, its
-//              flags, its size, whether it starts dimmed, its picture, and the layer it is drawn in.
+//              flags, how long it waits before it collects itself, whether it starts dimmed, its picture, and the layer it is drawn in.
 //   0x129f900  the item object itself: one of three sizes by type, with a random start angle.
 //
 // The two wrappers are the only callers of 0x12a0610 and 0x12a0610 is the only caller of 0x129f900 that matters here
@@ -104,9 +104,9 @@ constexpr uint64_t kDescKey = 0x08;       // -> the item's key, 0x1c bytes
 constexpr uint64_t kDescCarrier = 0x10;   // 0, or the object that says what collecting the item does
 constexpr uint64_t kDescPictureA = 0x18;  // for the picture builder
 constexpr uint64_t kDescNotDimmed = 0x20; // byte: the item never starts dimmed
-constexpr uint64_t kDescId = 0x24;        // int: with the type, picks the item's size
+constexpr uint64_t kDescId = 0x24;        // int: with the type, picks the item's wait
 constexpr uint64_t kDescFirst = 0x28;     // byte: the owner's first item of this kind (flag 0x10)
-constexpr uint64_t kDescScale = 0x2c;     // float: above 0, the item's size
+constexpr uint64_t kDescTimer = 0x2c;     // float: above 0, the item's wait in seconds
 constexpr uint64_t kDescPictureB = 0x30;  // for the picture builder
 constexpr uint64_t kDescFlag20 = 0x38;    // byte: flag 0x20
 constexpr uint64_t kDescVisible = 0x39;   // byte: handed to kSetVisible
@@ -118,7 +118,7 @@ constexpr size_t kDescSize = 0x40, kKeySize = 0x1c;
 // ---- the item ---------------------------------------------------------------------------------------------------------
 
 constexpr uint64_t kItemDimmed = 0xce, kItemPoint = 0x120, kItemKeyNode = 0x130, kItemOwner = 0x138, kItemCarrier = 0x140;
-constexpr uint64_t kItemAngle = 0x154, kItemScale = 0x158, kItemByte161 = 0x161, kItemType = 0x164, kItemFlags = 0x168;
+constexpr uint64_t kItemAngle = 0x154, kItemTimer = 0x158, kItemByte161 = 0x161, kItemType = 0x164, kItemFlags = 0x168;
 constexpr uint64_t kItemListener = 0x170;
 
 // ---- the manager ------------------------------------------------------------------------------------------------------
@@ -127,11 +127,11 @@ constexpr uint64_t kMgrByOwner = 0x28;       // tree anchor: every item, keyed b
 constexpr uint64_t kMgrByOwnerSize = 0x48;
 constexpr uint64_t kMgrOwnerMap = 0x90;      // map owner -> byte; its anchor is at +0x98
 constexpr uint64_t kMgrOwnerAnchor = 0x98;
-constexpr uint64_t kMgrScaleAnchor = 0xd0;   // tree anchor: (type, id) -> float size
-constexpr uint64_t kMgrHalfBegin = 0x150, kMgrHalfEnd = 0x158, kMgrHalfCap = 0x160;  // the half-size XP items, oldest first
+constexpr uint64_t kMgrTimerAnchor = 0xd0;   // tree anchor: (type, id) -> float wait in seconds
+constexpr uint64_t kMgrShortBegin = 0x150, kMgrShortEnd = 0x158, kMgrShortCap = 0x160;  // the short-wait XP items, oldest first
 constexpr uint64_t kMgrKeyNodes = 0x1b8;     // -> the first key node
-constexpr uint64_t kMgrHalfCount = 0x1c0, kMgrHalfLimit = 0x1c4;
-constexpr uint64_t kMgrScaleDefault = 0x1d0; // float
+constexpr uint64_t kMgrShortCount = 0x1c0, kMgrShortLimit = 0x1c4;
+constexpr uint64_t kMgrTimerDefault = 0x1d0; // float
 
 // Tree nodes (the game's red-black tree): right child, left child, parent, colour, then the key at +0x20 and the value
 // at +0x28. An anchor is a node whose parent is the root.
@@ -177,9 +177,10 @@ uint64_t OwnerMarked(uint64_t manager, uint64_t owner) {
   return Ref<uint8_t>(n + kNodeValue) ? n : 0;
 }
 
-// The size the manager keeps for (type, id), or its default.
-uint32_t ScaleFor(uint64_t manager, int32_t type, int32_t id) {
-  const uint64_t anchor = manager + kMgrScaleAnchor;
+// The wait the manager keeps for (type, id), or its default. Item +0x158 is a countdown in seconds: the manager's
+// update takes the frame time off it (0x12a9ce8) and, for a type that collects itself, removes the item at zero.
+uint32_t TimerFor(uint64_t manager, int32_t type, int32_t id) {
+  const uint64_t anchor = manager + kMgrTimerAnchor;
   uint64_t found = anchor;
   for (uint64_t n = Ref<uint64_t>(anchor + kNodeRoot); n;) {
     const int32_t t = Ref<int32_t>(n + kNodeKey);
@@ -194,7 +195,7 @@ uint32_t ScaleFor(uint64_t manager, int32_t type, int32_t id) {
     const int32_t t = Ref<int32_t>(found + kNodeKey);
     if (t > type || (t == type && Ref<int32_t>(found + kNodeKey + 4) > id)) found = anchor;
   }
-  return Ref<uint32_t>(found == anchor ? manager + kMgrScaleDefault : found + kNodeValue);
+  return Ref<uint32_t>(found == anchor ? manager + kMgrTimerDefault : found + kNodeValue);
 }
 
 // ---- 0x129f900: the item object --------------------------------------------------------------------------------------
@@ -218,7 +219,7 @@ uint64_t NewItem(uint32_t type) {
   Ref<uint16_t>(item + 0x160) = 1;
   Ref<uint32_t>(item + kItemType) = 0x2f;
   Ref<uint8_t>(item + kItemFlags) = 0xc;
-  Ref<uint64_t>(item + kItemScale) = 0;
+  Ref<uint64_t>(item + kItemTimer) = 0;
   Ref<float>(item + kItemAngle) = angle;
   if (type == 0) {
     Ref<uint64_t>(item) = At(kItemVtableType0);
@@ -241,7 +242,7 @@ struct Decided {
   uint64_t owner = 0, carrier = 0;
   uint32_t type = 0;
   uint8_t flags = 0, byte161 = 0;
-  uint32_t scale = 0;  // the float's bits
+  uint32_t timer = 0;  // the float's bits
   int dimmed = -1;     // 0 or 1 when the routine itself sets it; -1 when the game's dimmed test does
 };
 
@@ -287,8 +288,8 @@ bool Allowed(uint64_t desc) {
   }
 }
 
-// In a friend's town, on a building whose friend actions are on, items are half size.
-bool HalfSize(uint64_t owner) {
+// In a friend's town, on a building whose friend actions are on, items wait half a second.
+bool ShortTimer(uint64_t owner) {
   if (!owner || KindOf(owner) != 0) return false;
   if (!Call(kFriendActive, {Call(kFriendTown).x0}).x0) return false;
   const uint64_t state = Call(kFriendTown).x0;
@@ -316,30 +317,30 @@ bool HalfSize(uint64_t owner) {
   return on && Ref<uint8_t>(on);
 }
 
-// The half-size XP items are counted; past the limit the oldest goes.
-void PushHalfSize(uint64_t manager, uint64_t item, uint64_t owner) {
-  uint32_t count = Ref<uint32_t>(manager + kMgrHalfCount) + 1;
-  uint64_t end = Ref<uint64_t>(manager + kMgrHalfEnd);
-  Ref<uint32_t>(manager + kMgrHalfCount) = count;
-  if (end < Ref<uint64_t>(manager + kMgrHalfCap)) {
-    Ref<uint64_t>(manager + kMgrHalfEnd) = end + 8;
+// The short-wait XP items are counted; past the limit the oldest goes.
+void PushShortTimer(uint64_t manager, uint64_t item, uint64_t owner) {
+  uint32_t count = Ref<uint32_t>(manager + kMgrShortCount) + 1;
+  uint64_t end = Ref<uint64_t>(manager + kMgrShortEnd);
+  Ref<uint32_t>(manager + kMgrShortCount) = count;
+  if (end < Ref<uint64_t>(manager + kMgrShortCap)) {
+    Ref<uint64_t>(manager + kMgrShortEnd) = end + 8;
     Ref<uint64_t>(end) = item;
   } else {
-    int64_t bytes = static_cast<int64_t>(end - Ref<uint64_t>(manager + kMgrHalfBegin));
+    int64_t bytes = static_cast<int64_t>(end - Ref<uint64_t>(manager + kMgrShortBegin));
     const uint64_t room = bytes ? static_cast<uint64_t>(bytes >> 2) : 1;  // twice as many, or one
     const uint64_t fresh = room ? Call(kGameAlloc, {room * 8, 0, 0, 0, 0, 0}).x0 : 0;
-    const uint64_t begin = Ref<uint64_t>(manager + kMgrHalfBegin);
-    bytes = static_cast<int64_t>(Ref<uint64_t>(manager + kMgrHalfEnd) - begin);
+    const uint64_t begin = Ref<uint64_t>(manager + kMgrShortBegin);
+    bytes = static_cast<int64_t>(Ref<uint64_t>(manager + kMgrShortEnd) - begin);
     std::memmove(P(fresh), P(begin), static_cast<size_t>(bytes));
     Ref<uint64_t>(fresh + bytes) = item;
-    if (const uint64_t old = Ref<uint64_t>(manager + kMgrHalfBegin)) Call(kOperatorDeleteArray, {old});
-    count = Ref<uint32_t>(manager + kMgrHalfCount);
-    Ref<uint64_t>(manager + kMgrHalfBegin) = fresh;
-    Ref<uint64_t>(manager + kMgrHalfEnd) = fresh + bytes + 8;
-    Ref<uint64_t>(manager + kMgrHalfCap) = fresh + room * 8;
+    if (const uint64_t old = Ref<uint64_t>(manager + kMgrShortBegin)) Call(kOperatorDeleteArray, {old});
+    count = Ref<uint32_t>(manager + kMgrShortCount);
+    Ref<uint64_t>(manager + kMgrShortBegin) = fresh;
+    Ref<uint64_t>(manager + kMgrShortEnd) = fresh + bytes + 8;
+    Ref<uint64_t>(manager + kMgrShortCap) = fresh + room * 8;
   }
-  if (static_cast<int32_t>(count) <= Ref<int32_t>(manager + kMgrHalfLimit)) return;
-  const uint64_t oldest = Ref<uint64_t>(Ref<uint64_t>(manager + kMgrHalfBegin));
+  if (static_cast<int32_t>(count) <= Ref<int32_t>(manager + kMgrShortLimit)) return;
+  const uint64_t oldest = Ref<uint64_t>(Ref<uint64_t>(manager + kMgrShortBegin));
   if (Ref<uint64_t>(oldest + kItemOwner)) {
     const uint32_t kind = KindOf(owner);
     if (owner && kind == 0) {
@@ -347,13 +348,13 @@ void PushHalfSize(uint64_t manager, uint64_t item, uint64_t owner) {
       Call(kRemoveItem, Regs{manager, oldest, 1, 1}.X(8, Addr(&out)));
     }
   }
-  const uint64_t begin = Ref<uint64_t>(manager + kMgrHalfBegin);
-  end = Ref<uint64_t>(manager + kMgrHalfEnd);
+  const uint64_t begin = Ref<uint64_t>(manager + kMgrShortBegin);
+  end = Ref<uint64_t>(manager + kMgrShortEnd);
   if (begin + 8 < end) {
     std::memmove(P(begin), P(begin + 8), static_cast<size_t>(end - (begin + 8)));
-    end = Ref<uint64_t>(manager + kMgrHalfEnd);
+    end = Ref<uint64_t>(manager + kMgrShortEnd);
   }
-  Ref<uint64_t>(manager + kMgrHalfEnd) = end - 8;
+  Ref<uint64_t>(manager + kMgrShortEnd) = end - 8;
 }
 
 // The counted node for the item's key: the one already in the manager's list, or a new one at its end.
@@ -415,18 +416,18 @@ uint64_t Create(uint64_t manager, uint64_t desc, bool dry, Decided& d) {
     Ref<uint8_t>(item + kItemFlags) = d.flags;
   }
 
-  // Size.
-  if (HalfSize(owner)) {
-    d.scale = 0x3f000000;  // 0.5
+  // The wait before it collects itself.
+  if (ShortTimer(owner)) {
+    d.timer = 0x3f000000;  // 0.5
     if (!dry) {
-      Ref<uint32_t>(item + kItemScale) = d.scale;
-      if (type == 0x2d || type == 7) PushHalfSize(manager, item, owner);
+      Ref<uint32_t>(item + kItemTimer) = d.timer;
+      if (type == 0x2d || type == 7) PushShortTimer(manager, item, owner);
     }
   } else {
-    d.scale = ScaleFor(manager, static_cast<int32_t>(type), Ref<int32_t>(desc + kDescId));
+    d.timer = TimerFor(manager, static_cast<int32_t>(type), Ref<int32_t>(desc + kDescId));
   }
-  if (Ref<float>(desc + kDescScale) > 0.0f) d.scale = Ref<uint32_t>(desc + kDescScale);
-  if (!dry) Ref<uint32_t>(item + kItemScale) = d.scale;
+  if (Ref<float>(desc + kDescTimer) > 0.0f) d.timer = Ref<uint32_t>(desc + kDescTimer);
+  if (!dry) Ref<uint32_t>(item + kItemTimer) = d.timer;
 
   // Dimmed, and flag 4.
   if (Ref<uint8_t>(desc + kDescNotDimmed)) d.dimmed = 0;
@@ -565,7 +566,7 @@ uint64_t CreateChecked(uint64_t manager, uint64_t desc) {
       if (Ref<uint32_t>(item + kItemType) != d.type) Different("type", d.type, Ref<uint32_t>(item + kItemType));
       if (Ref<uint8_t>(item + kItemFlags) != d.flags) Different("flags", d.flags, Ref<uint8_t>(item + kItemFlags));
       if (Ref<uint8_t>(item + kItemByte161) != d.byte161) Different("byte +0x161", d.byte161, Ref<uint8_t>(item + kItemByte161));
-      if (Ref<uint32_t>(item + kItemScale) != d.scale) Different("size (float bits)", d.scale, Ref<uint32_t>(item + kItemScale));
+      if (Ref<uint32_t>(item + kItemTimer) != d.timer) Different("wait (float bits)", d.timer, Ref<uint32_t>(item + kItemTimer));
       if (d.dimmed >= 0 && Ref<uint8_t>(item + kItemDimmed) != d.dimmed)
         Different("dimmed", static_cast<uint64_t>(d.dimmed), Ref<uint8_t>(item + kItemDimmed));
       const uint64_t node = Ref<uint64_t>(item + kItemKeyNode);
@@ -575,9 +576,9 @@ uint64_t CreateChecked(uint64_t manager, uint64_t desc) {
   }
   ++(item ? g_stats.made : g_stats.refused);
   if (g_stats.asked <= 300)
-    Log("[item-src] frame %ld: type %#x on %s: %s, flags %#x, size %.3f\n", FrameNumber(), d.type,
+    Log("[item-src] frame %ld: type %#x on %s: %s, flags %#x, wait %.3f s\n", FrameNumber(), d.type,
         d.owner ? "an owner" : "a point", item ? "made" : "refused", item ? Ref<uint8_t>(item + kItemFlags) : 0,
-        item ? Ref<float>(item + kItemScale) : 0.0f);
+        item ? Ref<float>(item + kItemTimer) : 0.0f);
   Report();
   return item;
 }

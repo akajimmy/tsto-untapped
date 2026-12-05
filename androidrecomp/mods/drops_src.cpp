@@ -516,9 +516,24 @@ void DropHook(Hooked& h) {
 
 }  // namespace
 
+// The second drop routine 0x12ae22c is not rewritten: only script actions (0xe551e0, 0xe552bc, 0xe5547c) and one
+// callback (0xfe60f0) call it, all reached through pointers, and no test has made one run. These only say so in
+// the log when one does, so a way to test it can be found.
+void SecondDropCallerHook(Hooked& h) {
+  static long seen = 0;
+  if (++seen <= 50)
+    Log("[drops-src] frame %ld: a caller of the second drop routine ran: %#llx (not from source)\n", FrameNumber(),
+        static_cast<unsigned long long>(h.Target() - Base()));
+  h.Original();
+}
+
 void InstallDrops() {
   if (Mode() == 0) return;
   Hook(0x12ad758, DropHook);
+  Hook(0xe551e0, SecondDropCallerHook);
+  Hook(0xe552bc, SecondDropCallerHook);
+  Hook(0xe5547c, SecondDropCallerHook);
+  Hook(0xfe60f0, SecondDropCallerHook);
   if (Mode() != 2) return;
   WatchItemCreation(RecordItem);   // these only watch, and only in check mode
   Hook(0x109c500, AwardPieceHook);

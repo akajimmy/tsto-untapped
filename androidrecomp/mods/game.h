@@ -97,6 +97,7 @@ inline Result Call(uint64_t offset, const Regs& regs = Regs()) { return CallAt(B
 // The same, but when a mod has hooked the function its hook runs, as it would for a call made by the game. For
 // source that stands in for a game routine and makes the calls that routine made. Inside a hook only.
 Result CallHooked(uint64_t offset, const Regs& regs = Regs());
+Result CallHookedAt(uint64_t address, const Regs& regs = Regs());  // the same for an absolute address (a method)
 
 // ---- hooks ----------------------------------------------------------------------------------------------------------
 

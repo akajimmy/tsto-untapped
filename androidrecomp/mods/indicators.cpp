@@ -10,9 +10,15 @@
 // never sets their scale.
 // The manager is [game + 0x20] (Game_UpdateFrame_dt 0x9d4f70's x0); its items are the values (node +0x28) of a
 // std::map whose header is manager +0x28 and first node manager +0x30.
-// After the game's frame update, each item's matrix gets the scale s = zoom / reference (only below 1: zoomed in they
-// stay the game's size), and its translation moves so the anchor point stays where the game put it. The matrix is
-// row-major from +0x8 (m00 +0x8, m11 +0x1c); children are drawn through it, so the whole bubble scales.
+// Each item's matrix gets the scale s = zoom / reference (only below 1: zoomed in they stay the game's size), and its
+// translation moves so the anchor point stays where the game put it. The matrix is row-major from +0x8 (m00 +0x8,
+// m11 +0x1c); children are drawn through it, so the whole bubble scales.
+// Since 2026-12-05 this is done inside the game's own per-item call (PlaceHook on 0x12a10f4, a direct-call hook):
+// that routine is the item's whole animation step (bob, the fly-to-collect curve, quest and progress updates;
+// decompiled in _deps\decomp\indicators) and its last lines always write the translation afresh, on every path. So
+// right after it returns the translation is the game's own, and the scale is applied once, there. Before that the
+// scaling ran as a pass after the frame update and had to remember what it wrote last frame to undo it, and the click
+// test had to run it again to measure icons where they are drawn.
 // ARC_INDICATOR_SCALE=0 turns this off; ARC_INDICATOR_ZOOM_REF (default 0.75, the game's starting zoom) is the zoom at
 // which they have the game's size.
 
@@ -21,7 +27,6 @@
 #include <map>
 #include <set>
 #include <string>
-#include <unordered_map>
 
 #include <vector>
 
@@ -35,10 +40,6 @@ using namespace game;
 
 namespace {
 
-struct IndicatorFix {
-  float x, y, s;  // what was written last frame, so a frame the game skips is not offset twice
-};
-std::unordered_map<uint64_t, IndicatorFix> g_indicator_fix;
 std::map<std::string, std::pair<int, std::string>> g_indicator_kinds;  // ARC_INDICATOR_DUMP, one walk's tally
 uint64_t g_game = 0;  // Game_UpdateFrame_dt's object, from the last frame (IndicatorButtons)
 
@@ -84,12 +85,9 @@ float IndicatorScale(bool full_size, float* zoom_out) {
   return zoom < ref && !full_size ? zoom / ref : 1.f;
 }
 
-// One indicator item put at scale s, where it is drawn (see ScaleIndicators). Running it twice in a frame changes
-// nothing the second time: it remembers what it wrote and undoes its own shift before applying it again. The click
-// test runs it too (2026-12-04, Nick: collect icons in a friend's town only collected when clicked well above them):
-// a tap is handled inside the game's frame update, after the game has placed the icons for the frame and before this
-// pass, and icons that move by themselves (the bobbing ones in a friend's town) are placed anew every frame, so they
-// were measured at the game's unshifted place, above where they are drawn.
+// One indicator item put at scale s. Called right after the game has placed it (PlaceHook), so the translation in
+// its matrix is the game's own for this call; nothing is remembered between calls. At s = 1 the game's scale is put
+// back if this had changed it (the F1 panel's Keep Icons in Proportion switched off, or zoomed back in).
 void ScaleItem(uint64_t item, float s) {
   if (!item || !Readable(item, 0x180) || !IsIndicator(item)) return;
   float* m = &Ref<float>(item + 0x8);  // m[0] m00, m[3] x, m[5] m11, m[7] y
@@ -120,37 +118,40 @@ void ScaleItem(uint64_t item, float s) {
     }
     return out;
   }();
-  if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) {
-    g_indicator_fix.erase(item);
-    return;
-  }
+  if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) return;
   const bool unshifted = type == 1 || type == 28 || type == 44;
   const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
   const float offy = unshifted ? 0.f : static_cast<float>(h);
   float sx = Ref<float>(item + 0x70), sy = Ref<float>(item + 0x74);
   if (!(sx > 0.f)) sx = 1.f;
   if (!(sy > 0.f)) sy = 1.f;
-  auto it = g_indicator_fix.find(item);
-  float gx = m[3], gy = m[7];  // the game's placement this frame
-  if (it != g_indicator_fix.end() && m[3] == it->second.x && m[7] == it->second.y) {
-    // Not moved by the game since our last write: undo our own shift first.
-    gx = m[3] - (1.f - it->second.s) * offx;
-    gy = m[7] - (1.f - it->second.s) * offy;
+  if (s == 1.f) {
+    if (m[0] != sx) m[0] = sx;
+    if (m[5] != sy) m[5] = sy;
+    return;
   }
-  // At full size with nothing of ours to undo, the game's matrix is left as it is.
-  if (s != 1.f || it != g_indicator_fix.end()) {
-    m[0] = s * sx;
-    m[5] = s * sy;
-    m[3] = gx + (1.f - s) * offx;
-    m[7] = gy + (1.f - s) * offy;
-    g_indicator_fix[item] = {m[3], m[7], s};
-  }
+  m[0] = s * sx;
+  m[5] = s * sy;
+  m[3] += (1.f - s) * offx;
+  m[7] += (1.f - s) * offy;
 }
 
-void ScaleIndicators(uint64_t game, bool full_size) {
+// The game's per-item step 0x12a10f4(manager, item, flag; s0 = dt), called for every item from the manager's update
+// 0x12a9f08 and from three other places (0x12a03fc, 0x12a1f04, 0x12aad34).
+void PlaceHook(Hooked& h) {
+  const uint64_t item = h.X(1);
+  h.Original();
+  const bool on = !SettingOff("ARC_INDICATOR_SCALE");  // live: the F1 panel's Keep Icons in Proportion
+  const float s = IndicatorScale(!on, nullptr);
+  if (s >= 0) ScaleItem(item, s);
+}
+
+// ARC_INDICATOR_DUMP=1 (2026-12-01): every 300 frames, one line per kind of item in the manager's tree (class, type,
+// size, how many, one position).
+void DumpIndicators(uint64_t game) {
   const uint64_t base = Base();
   float zoom = 0;
-  const float s = IndicatorScale(full_size, &zoom);
+  const float s = IndicatorScale(false, &zoom);
   if (s < 0) return;
   const uint64_t mgr = Ptr(game ? game + 0x20 : 0);
   if (!mgr || !Readable(mgr, 0x38)) return;
@@ -159,11 +160,8 @@ void ScaleIndicators(uint64_t game, bool full_size) {
   for (int guard = 0; node && node != header && guard < 4096; ++guard) {
     const uint64_t item = Ptr(node + 0x28);
     const uint64_t vt = Ptr(item);
-    // ARC_INDICATOR_DUMP=1 (2026-12-01): every 300 frames, one line per kind of item in the manager's tree (class,
-    // type, size, how many, one position), scaled or not -- to see which icons the scaling misses.
-    static const bool dump = Setting("ARC_INDICATOR_DUMP") != nullptr;
     auto& kinds = g_indicator_kinds;
-    if (dump && FrameNumber() % 300 == 0 && item && Readable(item, 0x180)) {
+    if (item && Readable(item, 0x180)) {
       char key[96], where[64];
       snprintf(key, sizeof key, "vtable +%#llx type %d size %dx%d", static_cast<unsigned long long>(vt - base),
                Ref<int32_t>(item + 0x164), Ref<int32_t>(item + 0xb8), Ref<int32_t>(item + 0xbc));
@@ -173,10 +171,8 @@ void ScaleIndicators(uint64_t game, bool full_size) {
       k.first++;
       k.second = where;
     }
-    if (vt == base + 0x1a425d0 || vt == base + 0x1a426a0 || vt == base + 0x1a42770) ScaleItem(item, s);
     node = NextNode(node);
   }
-  if (g_indicator_fix.size() > 4096) g_indicator_fix.clear();
   if (!g_indicator_kinds.empty()) {
     Log("[indicators] frame %ld, zoom %.2f, scale %.2f:\n", FrameNumber(), zoom, s);
     for (const auto& k : g_indicator_kinds)
@@ -185,20 +181,13 @@ void ScaleIndicators(uint64_t game, bool full_size) {
   }
 }
 
-// The game's frame update (Game_UpdateFrame_dt 0x9d4f70): the game places the indicators, then they are scaled.
+// The game's frame update (Game_UpdateFrame_dt 0x9d4f70): keeps the game object for IndicatorButtons.
 void GameUpdateHook(Hooked& h) {
   const uint64_t game = h.X(0);
   h.Original();
   g_game = game;
-  // Live (the F1 panel's Keep Icons in Proportion, 2026-12-03). Switched off: one pass at full size puts back every
-  // icon this changed (the s == 1 branch below undoes its shift), then nothing more is touched.
-  const bool scale = !SettingOff("ARC_INDICATOR_SCALE");
-  if (scale) {
-    ScaleIndicators(game, false);
-  } else if (!g_indicator_fix.empty()) {
-    ScaleIndicators(game, true);
-    g_indicator_fix.clear();
-  }
+  static const bool dump = Setting("ARC_INDICATOR_DUMP") != nullptr;
+  if (dump && FrameNumber() % 300 == 0) DumpIndicators(game);
 }
 
 // The mouse hit box's margins around the icon, as fractions of the icon's width (left, right) and height (top,
@@ -300,11 +289,6 @@ void ContainsPointHook(Hooked& h) {
       !Get<uint8_t>(self + 0xd1)) {
     h.Original();
     return;
-  }
-  // Measured where it is drawn: this frame's scale and shift first (ScaleItem; the frame pass then finds it done).
-  if (!SettingOff("ARC_INDICATOR_SCALE")) {
-    const float s = IndicatorScale(false, nullptr);
-    if (s >= 0) ScaleItem(item, s);
   }
   float icon[4], hit[4];
   int pictures = 0;
@@ -416,8 +400,10 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
 namespace detail {
 
 void InstallIndicators() {
-  // Always: IndicatorButtons needs the game object; the scaling inside stays under ARC_INDICATOR_SCALE.
+  // Always: IndicatorButtons needs the game object.
   Hook(0x9d4f70, GameUpdateHook);
+  // The zoom scaling, inside the game's own per-item placement (live under ARC_INDICATOR_SCALE).
+  Hook(0x12a10f4, PlaceHook);
   // Only with the mouse going straight to the UI: a touch screen keeps the game's own finger-sized boxes.
   const char* mouse = Setting("ARC_MOUSE_UI");
   if (mouse && *mouse == '1') Hook(0x13fde34, ContainsPointHook);

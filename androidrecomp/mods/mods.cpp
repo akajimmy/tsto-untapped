@@ -55,6 +55,7 @@ void Install() {
   detail::InstallWeather();
   detail::InstallDrops();
   detail::InstallLanding();
+  detail::InstallItems();
   detail::InstallStore();
   detail::InstallStoreSource();
   detail::InstallCamera();

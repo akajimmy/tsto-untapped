@@ -94,6 +94,9 @@ struct Result {
 // Works both inside a hook (on the hooked call's thread) and from Frame() (through the host's guest thread).
 Result CallAt(uint64_t address, const Regs& regs);
 inline Result Call(uint64_t offset, const Regs& regs = Regs()) { return CallAt(Base() + offset, regs); }
+// The same, but when a mod has hooked the function its hook runs, as it would for a call made by the game. For
+// source that stands in for a game routine and makes the calls that routine made. Inside a hook only.
+Result CallHooked(uint64_t offset, const Regs& regs = Regs());
 
 // ---- hooks ----------------------------------------------------------------------------------------------------------
 

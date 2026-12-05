@@ -76,8 +76,8 @@ constexpr uint64_t kPlayer = 0x110e0f0;         // () -> the player's data
 constexpr uint64_t kPlayerHas = 0x110fd14;      // (player, &key) -> w0: how much of that currency the player holds
 constexpr uint64_t kCallbackCtor = 0xfe7b34;    // (0xa0 bytes, reward, name, int, owner, text): a piece's own reward
 constexpr uint64_t kIndicatorsGlobal = 0x1afb0b8;  // the indicator manager
-constexpr uint64_t kCreateOnOwner = 0x12a03fc;  // (indicators, owner, &item 0x40 bytes) -> the indicator item or 0
-constexpr uint64_t kCreateAtPoint = 0x12a1f04;  // (indicators, &point 3 floats, &item) -> the indicator item or 0
+// Items are made through item_src.cpp: ItemCreateOnOwner (0x12a03fc: indicators, owner, &item of 0x40 bytes) and
+// ItemCreateAtPoint (0x12a1f04: indicators, &point of 3 floats, &item); both give the indicator item or 0.
 constexpr uint64_t kIsVisiting = 0x105a940;     // () -> bit 0: the town shown is not the player's own
 constexpr uint64_t kEventsGlobal = 0x1adfba0;   // the event manager (made on first use, 0x2160 bytes)
 constexpr uint64_t kEventsCtor = 0x1007bfc;
@@ -252,8 +252,8 @@ void Split(Drop& d, int type, uint32_t amount, uint32_t id) {
       Ref<uint32_t>(Addr(item) + 0x2c) = p.item_float;
       Ref<uint8_t>(Addr(item) + 0x39) = p.flag_a;
       Ref<uint8_t>(Addr(item) + 0x3b) = p.flag_b;
-      const uint64_t made = d.owner ? Call(kCreateOnOwner, {indicators, d.owner, Addr(item)}).x0
-                                    : Call(kCreateAtPoint, {indicators, Addr(d.point), Addr(item)}).x0;
+      const uint64_t made = d.owner ? ItemCreateOnOwner(indicators, d.owner, Addr(item))
+                                    : ItemCreateAtPoint(indicators, Addr(d.point), Addr(item));
       if (!made) Method(carrier, 8, {carrier});  // no item: the carrier deletes itself
     }
     Call(kRewardFree, {Addr(reward)});
@@ -427,12 +427,13 @@ void ReadReward(Piece& p, uint64_t reward) {
 }
 
 // A piece the game's own split makes into an item: read back from what it hands the item factory.
-void RecordItem(Hooked& h, int how) {
+void RecordItem(int how, uint64_t where, uint64_t item) {
+  if (!g_recording) return;
   Piece p;
   p.how = how;
-  const uint64_t item = h.X(2), carrier = Ref<uint64_t>(item + 0x10);
-  if (how == 0) p.owner = h.X(1);
-  else std::memcpy(p.point, reinterpret_cast<const void*>(h.X(1)), sizeof p.point);
+  const uint64_t carrier = Ref<uint64_t>(item + 0x10);
+  if (how == 0) p.owner = where;
+  else std::memcpy(p.point, reinterpret_cast<const void*>(where), sizeof p.point);
   p.type = Ref<int32_t>(item + 0x00);
   p.item_word = Ref<uint64_t>(item + 0x08);
   p.id = Ref<uint32_t>(item + 0x24);
@@ -446,16 +447,6 @@ void RecordItem(Hooked& h, int how) {
   CopyText(p.text, sizeof p.text, Ref<uint64_t>(carrier + kCbText));
   if (how == 0 && Ref<uint64_t>(carrier + kCbOwner) != p.owner) Different("a piece's carrier names another owner than its item");
   g_recording->push_back(p);
-}
-
-void CreateOnOwnerHook(Hooked& h) {
-  if (g_recording) RecordItem(h, 0);
-  h.Original();
-}
-
-void CreateAtPointHook(Hooked& h) {
-  if (g_recording) RecordItem(h, 1);
-  h.Original();
 }
 
 void AwardPieceHook(Hooked& h) {
@@ -529,8 +520,7 @@ void InstallDrops() {
   if (Mode() == 0) return;
   Hook(0x12ad758, DropHook);
   if (Mode() != 2) return;
-  Hook(0x12a03fc, CreateOnOwnerHook);  // these three only watch, and only in check mode
-  Hook(0x12a1f04, CreateAtPointHook);
+  WatchItemCreation(RecordItem);   // these only watch, and only in check mode
   Hook(0x109c500, AwardPieceHook);
 }
 

@@ -34,6 +34,15 @@ void InstallWeather();
 void InstallDrops();
 // landing_src.cpp: what a collected reward piece does, 0xfe7c64, from readable source (ARC_SRC_LANDING).
 void InstallLanding();
+// item_src.cpp: how an indicator item is made, 0x12a03fc / 0x12a1f04 / 0x12a0610 / 0x129f900, from readable
+// source (ARC_SRC_ITEMS). It owns the hooks on the two create routines; another file that wants to see every
+// creation registers a watcher (how: 0 on an owner, 1 at a point; where: the owner or the point; then the
+// description) before InstallItems runs, and makes items through the two functions here.
+using ItemWatcher = void (*)(int how, uint64_t where, uint64_t description);
+void WatchItemCreation(ItemWatcher watcher);
+uint64_t ItemCreateOnOwner(uint64_t manager, uint64_t owner, uint64_t description);
+uint64_t ItemCreateAtPoint(uint64_t manager, uint64_t point, uint64_t description);
+void InstallItems();
 void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();

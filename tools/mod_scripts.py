@@ -204,15 +204,32 @@ NO_SNOW_FLYBY = '<Requirement type="level" level="9999" /><!-- port: no winter -
 
 
 def no_snow_flyby(text):
-    start = text.find('<FlyBy name="Snow"')
-    assert start > 0 and text.count('<FlyBy name="Snow"') == 1, "specialevents.xml: Snow fly-by not as expected"
-    end = text.find("</FlyBy>", start)
-    req = text.find("<Requirements>", start)
-    assert 0 < req < end, "specialevents.xml: Snow fly-by has no Requirements"
-    at = req + len("<Requirements>")
-    line_start = text.rfind("\n", 0, req) + 1
-    indent = text[line_start:req] + ("\t" if "\t" in text[line_start:req] else "  ")
-    return text[:at] + "\n" + indent + NO_SNOW_FLYBY + text[at:]
+    """Every fly-by of the SeasonWinter event gets the requirement, not only "Snow" (2026-12-04 evening, Nick: "it's
+    snowing again"): the event also has FallingSnowHeavy and Blizzard, which its script StartSnowFlyByAtRandomTime
+    turns on at random times through the WinterFlyBy variables, once the event's dates have begun."""
+    assert text.count('<FlyBy name="Snow"') == 1, "specialevents.xml: Snow fly-by not as expected"
+    ev = text.find('name="SeasonWinter"')
+    assert ev > 0 and text.count('name="SeasonWinter"') == 1, "specialevents.xml: SeasonWinter event not as expected"
+    ev_end = text.find("</SpecialEvent>", ev)
+    assert ev < text.find('<FlyBy name="Snow"') < ev_end, "specialevents.xml: Snow fly-by is not in SeasonWinter"
+    done, pos = 0, ev
+    while True:
+        start = text.find("<FlyBy name=", pos)
+        if start < 0 or start > ev_end:
+            break
+        end = text.find("</FlyBy>", start)
+        req = text.find("<Requirements>", start)
+        assert 0 < req < end, "specialevents.xml: a SeasonWinter fly-by has no Requirements"
+        at = req + len("<Requirements>")
+        line_start = text.rfind("\n", 0, req) + 1
+        indent = text[line_start:req] + ("\t" if "\t" in text[line_start:req] else "  ")
+        add = "\n" + indent + NO_SNOW_FLYBY
+        text = text[:at] + add + text[at:]
+        ev_end += len(add)
+        pos = end + len(add)
+        done += 1
+    assert done >= 1
+    return text
 
 
 # The snowy buildings, decorations, construction sites, ground pieces and sand road (2026-12-03, run nw1: with only

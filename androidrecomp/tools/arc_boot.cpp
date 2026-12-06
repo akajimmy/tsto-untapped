@@ -553,6 +553,74 @@ void NoteScreenSize(int w, int h) {
 // runs for an action (a tab switch in the store). Only calls through the vtable are seen.
 std::map<uint64_t, int> g_trace_method;  // target -> method index
 long g_trace_from = 0;
+// ARC_SAMPLE_MS=N (tool, local 2026-12-05): a time profile of the frame thread. Every N ms a second thread stops
+// the frame thread, reads where it is and walks its call chain, and writes one line to ARC_SAMPLE_OUT (default
+// arc_samples.txt): the frame number, then the chain's addresses inside arc_boot.exe as offsets, innermost first.
+// Lifted functions are host functions, so tools\sample_profile.py names them with arc_boot.map. Unlike the
+// function census this measures time, not entries.
+#if defined(_WIN32)
+std::atomic<long> g_sample_frame{0};
+extern HANDLE g_guest_thread;  // the worker that runs the game's calls; the frame loop only waits for it
+void SamplerOnFrame(long frame) {
+  g_sample_frame.store(frame, std::memory_order_relaxed);
+  static bool started = false;
+  if (started || !g_guest_thread) return;
+  started = true;
+  const char* ms_text = getenv("ARC_SAMPLE_MS");
+  if (!ms_text) return;
+  const DWORD every = static_cast<DWORD>(std::max(1L, strtol(ms_text, nullptr, 10)));
+  HANDLE thread = g_guest_thread;
+  const char* out_name = getenv("ARC_SAMPLE_OUT");
+  FILE* out = fopen(out_name ? out_name : "arc_samples.txt", "w");
+  if (!thread || !out) {
+    fprintf(stderr, "[sample] could not start (thread %p, file %p)\n", thread, static_cast<void*>(out));
+    return;
+  }
+  fprintf(stderr, "[sample] the frame thread is sampled every %lu ms into %s\n", every, out_name ? out_name : "arc_samples.txt");
+  std::thread([thread, out, every] {
+    const uint64_t exe = reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+    long written = 0;
+    for (;;) {
+      Sleep(every);
+      if (SuspendThread(thread) == static_cast<DWORD>(-1)) break;
+      CONTEXT ctx;
+      ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+      uint64_t pcs[64];
+      int n = 0;
+      if (GetThreadContext(thread, &ctx)) {
+        while (n < 64 && ctx.Rip) {
+          pcs[n++] = ctx.Rip;
+          DWORD64 base = 0;
+          PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
+          if (!fn) {
+            // A leaf: the return address is on top of the stack.
+            if (IsBadReadPtr(reinterpret_cast<void*>(ctx.Rsp), 8)) break;
+            ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp);
+            ctx.Rsp += 8;
+            continue;
+          }
+          void* handler_data = nullptr;
+          DWORD64 establisher = 0;
+          RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fn, &ctx, &handler_data, &establisher, nullptr);
+        }
+      }
+      ResumeThread(thread);
+      fprintf(out, "%ld", g_sample_frame.load(std::memory_order_relaxed));
+      for (int i = 0; i < n; ++i) {
+        if (pcs[i] >= exe && pcs[i] < exe + 0x10000000)
+          fprintf(out, " %llx", static_cast<unsigned long long>(pcs[i] - exe));
+        else if (i == 0)
+          fprintf(out, " x");  // outside arc_boot.exe (the system, the GL driver)
+      }
+      fputc('\n', out);
+      if (++written % 500 == 0) fflush(out);
+    }
+  }).detach();
+}
+#else
+void SamplerOnFrame(long) {}
+#endif
+
 // ARC_WHO_CALLS=ADDR (tool, local 2026-12-01): an override on that guest function prints the host call chain of its
 // first 3 calls (lifted functions are host functions; tools\logsum.py LOG --stacks names them), then runs it.
 void WhoCallsOverride(Arm64Ctx* c, uint64_t target) {
@@ -5771,6 +5839,7 @@ int main(int argc, char** argv) {
         return s ? strtol(s, nullptr, 10) : 250L;
       }();
       arc::ShimNoteFrame(frames);
+      SamplerOnFrame(frames);
 #if defined(_WIN32)
       if (g_hw_all_n && frames % 5 == 0) ArmHwWatchOtherThreads();
       ReportHwWatch();  // new ARC_HWWATCH locations from the previous frame (nothing when not armed)

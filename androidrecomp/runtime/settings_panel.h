@@ -24,5 +24,10 @@ void SettingsPanelDraw(int w, int h);
 bool SettingsPanelTakeFontChange();
 // Test tooling: a left click at window pixels x, y, as if from the mouse.
 void SettingsPanelClick(int x, int y);
+// Test tooling: the row with this settings.ini key is used as a click on it would: a switch flips; a list takes
+// the entry whose settings.ini word is choice. By name, so a test does not break when rows are added or the card
+// changes size. False (and nothing done) when the panel is closed, the row is not shown or switched off, or the
+// word is not one of the list's.
+bool SettingsPanelRow(const char* key, const char* choice);
 
 }  // namespace arc

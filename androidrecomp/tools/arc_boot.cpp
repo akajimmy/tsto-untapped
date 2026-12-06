@@ -5192,6 +5192,18 @@ int main(int argc, char** argv) {
                     arc::SettingsPanelOpen() ? "open" : "closed");
             return true;
           }
+          // panelrow=KEY or panelrow=KEY:WORD: the panel row with that settings.ini key, by name (a switch flips,
+          // a list takes the entry with that settings.ini word), so panel tests survive a change of layout.
+          if (a.rfind("panelrow=", 0) == 0) {
+            const std::string arg = a.substr(9);
+            const size_t colon = arg.find(':');
+            const std::string key = arg.substr(0, colon);
+            const std::string word = colon == std::string::npos ? std::string() : arg.substr(colon + 1);
+            const bool ok = arc::SettingsPanelRow(key.c_str(), word.empty() ? nullptr : word.c_str());
+            fprintf(stderr, "[script] panelrow %s%s%s: %s\n", key.c_str(), word.empty() ? "" : " = ", word.c_str(),
+                    ok ? "done" : "FAILED (panel closed, row not shown, or no such entry)");
+            return true;
+          }
           if (a == "back" || a.rfind("key=", 0) == 0) {
             const uint64_t code = a == "back" ? 4 : strtoull(a.c_str() + 4, nullptr, 10);
             const bool ok = key_pressed && key_released && call(key_pressed, {code}) && call(key_released, {code});

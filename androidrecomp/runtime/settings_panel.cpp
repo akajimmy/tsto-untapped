@@ -784,6 +784,29 @@ void SettingsPanelClick(int x, int y) {
   if (g_open) Activate(HitTest(x, y));
 }
 
+bool SettingsPanelRow(const char* key, const char* choice) {
+  if (!g_open || !key) return false;
+  for (int i = 0; i < kCount; ++i) {
+    const Item& it = kItems[i];
+    if (_stricmp(it.key, key) != 0) continue;
+    if (!Visible(i) || !Enabled(i)) return false;
+    Hit h;
+    if (it.kind == kChoice) {
+      int entry = -1;
+      for (int c = 0; choice && c < it.nchoices; ++c)
+        if (_stricmp(it.choices[c].ini, choice) == 0) entry = c;
+      if (entry < 0) return false;
+      g_list = i;  // as after a click on the list's box
+      h.entry = entry;
+    } else {
+      h.row = i;
+    }
+    Activate(h);
+    return true;
+  }
+  return false;
+}
+
 bool SettingsPanelEvent(const void* ev, int, int) {
   const SDL_Event& e = *static_cast<const SDL_Event*>(ev);
   if (!g_open) {
@@ -1011,6 +1034,7 @@ bool SettingsPanelEvent(const void*, int, int) { return false; }
 void SettingsPanelDraw(int, int) {}
 bool SettingsPanelTakeFontChange() { return false; }
 void SettingsPanelClick(int, int) {}
+bool SettingsPanelRow(const char*, const char*) { return false; }
 
 #endif
 

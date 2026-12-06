@@ -93,6 +93,10 @@ $iconGroups = [ordered]@{ IconsQuest = "ARC_INDICATOR_SCALE_QUEST"; IconsJob = "
 foreach ($k in $iconGroups.Keys) {
     if ($settings.ContainsKey($k)) { $envs[$iconGroups[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }
+# SmoothEdges: off, 1.5 or 2 = the town drawn at that many times the window's size and scaled down (ARC_RENDER_SCALE).
+if ($settings.ContainsKey("SmoothEdges")) {
+    $envs.ARC_RENDER_SCALE = $(switch ($settings.SmoothEdges) { "1.5" { "1.5" } "2" { "2" } default { "1" } })
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

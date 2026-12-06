@@ -5902,6 +5902,22 @@ int main(int argc, char** argv) {
             video_end(true, "finished");
           } else {
             if (video.frame()) window.DrawVideo(video.frame(), video.width(), video.height(), fresh);
+            // ARC_VIDEO_PROBE=1 (test tooling, 2026-12-05): the brightness of a block in the middle of the window
+            // after the video was drawn, each frame, with whether the frame was a new one. A frame that came out
+            // black shows without a screenshot slowing the loop down.
+            {
+              static const bool probe = getenv("ARC_VIDEO_PROBE") != nullptr;
+              static auto read = reinterpret_cast<void (*)(int, int, int, int, unsigned, unsigned, void*)>(
+                  arc::ShimResolveGL("glReadPixels"));
+              if (probe && read && video.frame()) {
+                unsigned char px[16 * 16 * 3] = {};
+                read(window.width() / 2 - 8, window.height() / 2 - 8, 16, 16, 0x1907, 0x1401, px);
+                long sum = 0;
+                for (unsigned char v : px) sum += v;
+                fprintf(stderr, "[video] probe frame %ld: %s, brightness %ld\n", frames, fresh ? "new" : "repeat",
+                        sum / static_cast<long>(sizeof px));
+              }
+            }
             if (!video_shown) {
               video_shown = true;
               fprintf(stderr, "[video] frame %ld: showing (%dx%d, %.1f s); videoVisibleCallback\n", frames,
@@ -5921,7 +5937,7 @@ int main(int argc, char** argv) {
           pending_shot.clear();
         }
         window.Present();
-        arc::ShimGlTargetNext(window.width(), window.height());
+        arc::ShimGlTargetNext(window.width(), window.height(), video_on);
 #if defined(_WIN32)
         // ARC_GL_FINISH=1 (local, 2026-11-30): glFinish after each present, to test whether the driver's 1 GB
         // pool growing at ~100 MB/min is upload copies it has not retired yet.

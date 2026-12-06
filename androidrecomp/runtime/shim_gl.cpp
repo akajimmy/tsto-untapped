@@ -1736,9 +1736,12 @@ void ShimGlTargetResolve(int window_w, int window_h) {
 }
 
 // After the present: the target bound for the game's next frame, at the scale wanted now.
-void ShimGlTargetNext(int window_w, int window_h) {
+void ShimGlTargetNext(int window_w, int window_h, bool hold) {
 #if defined(ARC_HAVE_SDL2)
-  const float want = WantedScale();
+  // While a cutscene video plays the game draws straight to the window, as it did before there was a target: the
+  // video covers the whole frame, and with the target bound the video showed black between its frames in Nick's
+  // game (2026-12-05; not reproduced in a hidden run, cause not found).
+  const float want = hold ? 1.0f : WantedScale();
   const bool was = g_target.bound;
   const float was_scale = g_target.scale;
   bool on = false;
@@ -1762,7 +1765,7 @@ void ShimGlTargetNext(int window_w, int window_h) {
   g_target.bound = on;
   if (on != was || (on && was_scale != g_target.scale)) ApplyPixelState();
 #else
-  (void)window_w, (void)window_h;
+  (void)window_w, (void)window_h, (void)hold;
 #endif
 }
 

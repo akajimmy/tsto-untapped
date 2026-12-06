@@ -19,6 +19,10 @@
 // right after it returns the translation is the game's own, and the scale is applied once, there. Before that the
 // scaling ran as a pass after the frame update and had to remember what it wrote last frame to undo it, and the click
 // test had to run it again to measure icons where they are drawn.
+// Which icons follow the zoom (Nick, 2026-12-05: "all/none/customize"): ARC_INDICATOR_SCALE unset or 1 = all, 0 =
+// none, custom = by group, each on unless its setting is 0: ARC_INDICATOR_SCALE_QUEST (types 1 and 44, the quest
+// marks), _JOB (43, the thumbs up), _GROUND (dropped pieces: 5, 6, 7, 8, 26, 45) and _BUILDING (every other type:
+// rent, a building's reward icon, timers). All are read live, once a frame (the F1 panel).
 // ARC_INDICATOR_SCALE=0 turns this off; ARC_INDICATOR_ZOOM_REF (default 0.75, the game's starting zoom) is the zoom at
 // which they have the game's size.
 
@@ -142,11 +146,47 @@ void ScaleItem(uint64_t item, float s) {
 
 // The game's per-item step 0x12a10f4(manager, item, flag; s0 = dt), called for every item from the manager's update
 // 0x12a9f08 and from three other places (0x12a03fc, 0x12a1f04, 0x12aad34).
+// The group of icons a type belongs to, for the F1 panel's Customize: 0 quest, 1 job done, 2 building, 3 ground.
+int IconGroup(int32_t type) {
+  switch (type) {
+    case 1:
+    case 44:
+      return 0;
+    case 43:
+      return 1;
+    case 5:
+    case 6:
+    case 7:
+    case 8:
+    case 26:
+    case 45:
+      return 3;
+    default:
+      return 2;
+  }
+}
+
+// Whether a group's icons follow the zoom now. The settings are live (the F1 panel) and read once a frame.
+bool GroupOn(int group) {
+  static long frame = -1;
+  static bool on[4] = {true, true, true, true};
+  if (frame != FrameNumber()) {
+    frame = FrameNumber();
+    const char* all = Setting("ARC_INDICATOR_SCALE");
+    const bool custom = all && (*all == 'c' || *all == 'C');
+    const bool every = !all || (!custom && *all != '0');
+    static const char* const kNames[4] = {"ARC_INDICATOR_SCALE_QUEST", "ARC_INDICATOR_SCALE_JOB",
+                                          "ARC_INDICATOR_SCALE_BUILDING", "ARC_INDICATOR_SCALE_GROUND"};
+    for (int g = 0; g < 4; ++g) on[g] = custom ? !SettingOff(kNames[g]) : every;
+  }
+  return on[group];
+}
+
 void PlaceHook(Hooked& h) {
   const uint64_t item = h.X(1);
   if (!detail::IndicatorStepSource(h)) h.Original();
-  const bool on = !SettingOff("ARC_INDICATOR_SCALE");  // live: the F1 panel's Keep Icons in Proportion
-  const float s = IndicatorScale(!on, nullptr);
+  if (!item || !Readable(item, 0x180) || !IsIndicator(item)) return;
+  const float s = IndicatorScale(!GroupOn(IconGroup(Ref<int32_t>(item + 0x164))), nullptr);
   if (s >= 0) ScaleItem(item, s);
 }
 

@@ -83,6 +83,10 @@ const Choice kFonts[] = {{"helvetica", "helvetica", L"Helvetica"},
 const Choice kZooms[] = {{"vanilla", "", L"Vanilla (0.6 to 1.4)"},
                          {"recommended", "", L"Recommended (0.3 to 1.5)"},
                          {"custom", "", L"Custom"}};
+// Keep Icons in Proportion (Nick, 2026-12-05: "all/none/customize", and under customize an on / off each for
+// quest icons, job completion, building rewards and pickups on the ground). The ini words yes and no are the old
+// toggle's, so an older settings.ini still reads right.
+const Choice kIcons[] = {{"yes", "1", L"All"}, {"no", "0", L"None"}, {"custom", "custom", L"Customize"}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -100,20 +104,29 @@ struct Item {
   const Choice* choices;
   int nchoices;
   int def_choice;
+  int under = -1;       // a row shown only while the choice row with this index has the value under_value
+  int under_value = 0;
 };
 
 // Nick's wording (2026-12-03).
 const Item kItems[] = {
     {L"APPEARANCE", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!",
      L"No snow; grass + greenery", kNext, false, -1, nullptr, 0, 0},
-    {L"APPEARANCE", false, kToggle, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
-     L"Money, job and quest icons shrink as you zoom out instead of towering over buildings", kNow, true, -1, nullptr,
-     0, 0},
+    {L"APPEARANCE", false, kChoice, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
+     L"Icons shrink as you zoom out instead of towering over buildings", kNow, false, -1, kIcons, 3, 0},
+    {L"APPEARANCE", true, kToggle, "IconsQuest", "ARC_INDICATOR_SCALE_QUEST", L"Quest icons", nullptr, kNow, true,
+     -1, nullptr, 0, 0, 1, 2},
+    {L"APPEARANCE", true, kToggle, "IconsJob", "ARC_INDICATOR_SCALE_JOB", L"Job completion (thumbs up)", nullptr,
+     kNow, true, -1, nullptr, 0, 0, 1, 2},
+    {L"APPEARANCE", true, kToggle, "IconsBuilding", "ARC_INDICATOR_SCALE_BUILDING", L"Building rewards", nullptr,
+     kNow, true, -1, nullptr, 0, 0, 1, 2},
+    {L"APPEARANCE", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
+     kNow, true, -1, nullptr, 0, 0, 1, 2},
     {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
     {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
-     L"Right click a building or decoration to pick it up", kNow, true, 3, nullptr, 0, 0},
+     L"Right click a building or decoration to pick it up", kNow, true, 7, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning", L"W A S D and the arrow keys move the town",
      kNow, true, -1, nullptr, 0, 0},
     {L"ZOOM", false, kChoice, "ZoomLimits", "ARC_ZOOM_MIN", L"Zoom Limits", nullptr, kNow, false, -1, kZooms, 3, 1},
@@ -128,6 +141,7 @@ constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 
 bool IsZoom(int i) { return kItems[i].choices == kZooms; }
 bool IsFont(int i) { return kItems[i].choices == kFonts; }
+bool IsIcons(int i) { return kItems[i].choices == kIcons; }
 
 int g_value[kCount];
 float g_zoom[2] = {0.3f, 1.5f};  // the custom limits: furthest out, closest in
@@ -195,7 +209,7 @@ void Load() {
       if (IniValue(lines, it.key, &v)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (_stricmp(v.c_str(), it.choices[c].ini) == 0) idx = c;
-      } else if (IsFont(i) && getenv(it.env)) {
+      } else if ((IsFont(i) || IsIcons(i)) && getenv(it.env)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (*it.choices[c].env && _stricmp(getenv(it.env), it.choices[c].env) == 0) idx = c;
       } else if (IsZoom(i) && (getenv("ARC_ZOOM_MIN") || getenv("ARC_ZOOM_MAX"))) {
@@ -325,6 +339,7 @@ ULONG_PTR g_gdiplus = 0;
 
 bool Enabled(int i) { return kItems[i].depends < 0 || g_value[kItems[i].depends] != 0; }
 bool ShowsFields(int i) { return IsZoom(i) && g_value[i] == 2; }
+bool Visible(int i) { return kItems[i].under < 0 || g_value[kItems[i].under] == kItems[i].under_value; }
 
 Gdiplus::Color C(int r, int g, int b, int a = 255) {
   return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b));
@@ -393,8 +408,14 @@ void RenderCard() {
     }
     Geom& gm = g_geom[i];
     gm.y0 = y - 8;
+    if (!Visible(i)) {  // no height: nothing is drawn and nothing can be hit
+      gm.y1 = gm.y0;
+      gm.fy = 0;
+      continue;
+    }
     if (it.compact) {
       y += 46;
+      if (it.under >= 0 && (i + 1 >= kCount || kItems[i + 1].under < 0)) y += 14;  // after the last of a set of sub rows
     } else {
       y += 42;
       if (it.sub) y += text_h(it.sub, sub, inner - 80) + 4;
@@ -457,6 +478,7 @@ void RenderCard() {
       const Item& it = kItems[i];
       const Geom& gm = g_geom[i];
       const bool en = Enabled(i);
+      if (!Visible(i)) continue;
       if (i == 0 || wcscmp(kItems[i - 1].group, it.group) != 0) {
         if (i) g.DrawLine(&line, kPad, gm.y0 - 54, kCardW - kPad, gm.y0 - 54);
         g.DrawString(it.group, -1, &head, Gdiplus::PointF(kPad - 1, gm.y0 - 32), &b_accent);
@@ -467,7 +489,7 @@ void RenderCard() {
       Gdiplus::SolidBrush b_label(Fade(text, en)), b_sub(Fade(grey, en));
       const Gdiplus::Font& lf = it.compact ? item_small : item;
       const float ly = gm.y0 + (it.compact ? 8 : 6);
-      g.DrawString(it.label, -1, &lf, Gdiplus::PointF(kPad - 2, ly), &b_label);
+      g.DrawString(it.label, -1, &lf, Gdiplus::PointF(kPad - 2 + (it.under >= 0 ? 30 : 0), ly), &b_label);
       if (it.when == kNext) {
         Gdiplus::RectF lb;
         g.MeasureString(it.label, -1, &lf, Gdiplus::PointF(0, 0), &lb);

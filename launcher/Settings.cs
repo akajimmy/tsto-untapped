@@ -156,7 +156,9 @@ class SettingsForm : Form
             if (server.SelectedIndex >= 0)
                 File.WriteAllText(Path.Combine(app, "profiles", "current.txt"), ids[server.SelectedIndex] + "\r\n");
             var lines = File.Exists(SettingsPath) ? File.ReadAllLines(SettingsPath).ToList() : new List<string>();
-            SetKey(lines, "ShrinkIndicatorsWithZoom", shrink.Checked ? "yes" : "no");
+            // custom (the F1 panel's Customize, by icon group) is kept while the box stays ticked.
+            bool custom = lines.Any(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s*ShrinkIndicatorsWithZoom\s*=\s*custom\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+            SetKey(lines, "ShrinkIndicatorsWithZoom", shrink.Checked ? (custom ? "custom" : "yes") : "no");
             SetKey(lines, "Font", FontValues[Math.Max(0, font.SelectedIndex)]);
             File.WriteAllLines(SettingsPath, lines);
         }

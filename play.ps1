@@ -84,7 +84,13 @@ if ($settings.ContainsKey("ZoomLimits")) {
 # IndicatorClickMargins: "left top right bottom" percents around a floating icon for the mouse (ARC_INDICATOR_HIT_MARGINS).
 if ($settings.ContainsKey("IndicatorClickMargins")) { $envs.ARC_INDICATOR_HIT_MARGINS = $settings.IndicatorClickMargins }
 if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
-    $envs.ARC_INDICATOR_SCALE = $(if ($settings.ShrinkIndicatorsWithZoom -eq "no") { "0" } else { "1" })
+    # yes = every icon, no = none, custom = by group (the F1 panel's Customize; each group on unless its line says no).
+    $envs.ARC_INDICATOR_SCALE = $(switch ($settings.ShrinkIndicatorsWithZoom) { "no" { "0" } "custom" { "custom" } default { "1" } })
+}
+$iconGroups = [ordered]@{ IconsQuest = "ARC_INDICATOR_SCALE_QUEST"; IconsJob = "ARC_INDICATOR_SCALE_JOB"
+    IconsBuilding = "ARC_INDICATOR_SCALE_BUILDING"; IconsGround = "ARC_INDICATOR_SCALE_GROUND" }
+foreach ($k in $iconGroups.Keys) {
+    if ($settings.ContainsKey($k)) { $envs[$iconGroups[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"

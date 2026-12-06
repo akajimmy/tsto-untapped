@@ -52,6 +52,10 @@ void InstallReward();
 // bonus_src.cpp: the town money and XP bonus 0x129051c, its rating part 0xef3088 and the reward form 0x1290818 from
 // readable source (ARC_SRC_BONUS).
 void InstallBonus();
+// pool_src.cpp: the two shared requirement pools 0xec92b0 (jobs) and 0xf905c4 (quests), with a lookup table in place
+// of the walk over the whole pool. ARC_SRC_POOL (0 the game's own, check both compared).
+void InstallPool();
+void PoolReport();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

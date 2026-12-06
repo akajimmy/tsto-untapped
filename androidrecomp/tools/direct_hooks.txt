@@ -30,3 +30,5 @@
 0x129051c  # town bonus on a money and an XP amount (2 direct calls): mods\bonus_src.cpp ApplyHook
 0xef3088   # rating part of the town bonus (4 direct calls): mods\bonus_src.cpp RatingHook
 0x1290818  # town bonus on a reward (4 direct calls): mods\bonus_src.cpp RewardHook
+0xec92b0   # shared requirement pool, jobs (2 direct calls): mods/pool_src.cpp JobsHook
+0xf905c4   # shared requirement pool, quests (1 direct call): mods/pool_src.cpp QuestsHook

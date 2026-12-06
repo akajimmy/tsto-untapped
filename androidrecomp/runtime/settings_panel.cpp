@@ -136,6 +136,8 @@ const Item kItems[] = {
      kNow, true, -1, nullptr, 0, 0},
     {L"TWEAKS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
      nullptr, kNow, true, -1, nullptr, 0, 0},
+    {L"TWEAKS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,
+     kNow, true, -1, nullptr, 0, 0},
     {L"TWEAKS", true, kToggle, "ZoomMemory", "ARC_ZOOM_MEMORY", L"Remember Zoom Between Sessions", nullptr, kQuiet,
      true, -1, nullptr, 0, 0},
 };

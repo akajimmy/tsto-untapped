@@ -177,6 +177,18 @@ uint64_t OwnerMarked(uint64_t manager, uint64_t owner) {
   return Ref<uint8_t>(n + kNodeValue) ? n : 0;
 }
 
+int Mode();
+long g_no_wait = 0;  // items made with Auto-Collect Drops on
+
+// The port's Auto-Collect Drops (Nick, 2026-12-05: "skip the 2s timer or 1.5 or whatever. anywhere there is a
+// collect duration set to 0"): a dropped reward piece (cash 5, donut 6, XP 7, a special currency 8 and 26, bonus
+// XP 45) gets no wait, so the manager's own self-collect pass takes it at its next update. ARC_AUTO_COLLECT_DROPS,
+// on unless 0, read for every item (the F1 panel). Never in check mode, where the item must be the game's.
+bool NoWait(uint32_t type) {
+  if (type != 5 && type != 6 && type != 7 && type != 8 && type != 26 && type != 45) return false;
+  return Mode() == 1 && !SettingOff("ARC_AUTO_COLLECT_DROPS");
+}
+
 // The wait the manager keeps for (type, id), or its default. Item +0x158 is a countdown in seconds: the manager's
 // update takes the frame time off it (0x12a9ce8) and, for a type that collects itself, removes the item at zero.
 uint32_t TimerFor(uint64_t manager, int32_t type, int32_t id) {
@@ -427,6 +439,10 @@ uint64_t Create(uint64_t manager, uint64_t desc, bool dry, Decided& d) {
     d.timer = TimerFor(manager, static_cast<int32_t>(type), Ref<int32_t>(desc + kDescId));
   }
   if (Ref<float>(desc + kDescTimer) > 0.0f) d.timer = Ref<uint32_t>(desc + kDescTimer);
+  if (!dry && NoWait(static_cast<uint32_t>(type))) {  // the port's own change, not the game's
+    d.timer = 0;
+    if (!g_no_wait++) Log("[item-src] Auto-Collect Drops is on: dropped pieces get no wait\n");
+  }
   if (!dry) Ref<uint32_t>(item + kItemTimer) = d.timer;
 
   // Dimmed, and flag 4.

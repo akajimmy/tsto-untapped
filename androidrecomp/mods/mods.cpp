@@ -58,6 +58,7 @@ void Install() {
   detail::InstallItems();
   detail::InstallUpdate();
   detail::InstallReward();
+  detail::InstallBonus();
   detail::InstallStore();
   detail::InstallStoreSource();
   detail::InstallCamera();

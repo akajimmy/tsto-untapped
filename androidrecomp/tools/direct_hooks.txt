@@ -27,3 +27,6 @@
 0xe1bb0c   # building pick (touch, predicate, kind), 11 callers; the town tap 0x8a9090 at 0x8a972c: mods\tap.cpp TapPickHook
 0x12a10f4  # indicator per-item step and placement (4 callers, the manager update 0x12a9f08 among them): mods\indicators.cpp PlaceHook
 0x129d520  # HUD flight step of one flying element (called from the flyer's update 0x129d3a8): mods\indicators.cpp FlyStepHook
+0x129051c  # town bonus on a money and an XP amount (2 direct calls): mods\bonus_src.cpp ApplyHook
+0xef3088   # rating part of the town bonus (4 direct calls): mods\bonus_src.cpp RatingHook
+0x1290818  # town bonus on a reward (4 direct calls): mods\bonus_src.cpp RewardHook

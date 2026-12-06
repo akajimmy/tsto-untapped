@@ -49,6 +49,9 @@ void InstallUpdate();
 // reward_src.cpp: the reward getters 0x103f500 / 0x103f66c / 0x103f7d8 / 0x103f944 and resolve 0x1040424 from
 // readable source (ARC_SRC_REWARD).
 void InstallReward();
+// bonus_src.cpp: the town money and XP bonus 0x129051c, its rating part 0xef3088 and the reward form 0x1290818 from
+// readable source (ARC_SRC_BONUS).
+void InstallBonus();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

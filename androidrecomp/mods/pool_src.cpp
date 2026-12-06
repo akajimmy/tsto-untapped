@@ -76,7 +76,9 @@ struct Pool {
   Stats stats;
 };
 
-Pool g_pools[2] = {{"jobs", 0xec92b0, 0x1aedca8, 0x1aedca0}, {"quests", 0xf905c4, 0x1af26e8, 0x1af26e0}};
+constexpr uint64_t kSharedJobs = 0xec92b0;    // shared(requirement), jobs
+constexpr uint64_t kSharedQuests = 0xf905c4;  // shared(requirement), quests
+Pool g_pools[2] = {{"jobs", kSharedJobs, 0x1aedca8, 0x1aedca0}, {"quests", kSharedQuests, 0x1af26e8, 0x1af26e0}};
 
 uint64_t TypeNumber(uint64_t requirement) {
   return static_cast<uint32_t>(CallAt(Ref<uint64_t>(Ref<uint64_t>(requirement) + 0x50), {requirement}).x0);
@@ -249,8 +251,8 @@ void PoolReport() {
 
 void InstallPool() {
   if (Mode() == 0) return;
-  Hook(g_pools[0].routine, JobsHook);
-  Hook(g_pools[1].routine, QuestsHook);
+  Hook(kSharedJobs, JobsHook);
+  Hook(kSharedQuests, QuestsHook);
 }
 
 }  // namespace mods::detail

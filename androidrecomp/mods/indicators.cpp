@@ -146,6 +146,46 @@ void ScaleItem(uint64_t item, float s) {
 
 // The game's per-item step 0x12a10f4(manager, item, flag; s0 = dt), called for every item from the manager's update
 // 0x12a9f08 and from three other places (0x12a03fc, 0x12a1f04, 0x12aad34).
+// A collected piece's flight to its HUD counter. The game's flight step 0x129d520(flyer, out position, out scale,
+// record), called for every flying element from the flyer's update 0x129d3a8, gives the element's scale as
+// 1 + (end - 1) x f, where end is the record's +0x10 / +0x14 (the size of the counter's picture over the
+// element's) and f the eased progress, then times record +0x18 / element +0xb8 when both sizes are set. So a
+// piece the zoom had made small jumped to full size as it took off (run rg-drops-consolidated, picture). For an
+// element registered by FlyStartScale the 1 is replaced by its start scale: start + (end - start) x f.
+struct FlyStart {
+  float scale;
+  long frame;
+};
+std::map<uint64_t, FlyStart> g_fly;
+
+void FlyStepHook(Hooked& h) {
+  const uint64_t out = h.X(2), record = h.X(3);
+  h.Original();
+  if (g_fly.empty() || !record || !out) return;
+  const uint64_t element = Ref<uint64_t>(record + 0x20);
+  const auto it = g_fly.find(element);
+  if (it == g_fly.end()) return;
+  if (FrameNumber() - it->second.frame > 1200) {  // an element that never flew, or an address used again
+    g_fly.erase(it);
+    return;
+  }
+  const float start = it->second.scale;
+  bool done = false;
+  for (int axis = 0; axis < 2; ++axis) {
+    const float end = Ref<float>(record + 0x10 + 4 * axis);
+    const int32_t rs = Ref<int32_t>(record + 0x18 + 4 * axis), es = Ref<int32_t>(element + 0xb8 + 4 * axis);
+    const bool sized = Ref<int32_t>(record + 0x18) >= 1 && Ref<int32_t>(record + 0x1c) >= 1 && es != 0;
+    const float ratio = sized ? static_cast<float>(rs) / static_cast<float>(es) : 1.f;
+    float& v = Ref<float>(out + 4 * axis);
+    const float plain = ratio != 0.f ? v / ratio : v;
+    const float span = end - 1.f;
+    const float f = span > 1e-4f || span < -1e-4f ? (plain - 1.f) / span : 0.f;
+    v = (start + (end - start) * f) * ratio;
+    if (f >= 0.999f) done = true;
+  }
+  if (done) g_fly.erase(it);
+}
+
 // The group of icons a type belongs to, for the F1 panel's Customize: 0 quest, 1 job done, 2 building, 3 ground.
 int IconGroup(int32_t type) {
   switch (type) {
@@ -442,10 +482,16 @@ void IndicatorButtons(std::vector<IndicatorButton>* out) {
 }
 
 namespace detail {
+void FlyStartScale(uint64_t element, float scale) {
+  if (g_fly.size() > 512) g_fly.clear();
+  g_fly[element] = {scale, FrameNumber()};
+}
+
 
 void InstallIndicators() {
   // Always: IndicatorButtons needs the game object.
   Hook(0x9d4f70, GameUpdateHook);
+  Hook(0x129d520, FlyStepHook);  // a collected piece keeps its zoom scale as it takes off
   // The zoom scaling, inside the game's own per-item placement (live under ARC_INDICATOR_SCALE).
   Hook(0x12a10f4, PlaceHook);
   // Only with the mouse going straight to the UI: a touch screen keeps the game's own finger-sized boxes.

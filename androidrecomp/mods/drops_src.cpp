@@ -179,6 +179,7 @@ struct Drop {
   float point[3] = {0, 0, 0};
   uint8_t reward[0x50] = {0};
   bool dry = false;          // check mode: compute and list, create and award nothing
+  bool consolidate = false;  // the port's Consolidate Drops: every currency drops as one piece
   std::vector<Piece>* list = nullptr;
   long pieces = 0;
 };
@@ -187,7 +188,10 @@ struct Drop {
 void Split(Drop& d, int type, uint32_t amount, uint32_t id) {
   if (!amount) return;
   const uint64_t q = d.request;
-  const bool one_piece = Ref<uint8_t>(q + kReqOnePiece) & 1;
+  // The port's own change, not the game's (Nick, 2026-12-05: "when a reward drops e.g. multiple piles of cash and
+  // multip xp tokens, combine them into one. some value, fewer icons/taps"): with Consolidate Drops on, every
+  // drop is split the way the game splits one that asks for one piece per currency.
+  const bool one_piece = (Ref<uint8_t>(q + kReqOnePiece) & 1) || d.consolidate;
   const bool make_items = Ref<uint8_t>(q + kReqMakeItems) & 1;
   const uint64_t name = Ref<uint64_t>(q + kReqName), text = Ref<uint64_t>(q + kReqText);
   const uint32_t number = Ref<uint32_t>(q + kReqNumber);
@@ -267,12 +271,20 @@ struct Totals {
   uint64_t owner_after = 0;
 };
 
+int Mode();
+long g_consolidated = 0;  // drops made with Consolidate Drops on
+
 // 0x12ad758. In a dry run nothing outside this function's own copies is written.
 Totals DropRewards(uint64_t q, bool dry, std::vector<Piece>* list) {
   Drop d;
   d.request = q;
   d.dry = dry;
   d.list = list;
+  // Consolidate Drops (ARC_CONSOLIDATE_DROPS, live from the F1 panel; on unless 0). Never in check mode, where
+  // the pieces must be the game's.
+  d.consolidate = !dry && Mode() == 1 && !SettingOff("ARC_CONSOLIDATE_DROPS");
+  if (d.consolidate && !g_consolidated++)
+    Log("[drops-src] Consolidate Drops is on: each currency of a drop is one piece\n");
   Totals t;
   const uint64_t asked_owner = Ref<uint64_t>(q + kReqOwner);  // before a character stops being the owner below
 

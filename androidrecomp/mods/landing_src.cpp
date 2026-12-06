@@ -362,13 +362,10 @@ Decided Collect(uint64_t carrier, uint64_t item, bool dry) {
                              .S(2, 0.0f));
       // The port's own change, not the game's (2026-12-05): an item the icon scaling has made smaller for the zoom
       // (indicators.cpp, ScaleItem) hands that scale on, so the picture does not jump back to full size as it
-      // leaves for the counter. The game leaves the new element at scale 1.
+      // leaves for the counter. The game's flight starts every element at scale 1 (see FlyStepHook there).
       {
-        const float a = Ref<float>(item + 0x8), b = Ref<float>(item + 0x1c);
-        if (a > 0.0f && a < 1.0f && b > 0.0f && b < 1.0f) {
-          Ref<float>(element + 0x8) = a;
-          Ref<float>(element + 0x1c) = b;
-        }
+        const float a = Ref<float>(item + 0x8);
+        if (a > 0.0f && a < 1.0f) FlyStartScale(element, a);
       }
       const uint64_t taken = kind == kKindListed
                                  ? Call(kHudFlyToListed, {hud, element, index}).x0

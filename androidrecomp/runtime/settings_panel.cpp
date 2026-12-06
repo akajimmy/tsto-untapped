@@ -134,6 +134,8 @@ const Item kItems[] = {
      true, -1, nullptr, 0, 0},
     {L"TWEAKS", true, kToggle, "StoreOpenLeft", "ARC_STORE_OPEN_LEFT", L"Always Start Store at First Page", nullptr,
      kNow, true, -1, nullptr, 0, 0},
+    {L"TWEAKS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
+     nullptr, kNow, true, -1, nullptr, 0, 0},
     {L"TWEAKS", true, kToggle, "ZoomMemory", "ARC_ZOOM_MEMORY", L"Remember Zoom Between Sessions", nullptr, kQuiet,
      true, -1, nullptr, 0, 0},
 };

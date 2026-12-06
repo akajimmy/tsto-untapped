@@ -59,6 +59,8 @@ void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).
 // True when it ran the step; false when the caller must run the game's own.
 bool IndicatorStepSource(game::Hooked& h);
+// indicators.cpp: an element about to fly to a HUD counter starts its flight at this scale instead of 1.
+void FlyStartScale(uint64_t element, float scale);
 // culling_src.cpp: the game's culling routines 0x71b8f0, 0x10544e4, 0x11dac8c from readable source (the default;
 // ARC_SRC_CULL=0 the game's own, check both). Each is true when it did the work, false when the caller must run
 // the game's own.

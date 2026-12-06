@@ -97,6 +97,12 @@ foreach ($k in $iconGroups.Keys) {
 if ($settings.ContainsKey("SmoothEdges")) {
     $envs.ARC_RENDER_SCALE = $(switch ($settings.SmoothEdges) { "1.5" { "1.5" } "2" { "2" } default { "1" } })
 }
+# WheelZoomSpeed: slow, normal or fast = one notch of the mouse wheel multiplies the zoom by 1.05, 1.1 or 1.2
+# (ARC_ZOOM_SPEED). A number between 1.01 and 2 is passed on as it is.
+if ($settings.ContainsKey("WheelZoomSpeed")) {
+    $envs.ARC_ZOOM_SPEED = $(switch -Regex ($settings.WheelZoomSpeed) {
+        '^slow$' { "1.05" } '^fast$' { "1.2" } '^[12](\.\d+)?$' { $settings.WheelZoomSpeed } default { "1.1" } })
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

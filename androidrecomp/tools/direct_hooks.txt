@@ -32,3 +32,4 @@
 0x1290818  # town bonus on a reward (4 direct calls): mods\bonus_src.cpp RewardHook
 0xec92b0   # shared requirement pool, jobs (2 direct calls): mods/pool_src.cpp JobsHook
 0xf905c4   # shared requirement pool, quests (1 direct call): mods/pool_src.cpp QuestsHook
+0x1036c78  # lookup of an object by id: cache tree, else a walk over the whole set (131 direct calls): mods/idfind_src.cpp FindHook

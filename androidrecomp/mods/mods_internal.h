@@ -56,6 +56,9 @@ void InstallBonus();
 // of the walk over the whole pool. ARC_SRC_POOL (0 the game's own, check both compared).
 void InstallPool();
 void PoolReport();
+// idfind_src.cpp: the lookup by id 0x1036c78 (cache tree, else a walk over the set of objects) as host code.
+// ARC_SRC_IDFIND (0 the game's own, check both compared).
+void InstallIdFind();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

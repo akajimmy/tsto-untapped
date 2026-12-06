@@ -152,6 +152,42 @@ void TraceFile(const char* what, const char* path, bool found) {
             path ? path : "(null)");
 }
 
+// Slow opens (local, 2026-12-06). Some starts spend 6 to 8 s in the frame that opens the index file of every
+// package, and others none; a timing outside the game put the cost in opening a file, not in reading it (CODE-MAP
+// section 1, A slow first start). This times every open the game makes (path mapping, the overlay lookup and the
+// open itself) and logs the ones over ARC_SLOW_OPEN_MS (default 5; 0 switches the lines off), at most 40 lines a
+// session, and a running total every 250 opens, so a slow start names its files and a fast one shows the baseline:
+//   [file] slow open: 8.1 ms  fopen  D:\...\0
+//   [file] opens so far: 500, 1612 ms in all; 203 over 5 ms (1570 ms); slowest 9.3 ms
+struct OpenTimer {
+  using Clock = std::chrono::steady_clock;
+  const char* what;
+  Clock::time_point start = Clock::now();
+  explicit OpenTimer(const char* w) : what(w) {}
+  void Done(const char* path) {
+    static std::mutex mu;
+    static long count = 0, slow = 0, lines = 0;
+    static double total = 0, slow_total = 0, slowest = 0;
+    static const double limit = [] {
+      const char* v = getenv("ARC_SLOW_OPEN_MS");
+      return v ? atof(v) : 5.0;
+    }();
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    std::lock_guard<std::mutex> lock(mu);
+    ++count;
+    total += ms;
+    if (ms > slowest) slowest = ms;
+    if (limit > 0 && ms >= limit) {
+      ++slow;
+      slow_total += ms;
+      if (++lines <= 40) fprintf(stderr, "[file] slow open: %.1f ms  %s  %s\n", ms, what, path ? path : "(null)");
+    }
+    if (count % 250 == 0)
+      fprintf(stderr, "[file] opens so far: %ld, %.0f ms in all; %ld over %.0f ms (%.0f ms); slowest %.1f ms\n",
+              count, total, slow, limit, slow_total, slowest);
+  }
+};
+
 // ARC_PATH_MAP="GUESTPREFIX=HOSTDIR[;GUESTPREFIX=HOSTDIR...]" (local, 2026-11-30). An absolute Android path
 // otherwise reaches the Windows CRT unchanged and names nothing. Added for the game's own curl/OpenSSL, whose
 // trust store is Android's /system/etc/security/cacerts (hashed PEM files); without it every https peer fails
@@ -480,8 +516,10 @@ FILE* Fopen(const char* path, const char* mode) {
     binary[n++] = *m;
   }
   if (!has_b) binary[n++] = 'b';
+  OpenTimer timer("fopen");
   path = MapGuestPath(path, binary[0] == 'r' && !strchr(binary, '+') ? kOpenRead : kOpenWrite);
   FILE* f = fopen(path, binary);
+  timer.Done(path);
   TraceFile("fopen", path, f != nullptr);
   RememberOpen(f, path);
   return f;
@@ -503,12 +541,14 @@ FILE* Freopen(const char* path, const char* mode, FILE* stream) {
 
 int Open(const char* path, int flags, ...) {
   if (IsRandomDevice(path)) return kRandomFd;
+  OpenTimer timer("open");
   path = MapGuestPath(path, (flags & 3) == 0 ? kOpenRead : kOpenWrite);  // O_RDONLY or not
 #if defined(_WIN32)
   const int fd = _open(path, TranslateOpenFlags(flags), _S_IREAD | _S_IWRITE);
 #else
   const int fd = ::open(path, flags, 0644);
 #endif
+  timer.Done(path);
   TraceFile("open", path, fd >= 0);
   return fd;
 }

@@ -87,6 +87,9 @@ const Choice kZooms[] = {{"vanilla", "", L"Vanilla (0.6 to 1.4)"},
 // quest icons, job completion, building rewards and pickups on the ground). The ini words yes and no are the old
 // toggle's, so an older settings.ini still reads right.
 const Choice kIcons[] = {{"yes", "1", L"All"}, {"no", "0", L"None"}, {"custom", "custom", L"Customize"}};
+// Smooth Edges (2026-12-05): the game drawn into a larger target of the port's own and scaled down (shim_gl.cpp,
+// ARC_RENDER_SCALE).
+const Choice kScales[] = {{"off", "1", L"Off"}, {"1.5", "1.5", L"1.5x"}, {"2", "2", L"2x (smoothest)"}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -123,10 +126,12 @@ const Item kItems[] = {
     {L"APPEARANCE", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
      kNow, true, -1, nullptr, 0, 0, 1, 2},
     {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
+    {L"APPEARANCE", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",
+     L"Draws the town at a higher resolution, then scales it down", kNow, false, -1, kScales, 3, 0},
     {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
-     L"Right click a building or decoration to pick it up", kNow, true, 7, nullptr, 0, 0},
+     L"Right click a building or decoration to pick it up", kNow, true, 8, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning", L"W A S D and the arrow keys move the town",
      kNow, true, -1, nullptr, 0, 0},
     {L"ZOOM", false, kChoice, "ZoomLimits", "ARC_ZOOM_MIN", L"Zoom Limits", nullptr, kNow, false, -1, kZooms, 3, 1},
@@ -146,6 +151,7 @@ constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 bool IsZoom(int i) { return kItems[i].choices == kZooms; }
 bool IsFont(int i) { return kItems[i].choices == kFonts; }
 bool IsIcons(int i) { return kItems[i].choices == kIcons; }
+bool IsScale(int i) { return kItems[i].choices == kScales; }
 
 int g_value[kCount];
 float g_zoom[2] = {0.3f, 1.5f};  // the custom limits: furthest out, closest in
@@ -213,7 +219,7 @@ void Load() {
       if (IniValue(lines, it.key, &v)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (_stricmp(v.c_str(), it.choices[c].ini) == 0) idx = c;
-      } else if ((IsFont(i) || IsIcons(i)) && getenv(it.env)) {
+      } else if ((IsFont(i) || IsIcons(i) || IsScale(i)) && getenv(it.env)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (*it.choices[c].env && _stricmp(getenv(it.env), it.choices[c].env) == 0) idx = c;
       } else if (IsZoom(i) && (getenv("ARC_ZOOM_MIN") || getenv("ARC_ZOOM_MAX"))) {

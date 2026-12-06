@@ -95,6 +95,10 @@ int64_t ShimNetBytesReceived();
 int64_t ShimNetLastIoMs();
 int64_t ShimMsSinceLaunch();
 void ShimGlDrawCheckReport();  // one line of draw-check totals (the vertex-state check, shim_gl.cpp)
+// The game's frame in a target of the port's own (ARC_RENDER_SCALE, shim_gl.cpp): copied down to the window before
+// the video, the panel and a screenshot; bound again after the present.
+void ShimGlTargetResolve(int window_w, int window_h);
+void ShimGlTargetNext(int window_w, int window_h);
 int64_t ShimLastSaveDoneMs();  // ms since launch of the last "Server save Done!", -1 when none (exit after a fault)
 // The same, for the title screen's FrontEndState_TapToContinue (ARC_AUTO_CONTINUE in arc_boot).
 void ShimNoteTapToContinue();

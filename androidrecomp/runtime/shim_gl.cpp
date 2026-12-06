@@ -29,6 +29,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include "settings_panel.h"
 #include "shim.h"
 
 #if defined(ARC_HAVE_SDL2)
@@ -1457,9 +1458,210 @@ void CtxTexParameterf(Arm64Ctx* c) {
          ARC_S_R(c, 0));
 }
 
+// ---- The game's frame in a target of the port's own (2026-12-05, Nick: "parts of the graphics pipeline that would
+// allow us to e.g. apply some (better) anti-aliasing") ----
+//
+// The game imports no framebuffer call: it draws straight to the window. With ARC_RENDER_SCALE above 1 the port
+// binds a framebuffer of its own, SCALE times the window in each direction, and the game draws into that without
+// knowing: the four calls of the game's that speak in pixels (glViewport, glScissor, glLineWidth, and glGetIntegerv
+// for the viewport and scissor box) are multiplied or divided by the scale on the way through. Before the video,
+// the F1 panel and any screenshot, the frame is copied down to the window with a linear filter (ShimGlTargetResolve;
+// at scale 2 that is the average of each 2 x 2 block), and after the present the target is bound again for the next
+// frame (ShimGlTargetNext). The game's own sizes, touch positions and scissor boxes stay in window pixels.
+struct RenderTarget {
+  GLuint fbo = 0, color = 0, depth = 0;
+  int w = 0, h = 0;      // the target's size in pixels
+  float scale = 1.0f;    // what the game's pixel values are multiplied by while it is bound
+  bool bound = false;    // the game is drawing into it
+  bool failed = false;   // it could not be made; said once, not tried again at that size
+  int failed_w = 0, failed_h = 0;
+};
+RenderTarget g_target;
+struct PixelState {
+  int viewport[4] = {0, 0, 0, 0};
+  int scissor[4] = {0, 0, 0, 0};
+  float line = 1.0f;
+  bool viewport_set = false, scissor_set = false, line_set = false;
+};
+PixelState g_pixels;  // what the game last asked for, in window pixels
+
+float TargetScale() { return g_target.bound ? g_target.scale : 1.0f; }
+
+// A box's two edges are scaled and rounded, not its origin and size, so boxes that touched still touch.
+void ScaleBox(const int in[4], float s, int out[4]) {
+  const int x0 = static_cast<int>(in[0] * s + (in[0] < 0 ? -0.5f : 0.5f));
+  const int y0 = static_cast<int>(in[1] * s + (in[1] < 0 ? -0.5f : 0.5f));
+  const int x1 = static_cast<int>((in[0] + in[2]) * s + 0.5f), y1 = static_cast<int>((in[1] + in[3]) * s + 0.5f);
+  out[0] = x0, out[1] = y0, out[2] = x1 - x0, out[3] = y1 - y0;
+}
+
+void ApplyPixelState() {
+  static auto viewport = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei)>(Real("glViewport"));
+  static auto scissor = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei)>(Real("glScissor"));
+  static auto line = reinterpret_cast<void (*)(float)>(Real("glLineWidth"));
+  const float s = TargetScale();
+  int b[4];
+  if (g_pixels.viewport_set && viewport) ScaleBox(g_pixels.viewport, s, b), viewport(b[0], b[1], b[2], b[3]);
+  if (g_pixels.scissor_set && scissor) ScaleBox(g_pixels.scissor, s, b), scissor(b[0], b[1], b[2], b[3]);
+  if (g_pixels.line_set && line) line(g_pixels.line * s);
+}
+
+void Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+  static auto real = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei)>(Real("glViewport"));
+  g_pixels.viewport[0] = x, g_pixels.viewport[1] = y, g_pixels.viewport[2] = w, g_pixels.viewport[3] = h;
+  g_pixels.viewport_set = true;
+  int b[4];
+  ScaleBox(g_pixels.viewport, TargetScale(), b);
+  if (real) real(b[0], b[1], b[2], b[3]);
+}
+
+void Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+  static auto real = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei)>(Real("glScissor"));
+  g_pixels.scissor[0] = x, g_pixels.scissor[1] = y, g_pixels.scissor[2] = w, g_pixels.scissor[3] = h;
+  g_pixels.scissor_set = true;
+  int b[4];
+  ScaleBox(g_pixels.scissor, TargetScale(), b);
+  if (real) real(b[0], b[1], b[2], b[3]);
+}
+
+// The game is told what it asked for, not what the driver holds.
+void GetIntegerv(GLenum name, GLint* out) {
+  static auto real = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+  if (out && g_target.bound) {
+    if (name == 0x0BA2 /* GL_VIEWPORT */ && g_pixels.viewport_set) {
+      memcpy(out, g_pixels.viewport, sizeof g_pixels.viewport);
+      return;
+    }
+    if (name == 0x0C10 /* GL_SCISSOR_BOX */ && g_pixels.scissor_set) {
+      memcpy(out, g_pixels.scissor, sizeof g_pixels.scissor);
+      return;
+    }
+  }
+  if (real) real(name, out);
+}
+
+struct TargetGl {
+  void (*GenFramebuffers)(int, GLuint*);
+  void (*BindFramebuffer)(GLenum, GLuint);
+  void (*FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+  void (*GenRenderbuffers)(int, GLuint*);
+  void (*BindRenderbuffer)(GLenum, GLuint);
+  void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+  void (*FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+  GLenum (*CheckFramebufferStatus)(GLenum);
+  void (*BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned, GLenum);
+  void (*GenTextures)(int, GLuint*);
+  void (*BindTexture)(GLenum, GLuint);
+  void (*TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
+  void (*TexParameteri)(GLenum, GLenum, GLint);
+  void (*GetIntegerv)(GLenum, GLint*);
+  unsigned char (*IsEnabled)(GLenum);
+  void (*Enable)(GLenum);
+  void (*Disable)(GLenum);
+  void (*Clear)(unsigned);
+  bool ok = false;
+};
+const TargetGl& TargetFns() {
+  static TargetGl g = [] {
+    TargetGl t{};
+#define ARC_T(field, name) t.field = reinterpret_cast<decltype(t.field)>(Real(name))
+    ARC_T(GenFramebuffers, "glGenFramebuffers");
+    ARC_T(BindFramebuffer, "glBindFramebuffer");
+    ARC_T(FramebufferTexture2D, "glFramebufferTexture2D");
+    ARC_T(GenRenderbuffers, "glGenRenderbuffers");
+    ARC_T(BindRenderbuffer, "glBindRenderbuffer");
+    ARC_T(RenderbufferStorage, "glRenderbufferStorage");
+    ARC_T(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
+    ARC_T(CheckFramebufferStatus, "glCheckFramebufferStatus");
+    ARC_T(BlitFramebuffer, "glBlitFramebuffer");
+    ARC_T(GenTextures, "glGenTextures");
+    ARC_T(BindTexture, "glBindTexture");
+    ARC_T(TexImage2D, "glTexImage2D");
+    ARC_T(TexParameteri, "glTexParameteri");
+    ARC_T(GetIntegerv, "glGetIntegerv");
+    ARC_T(IsEnabled, "glIsEnabled");
+    ARC_T(Enable, "glEnable");
+    ARC_T(Disable, "glDisable");
+    ARC_T(Clear, "glClear");
+#undef ARC_T
+    t.ok = t.GenFramebuffers && t.BindFramebuffer && t.FramebufferTexture2D && t.GenRenderbuffers &&
+           t.BindRenderbuffer && t.RenderbufferStorage && t.FramebufferRenderbuffer && t.CheckFramebufferStatus &&
+           t.BlitFramebuffer && t.GenTextures && t.BindTexture && t.TexImage2D && t.TexParameteri && t.GetIntegerv &&
+           t.IsEnabled && t.Enable && t.Disable && t.Clear;
+    return t;
+  }();
+  return g;
+}
+
+constexpr GLenum kFramebuffer = 0x8D40, kReadFramebuffer = 0x8CA8, kDrawFramebuffer = 0x8CA9;
+
+// ARC_RENDER_SCALE (the F1 panel's live value first): 1 or nothing is the window itself; up to 2.
+float WantedScale() {
+  const char* v = LiveSetting("ARC_RENDER_SCALE");
+  if (!v || !*v) return 1.0f;
+  const float s = static_cast<float>(atof(v));
+  if (!(s > 1.01f)) return 1.0f;
+  return s > 2.0f ? 2.0f : s;
+}
+
+// The target at w x h, made or resized. False when the driver will not have it.
+bool EnsureTarget(int w, int h) {
+  const TargetGl& gl = TargetFns();
+  if (!gl.ok) return false;
+  if (g_target.fbo && g_target.w == w && g_target.h == h) return true;
+  if (g_target.failed && g_target.failed_w == w && g_target.failed_h == h) return false;
+  GLint max_size = 0, old_tex = 0;
+  gl.GetIntegerv(0x0D33 /* GL_MAX_TEXTURE_SIZE */, &max_size);
+  bool ok = w <= max_size && h <= max_size;
+  if (ok) {
+    gl.GetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */, &old_tex);
+    if (!g_target.fbo) {
+      gl.GenFramebuffers(1, &g_target.fbo);
+      gl.GenTextures(1, &g_target.color);
+      gl.GenRenderbuffers(1, &g_target.depth);
+    }
+    gl.BindTexture(0x0DE1, g_target.color);
+    gl.TexParameteri(0x0DE1, 0x2801 /* MIN_FILTER */, 0x2601 /* LINEAR */);
+    gl.TexParameteri(0x0DE1, 0x2800 /* MAG_FILTER */, 0x2601);
+    gl.TexParameteri(0x0DE1, 0x2802 /* WRAP_S */, 0x812F /* CLAMP_TO_EDGE */);
+    gl.TexParameteri(0x0DE1, 0x2803 /* WRAP_T */, 0x812F);
+    gl.TexImage2D(0x0DE1, 0, 0x8058 /* RGBA8 */, w, h, 0, 0x1908 /* RGBA */, 0x1401, nullptr);
+    gl.BindTexture(0x0DE1, static_cast<GLuint>(old_tex));
+    gl.BindRenderbuffer(0x8D41, g_target.depth);
+    gl.RenderbufferStorage(0x8D41, 0x88F0 /* DEPTH24_STENCIL8 */, w, h);
+    gl.BindRenderbuffer(0x8D41, 0);
+    gl.BindFramebuffer(kFramebuffer, g_target.fbo);
+    gl.FramebufferTexture2D(kFramebuffer, 0x8CE0 /* COLOR_ATTACHMENT0 */, 0x0DE1, g_target.color, 0);
+    gl.FramebufferRenderbuffer(kFramebuffer, 0x821A /* DEPTH_STENCIL_ATTACHMENT */, 0x8D41, g_target.depth);
+    const GLenum status = gl.CheckFramebufferStatus(kFramebuffer);
+    ok = status == 0x8CD5 /* FRAMEBUFFER_COMPLETE */;
+    if (ok) {
+      // A new target holds nothing defined: cleared once, whatever the scissor box is.
+      const bool scissor = gl.IsEnabled(0x0C11) != 0;
+      if (scissor) gl.Disable(0x0C11);
+      gl.Clear(0x4000 | 0x0100 | 0x0400);
+      if (scissor) gl.Enable(0x0C11);
+    } else {
+      fprintf(stderr, "[gl] render target %dx%d is not complete (status %#x)\n", w, h, status);
+    }
+    gl.BindFramebuffer(kFramebuffer, 0);
+  } else {
+    fprintf(stderr, "[gl] render target %dx%d is larger than the driver's %d\n", w, h, max_size);
+  }
+  if (!ok) {
+    g_target.failed = true, g_target.failed_w = w, g_target.failed_h = h;
+    g_target.w = g_target.h = 0;
+    return false;
+  }
+  g_target.w = w, g_target.h = h;
+  return true;
+}
+
 void CtxLineWidth(Arm64Ctx* c) {
   static auto real = reinterpret_cast<void (*)(float)>(Real("glLineWidth"));
-  if (real) real(ARC_S_R(c, 0));
+  g_pixels.line = ARC_S_R(c, 0);
+  g_pixels.line_set = true;
+  if (real) real(g_pixels.line * TargetScale());
 }
 
 void CtxUniform1f(Arm64Ctx* c) {
@@ -1515,6 +1717,55 @@ uint64_t EglGetProcAddress(const char* name) {
 #endif
 }
 
+// The game's frame copied down to the window, which is then what the video, the panel and a screenshot draw on and
+// read. Called with the context current, after the game's frame and before those.
+void ShimGlTargetResolve(int window_w, int window_h) {
+#if defined(ARC_HAVE_SDL2)
+  if (!g_target.bound || window_w <= 0 || window_h <= 0) return;
+  const TargetGl& gl = TargetFns();
+  gl.BindFramebuffer(kReadFramebuffer, g_target.fbo);
+  gl.BindFramebuffer(kDrawFramebuffer, 0);
+  const bool scissor = gl.IsEnabled(0x0C11) != 0;
+  if (scissor) gl.Disable(0x0C11);
+  gl.BlitFramebuffer(0, 0, g_target.w, g_target.h, 0, 0, window_w, window_h, 0x4000, 0x2601 /* LINEAR */);
+  if (scissor) gl.Enable(0x0C11);
+  gl.BindFramebuffer(kFramebuffer, 0);
+#else
+  (void)window_w, (void)window_h;
+#endif
+}
+
+// After the present: the target bound for the game's next frame, at the scale wanted now.
+void ShimGlTargetNext(int window_w, int window_h) {
+#if defined(ARC_HAVE_SDL2)
+  const float want = WantedScale();
+  const bool was = g_target.bound;
+  const float was_scale = g_target.scale;
+  bool on = false;
+  if (want > 1.0f && window_w > 0 && window_h > 0) {
+    const int w = static_cast<int>(window_w * want + 0.5f), h = static_cast<int>(window_h * want + 0.5f);
+    const bool fresh = !(g_target.fbo && g_target.w == w && g_target.h == h);
+    on = EnsureTarget(w, h);
+    if (on) {
+      // The scale the pixel calls use is the target's real one, so a rounded size still fills exactly.
+      g_target.scale = want;
+      TargetFns().BindFramebuffer(kFramebuffer, g_target.fbo);
+      if (fresh)
+        fprintf(stderr, "[gl] the game draws into a %dx%d target (scale %.2f), copied down to the %dx%d window\n", w,
+                h, want, window_w, window_h);
+    }
+  }
+  if (!on && was) {
+    TargetFns().BindFramebuffer(kFramebuffer, 0);
+    fprintf(stderr, "[gl] the game draws straight to the window again\n");
+  }
+  g_target.bound = on;
+  if (on != was || (on && was_scale != g_target.scale)) ApplyPixelState();
+#else
+  (void)window_w, (void)window_h;
+#endif
+}
+
 void ShimRegisterGL() {
 #if defined(ARC_HAVE_SDL2)
   for (const CtxEntry& e : kCtxTable)
@@ -1546,6 +1797,9 @@ uint64_t ShimResolveGL(const char* name) {
   // No context, no GL driver to ask. The window is opened before the engine is
   // loaded precisely so this can answer.
   if (!SDL_GL_GetCurrentContext()) return 0;
+  if (strcmp(name, "glViewport") == 0) return reinterpret_cast<uint64_t>(&Viewport);
+  if (strcmp(name, "glScissor") == 0) return reinterpret_cast<uint64_t>(&Scissor);
+  if (strcmp(name, "glGetIntegerv") == 0) return reinterpret_cast<uint64_t>(&GetIntegerv);
   if (strcmp(name, "glShaderSource") == 0)
     return reinterpret_cast<uint64_t>(&ShaderSource);
   if (strcmp(name, "glCompileShader") == 0)

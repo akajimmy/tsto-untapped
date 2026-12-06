@@ -5893,6 +5893,8 @@ int main(int argc, char** argv) {
             }
           }
         }
+        // With a render scale, the game's frame is in the port's own target: copied down to the window first.
+        arc::ShimGlTargetResolve(window.width(), window.height());
         // The playing cutscene over the game's frame (see video_end above), before any screenshot of the frame.
         if (video_on && alive) {
           bool fresh = false;
@@ -5919,6 +5921,7 @@ int main(int argc, char** argv) {
           pending_shot.clear();
         }
         window.Present();
+        arc::ShimGlTargetNext(window.width(), window.height());
 #if defined(_WIN32)
         // ARC_GL_FINISH=1 (local, 2026-11-30): glFinish after each present, to test whether the driver's 1 GB
         // pool growing at ~100 MB/min is upload copies it has not retired yet.

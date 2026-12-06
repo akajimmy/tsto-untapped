@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -299,12 +300,53 @@ void CompareRewards(uint64_t ours, uint64_t games) {
   }
 }
 
+uint64_t g_note_owner = 0;  // RewardOwnerNote: whose reward the next resolve is for
+bool g_note_quiet = false;
+
+// The name a building or character gives itself (its method +0x48), or a word when there is none to ask.
+std::string OwnerName(uint64_t owner) {
+  if (!owner) return "(owner not known)";
+  if (!Readable(owner, 8) || !Readable(Ref<uint64_t>(owner), 0x50)) return "(owner unreadable)";
+  const uint64_t name = Method(owner, 0x48, {owner}).x0;
+  if (!name || !Readable(name, 1)) return "(no name)";
+  std::string out;
+  for (uint64_t i = 0; i < 80 && Readable(name + i, 1) && Ref<char>(name + i); ++i) out += Ref<char>(name + i);
+  return out;
+}
+
+// A reward's amounts and which of them have a formula, as text, for the formula log.
+std::string Amounts(uint64_t reward) {
+  char b[160];
+  snprintf(b, sizeof b, "money %u%s, xp %u%s, donuts %u%s, chance %.3f%s (flags %u)", Ref<uint32_t>(reward + kRewMoney),
+           Ref<uint64_t>(reward + kRewMoneyFormula) ? " [formula]" : "", Ref<uint32_t>(reward + kRewXp),
+           Ref<uint64_t>(reward + kRewXpFormula) ? " [formula]" : "", Ref<uint32_t>(reward + kRewDonuts),
+           Ref<uint64_t>(reward + kRewDonutsFormula) ? " [formula]" : "", Ref<float>(reward + kRewChance),
+           Ref<uint64_t>(reward + kRewChanceFormula) ? " [formula]" : "", Ref<uint8_t>(reward + kRewChanceFlags));
+  std::string out = b;
+  for (uint64_t i = 0; i < Ref<uint32_t>(reward + kRewSpecials) && i < 8; ++i) {
+    const uint64_t entry = Ref<uint64_t>(reward + kRewSpecialList) + i * kSpecialSize;
+    snprintf(b, sizeof b, ", special %u: %u%s%s", Ref<uint32_t>(entry + kSpecialId), Ref<uint32_t>(entry + kSpecialAmount),
+             Ref<uint64_t>(entry + kSpecialFormula) ? " [formula]" : "",
+             Ref<uint64_t>(entry + kSpecialTimes) ? " [times formula]" : "");
+    out += b;
+  }
+  return out;
+}
+
 void ResolveHook(Hooked& h) {
+  const uint64_t note_owner = g_note_owner;
+  const bool quiet = g_note_quiet;
+  g_note_owner = 0;
+  g_note_quiet = false;
   if (Mode() == 0) return h.Original();
   const uint64_t reward = h.X(0), context = h.X(1);
   ++g_stats.resolves;
   if (Ref<uint8_t>(reward + kRewChanceFlags)) ++g_stats.with_chance;
-  if (HasFormula(reward)) ++g_stats.with_formula;
+  const bool formula = HasFormula(reward);
+  if (formula) ++g_stats.with_formula;
+  // A reward with a formula (rare: 2 of 41 in Nick's play, 2026-12-05): who it is for and what it was before.
+  const bool tell = formula && !quiet && g_stats.with_formula <= 200;
+  const std::string before = tell ? Amounts(reward) : std::string();
   if (Mode() == 1) {
     Resolve(reward, context);
   } else {
@@ -324,10 +366,18 @@ void ResolveHook(Hooked& h) {
     Log("[reward-src] frame %ld: resolved to money %u, xp %u, donuts %u, %u special\n", FrameNumber(),
         Ref<uint32_t>(reward + kRewMoney), Ref<uint32_t>(reward + kRewXp), Ref<uint32_t>(reward + kRewDonuts),
         Ref<uint32_t>(reward + kRewSpecials));
+  if (tell)
+    Log("[reward-src] frame %ld: a reward with a formula, of %s: before: %s; after: %s\n", FrameNumber(),
+        OwnerName(note_owner).c_str(), before.c_str(), Amounts(reward).c_str());
   Report();
 }
 
 }  // namespace
+
+void RewardOwnerNote(uint64_t owner, bool quiet) {
+  g_note_owner = owner;
+  g_note_quiet = quiet;
+}
 
 void InstallReward() {
   if (Mode() == 0) return;

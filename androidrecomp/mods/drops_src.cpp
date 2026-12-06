@@ -274,6 +274,7 @@ Totals DropRewards(uint64_t q, bool dry, std::vector<Piece>* list) {
   d.dry = dry;
   d.list = list;
   Totals t;
+  const uint64_t asked_owner = Ref<uint64_t>(q + kReqOwner);  // before a character stops being the owner below
 
   if (!dry && Ref<uint64_t>(q + kReqSourceOut)) Call(kCopySource, {Ref<uint64_t>(q + kReqSourceOut), Ref<uint64_t>(q + kReqSource)});
 
@@ -304,6 +305,7 @@ Totals DropRewards(uint64_t q, bool dry, std::vector<Piece>* list) {
   // The reward: a copy of the source's, resolved to plain numbers, then the rules and the town's bonuses.
   const uint64_t reward = Addr(d.reward);
   Call(kRewardCopy, {reward, Ref<uint64_t>(q + kReqSource) + kSourceReward});
+  RewardOwnerNote(asked_owner, dry);
   CallHooked(kRewardResolve, {reward, 0});
   if (Ref<uint32_t>(reward + kRewRules)) Call(kRewardRules, {reward, Ref<uint64_t>(q + kReqRuleA), Ref<uint64_t>(q + kReqRuleB)});
   Call(kRewardBonus, {Ref<uint64_t>(At(kBonusManagerGlobal)), reward});

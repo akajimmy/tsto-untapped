@@ -360,6 +360,16 @@ Decided Collect(uint64_t carrier, uint64_t item, bool dry) {
                              .S(0, static_cast<float>(ToInt(Ref<float>(item + kItemX))))
                              .S(1, static_cast<float>(ToInt(Ref<float>(item + kItemY))))
                              .S(2, 0.0f));
+      // The port's own change, not the game's (2026-12-05): an item the icon scaling has made smaller for the zoom
+      // (indicators.cpp, ScaleItem) hands that scale on, so the picture does not jump back to full size as it
+      // leaves for the counter. The game leaves the new element at scale 1.
+      {
+        const float a = Ref<float>(item + 0x8), b = Ref<float>(item + 0x1c);
+        if (a > 0.0f && a < 1.0f && b > 0.0f && b < 1.0f) {
+          Ref<float>(element + 0x8) = a;
+          Ref<float>(element + 0x1c) = b;
+        }
+      }
       const uint64_t taken = kind == kKindListed
                                  ? Call(kHudFlyToListed, {hud, element, index}).x0
                                  : Call(kHudFlyTo, {hud, element, static_cast<uint32_t>(kind), word, handle}).x0;

@@ -49,6 +49,9 @@ void InstallUpdate();
 // reward_src.cpp: the reward getters 0x103f500 / 0x103f66c / 0x103f7d8 / 0x103f944 and resolve 0x1040424 from
 // readable source (ARC_SRC_REWARD).
 void InstallReward();
+// Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
+// logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
+void RewardOwnerNote(uint64_t owner, bool quiet);
 void InstallStore();
 void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
 void InstallCamera();

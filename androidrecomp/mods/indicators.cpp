@@ -94,9 +94,13 @@ void ScaleItem(uint64_t item, float s) {
   const int32_t type = Ref<int32_t>(item + 0x164);
   const int32_t w = Ref<int32_t>(item + 0xb8);
   const int32_t h = Ref<int32_t>(item + 0xbc);
-  // Dropped rewards (the XP sign, cash bill: types 5 and 7 in run ind9, size 0 x 0) hold only a tap button;
-  // their picture is drawn by something else and keeps its size, so scaling them would only shrink the tap
-  // area. They are left as the game has them.
+  // Dropped rewards (cash 5, donut 6, XP 7, a special currency 8 and 26, bonus XP 45; size 0 x 0) follow the
+  // zoom too since 2026-12-05 (Nick: "having the cash and XP pickups stay in proportion, just like the
+  // indicators"). The picture builder 0x12a233c gives such an item one child, a BGMenuButton made by 0x12a6114
+  // that holds the picture as a graphic at button +0x120; the button's draw 0x13ff6a8 pushes its own matrix on
+  // the matrix stack and draws the graphic through it, so the item's scale reaches the picture and the tap area
+  // alike (run pickup-scaled against pickup-plain, zoom 0.3, pictures). An earlier note here said the picture
+  // kept its size; that was wrong.
   // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
   // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
   // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
@@ -108,7 +112,7 @@ void ScaleItem(uint64_t item, float s) {
     // And 1: the quest-giver "!" bubble over a character (IndicatorItemWithJobCompletionListener, 0 x 0), which
     // Nick's Springfield town has and the local test town does not (run sf1, 2026-12-01).
     const char* e = Setting("ARC_INDICATOR_ZERO_TYPES");
-    if (!e) e = "1,43,44";
+    if (!e) e = "1,43,44,5,6,7,8,26,45";
     for (const char* p = e; *p;) {
       char* end = nullptr;
       const long v = strtol(p, &end, 10);

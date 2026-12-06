@@ -383,21 +383,54 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
           if (!SetZoom(cam, zc)) ok = false;
         }
       }
-      // Wheel notches since last frame (town only): the zoom moves by ARC_ZOOM_STEP (default 0.1) per notch, clamped
-      // to the limits. No synthetic fingers, so nothing for the game to read as a drag.
-      static const float zstep = SettingFloat("ARC_ZOOM_STEP", 0.1f);
+      // Wheel notches since last frame (town only). No synthetic fingers, so nothing for the game to read as a drag.
+      // Since 2026-12-05 (Nick: "the zoom doesn't feel smooth and, frequently, feels like I can't get the level I
+      // want"): a notch multiplies the zoom by ARC_ZOOM_SPEED (default 1.1; the F1 panel's Mouse Wheel Zoom Speed,
+      // read when the wheel moves) instead of adding 0.1, which was 7% of the view at zoom 1.5 and 33% at 0.3. And
+      // the wheel sets a target the zoom glides to through the game's zoom routine, a little each frame (most of the
+      // way in about a tenth of a second; ARC_ZOOM_GLIDE=0 jumps as before), so notches blend into one motion. The
+      // glide ends early when anything else moves the zoom (a zoom button, the camera's own start-up, a new camera).
       const int notches = in.zoom_notches;
       float z = zoom;
+      static float target = 0, last_set = 0;
+      static uint64_t target_cam = 0;
+      static int glide_frames = 0;
+      static auto last_time = std::chrono::steady_clock::now();
+      const auto now = std::chrono::steady_clock::now();
+      float dt = std::chrono::duration<float>(now - last_time).count();
+      last_time = now;
+      if (!(dt > 0.002f)) dt = 0.002f;
+      if (dt > 0.05f) dt = 0.05f;
+      if (target > 0 && (cam != target_cam || std::fabs(zoom - last_set) > 0.0015f)) target = 0;
       if (notches) {
-        z = zoom + notches * zstep;
-        if (z < zmin) z = zmin;
-        if (z > zmax) z = zmax;
-        if (!SetZoom(cam, z)) {
+        float speed = SettingFloat("ARC_ZOOM_SPEED", 1.1f);
+        if (!(speed > 1.005f && speed <= 2.0f)) speed = 1.1f;
+        float t = (target > 0 ? target : zoom) * std::pow(speed, static_cast<float>(notches));
+        if (t < zmin) t = zmin;
+        if (t > zmax) t = zmax;
+        if (target <= 0) glide_frames = 0;
+        target = t;
+        target_cam = cam;
+        Log("[zoom] wheel %+d at zoom %.3f: target %.3f (x %.2f a notch)\n", notches, zoom, target, speed);
+      }
+      const bool gliding = target > 0;
+      if (gliding) {
+        float next = SettingOff("ARC_ZOOM_GLIDE") ? target : zoom + (target - zoom) * (1.0f - std::exp(-dt / 0.045f));
+        if (std::fabs(target - next) < 0.004f * target) next = target;
+        ++glide_frames;
+        if (SetZoom(cam, next)) {
+          z = last_set = Ref<float>(cam + 0x84);
+          if (next == target || glide_frames > 240) {
+            Log("[zoom] wheel: zoom %.3f reached in %d frame(s)\n", z, glide_frames);
+            target = 0;
+          }
+        } else {
           Log("[zoom] zoom routine 0x71bc4c FAILED\n");
           ok = false;
+          target = 0;
         }
       }
-      z = ZoomMemory(mgr, cam, z, notches, in.frame);
+      z = ZoomMemory(mgr, cam, z, (notches || gliding) ? 1 : 0, in.frame);
       RecacheDiagonal(z, in.frame);
       RaiseAtlasLimits();
       if (z <= zmin + 0.001f) out->zoom_limit = -1;

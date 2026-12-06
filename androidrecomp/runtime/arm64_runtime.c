@@ -505,9 +505,23 @@ void arc_frame_note(uint64_t packed) {
     }
     arc_census_note(packed);
   }
-  t_frames[t_frame_next] = packed;
-  t_frame_next = (t_frame_next + 1) % ARC_FRAME_RING;
-  ++t_frame_seen;
+  /* ARC_FRAME_RING=0 (local, 2026-12-05): no ring at all, to measure what it costs; a fault report then has
+     no list of the last functions entered. */
+  {
+    static int ring = -1;
+    if (ring < 0) {
+      const char* v = getenv("ARC_FRAME_RING");
+      ring = !(v && *v == '0');
+    }
+    if (!ring) return;
+  }
+  /* Local, 2026-12-05: one counter, not two (the slot is the count modulo the ring): a store less on every
+     function entry of the game. */
+  {
+    const size_t n = t_frame_seen;
+    t_frames[n % ARC_FRAME_RING] = packed;
+    t_frame_seen = n + 1;
+  }
 }
 #endif
 
@@ -616,7 +630,7 @@ size_t arc_frame_seen(void) { return t_frame_seen; }
 
 uint64_t arc_frame_at(size_t back) {
   if (back >= arc_frame_count()) return 0;
-  return t_frames[(t_frame_next + ARC_FRAME_RING - 1 - back) % ARC_FRAME_RING];
+  return t_frames[(t_frame_seen % ARC_FRAME_RING + ARC_FRAME_RING - 1 - back) % ARC_FRAME_RING];
 }
 
 void arc_frame_clear(void) {
@@ -754,12 +768,20 @@ typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
 static uint64_t g_ovr_addr[ARC_MAX_OVERRIDES];
 static ArcOverrideFn g_ovr_fn[ARC_MAX_OVERRIDES];
 static volatile int g_ovr_n;
+/* Local, 2026-12-05: one bit per possible override address (65,536 bits on the address's bits 2 to 17). The
+ * list had grown to several dozen entries and every indirect call compared its target with each of them:
+ * 19 to 35 percent of a town load's long frames (docs\LOAD-ANALYSIS-2026-12-05.md). A call whose bit is clear
+ * has no override and skips the list; a set bit only means the list is worth searching. Bits are set before
+ * the entry counts, and never cleared. */
+static volatile uint8_t g_ovr_filter[8192];
+#define ARC_OVR_BIT(address) (g_ovr_filter[((address) >> 5) & 8191] & (1u << (((address) >> 2) & 7)))
 
 void arc_register_override(uint64_t address, ArcOverrideFn fn) {
   int i;
   for (i = 0; i < g_ovr_n; ++i)
     if (g_ovr_addr[i] == address) { g_ovr_fn[i] = fn; return; }
   if (g_ovr_n >= ARC_MAX_OVERRIDES) { arc_full("override", "?"); return; }
+  g_ovr_filter[(address >> 5) & 8191] |= (uint8_t)(1u << ((address >> 2) & 7));
   g_ovr_addr[g_ovr_n] = address;
   g_ovr_fn[g_ovr_n] = fn;
   g_ovr_n = g_ovr_n + 1;
@@ -776,9 +798,10 @@ void arc_dispatch(Arm64Ctx* c, uint64_t target) {
   const int watch = arc_watched(target);
   const uint64_t sret = c->x[8];
   if (watch) arc_watch_report("call", c, target, sret);
-  if (g_ovr_n) {
+  if (ARC_OVR_BIT(target)) {
+    const int n = g_ovr_n;
     int i;
-    for (i = 0; i < g_ovr_n; ++i)
+    for (i = 0; i < n; ++i)
       if (g_ovr_addr[i] == target) {
         g_ovr_fn[i](c, target);
         if (watch) arc_watch_report("back", c, target, sret);

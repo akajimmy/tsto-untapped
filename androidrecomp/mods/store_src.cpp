@@ -12,15 +12,19 @@
 //   0xc00400  OpenPage(menu, store, category)      the store menu's page for a category (the pilot)
 //   0xc0132c  Size(menu)                           store menu method 7: the size of what the build will make
 //   0xc0146c  Build(menu, arg)                     store menu method 2: build, then place the title-bar buttons
+//   0x97afb0  ParseItem(item, element, apply, all) one entry of the store file into a store item (2026-12-07)
+//   0x99d1b8  BuildDisplay(category, shown, n)     the cards a category shows, in order (2026-12-07; _deps\decomp\display)
 //
 // ARC_SRC_STORE: default on (these functions from source); 0 the game's own. ARC_SRC_STORE_LOG=1 logs the store's state
 // after each of them, in either mode, so a run of each can be compared line by line (tools: diff the [store-src]
 // lines). The build (0xc0146c) is hooked by store.cpp, which calls StoreBuildSource here in place of the game's.
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <unordered_map>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -757,6 +761,541 @@ void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
   Place(help, help_x, ElementY(help));
 }
 
+// ---- 0x97afb0 ParseItem(item, element, apply, all): one entry of the store file --------------------------------------
+// Reads the entry's attributes into the store item, finds the thing it sells by type and id (a building, a consumable,
+// a character, an mtxitem or a gameObjectBundle, the type names of the file), and with apply set copies the limited-time flag onto that thing
+// and registers an early-access end date. Returns false when the entry is to be dropped: shown only outside the
+// tutorial, the thing not found, or its list says it is not for sale. With all set those checks are skipped.
+
+constexpr uint64_t kXmlInt = 0xe74f74;        // (element, name, int32* out)
+constexpr uint64_t kXmlTypeId = 0xe75d04;     // (element, name, id* out, 0)
+constexpr uint64_t kXmlId = 0xe770d8;         // (element, name, id* out, id* fallback, 0)
+constexpr uint64_t kXmlBool = 0xe7533c;       // (element, name, byte* out, fallback)
+constexpr uint64_t kXmlString = 0xe74adc;     // (element, name, game string* out, fallback text)
+constexpr uint64_t kXmlColour = 0xe76f2c;     // (element, name, uint32* out, fallback)
+constexpr uint64_t kXmlDate = 0xe77f2c;       // (element, name, int64* out, 0)
+constexpr uint64_t kXmlInt64 = 0xe76af4;      // (element, name, int64* out, fallback)
+constexpr uint64_t kXmlAttribute = 0xda31e0;  // (element, name, 0) -> the attribute's text, or 0
+constexpr uint64_t kXmlChild = 0xda1430;      // (element, name) -> the first child element of that name, or 0
+constexpr uint64_t kLocalise = 0xe24a7c;      // (text key, 0) -> the text in the player's language
+constexpr uint64_t kGuardAcquire = 0x19bde60; // __cxa_guard_acquire (import stub)
+constexpr uint64_t kGuardRelease = 0x19bde70; // __cxa_guard_release (import stub)
+constexpr uint64_t kFree = 0x19bdea0;         // free (import stub)
+
+constexpr Single kRequirements{0x1adf8b8, 0x38, 0xf890b0};  // the requirements reader (0xf87c8c uses it)
+
+// The game's own text constants (image offsets), so the attribute readers get the pointers the game passes.
+namespace text {
+constexpr uint64_t kId = 0x3762bc, kType = 0x3cef4e, kName = 0x37fa0e, kEmpty = 0x3ca41a;
+constexpr uint64_t kLimitedTime = 0x380210, kUnlocksInText = 0x3924e8, kCustomBannerText = 0x3b7ccf;
+constexpr uint64_t kButtonText = 0x3c5751, kButtonColour = 0x3c05cc, kShowDuringTutorial = 0x36860a;
+constexpr uint64_t kRecommendationColours = 0x35a212, kEarlyAccessEndDate = 0x38de55;
+constexpr uint64_t kLimitedTimeEndDate = 0x3cab7b, kUnlocksInDate = 0x3dd435, kCustomBannerEndDate = 0x35571e;
+constexpr uint64_t kUnlocksInDateFormula = 0x3b3421, kLimitedTimeStartTime = 0x3c0d4e;
+constexpr uint64_t kLimitedTimeDuration = 0x37206d, kFocus = 0x35112a, kVisibilityRequirements = 0x36d53f;
+constexpr uint64_t kRebate = 0x39be4b, kAllowRandom = 0x38de68, kAllowNewItem = 0x355732;
+constexpr uint64_t kAllowPurchaseFailed = 0x3d889c;
+constexpr uint64_t kMostPopularMax = 0x363cac;  // "Recommendations_GameConfig:MaxListSize:MostPopular"
+}  // namespace text
+
+// Store item fields (the object the parser fills; its vtable has the component methods used for the rebate).
+constexpr uint64_t kItemThing = 0x28;         // what it sells
+constexpr uint64_t kItemButtonText = 0x30;    // game string
+constexpr uint64_t kItemUnlocksInText = 0x48; // game string
+constexpr uint64_t kItemUnlockFormula = 0x60; // game string
+constexpr uint64_t kItemBannerText = 0x78;    // game string
+constexpr uint64_t kItemLimitedEnd = 0x90;    // int64 date
+constexpr uint64_t kItemUnlocksInDate = 0x98; // int64 date
+constexpr uint64_t kItemBannerEnd = 0xa0;     // int64 date
+constexpr uint64_t kItemLimitedStart = 0xa8;  // game string
+constexpr uint64_t kItemLimitedDuration = 0xc0;  // int64
+constexpr uint64_t kItemVisibility = 0xc8;    // requirements
+constexpr uint64_t kItemRecColours = 0xe0;    // string id
+constexpr uint64_t kItemButtonColour = 0xe8;  // uint32
+constexpr uint64_t kItemType = 0xec;          // 0 building, 1 character, 2 consumable, 3 mtxitem, 4 gameObjectBundle
+constexpr uint64_t kItemFocus = 0xf0;         // 0 no, 1 once, 2 always
+constexpr uint64_t kItemLimited = 0xf4;       // byte: limitedTime
+constexpr uint64_t kItemInTutorial = 0xf5;    // byte: showDuringTutorial
+constexpr uint64_t kItemRebateType = 0x1ad00e0;  // the type key of the rebate component
+constexpr uint64_t kTypeGuard = 0x1ae5058;       // the guard byte of that key's static
+
+// The value a slot's global holds (the string ids the game compares types and list names with).
+uint64_t SlotId(uint64_t slot) { return Ptr(Ptr(At(slot))); }
+
+// A method of an object, by its vtable offset.
+uint64_t Method(uint64_t object, uint64_t offset) { return Ref<uint64_t>(Ref<uint64_t>(object) + offset); }
+
+// A text key held in a game string is replaced by its text in the player's language (empty strings are left).
+void Localise(uint64_t str) {
+  if (StrEmpty(str)) return;
+  const uint64_t translated = Call0(kLocalise, Regs{StrBegin(str), 0});
+  const uint64_t n = std::strlen(reinterpret_cast<const char*>(translated));
+  CallHooked(kAssign, Regs{str, translated, translated + n});
+}
+
+// The static the rebate type key lives in is guarded; the game checks the guard before each use of the key.
+void RebateTypeGuard() {
+  const uint64_t guard = At(kTypeGuard);
+  if (Get<uint8_t>(guard) & 1) return;
+  if (static_cast<uint32_t>(Call0(kGuardAcquire, Regs{guard})) != 0) Call(kGuardRelease, Regs{guard});
+}
+
+bool ParseItem(uint64_t item, uint64_t el, bool apply, bool all) {
+  int32_t id = 0;
+  CallHooked(kXmlInt, Regs{el, At(text::kId), Addr(&id)});
+  uint64_t type = 0;  // 0x13d3874 clears each of these two before it is read into
+  CallHooked(kXmlTypeId, Regs{el, At(text::kType), Addr(&type), 0});
+  uint64_t name = 0;  // read and not used
+  CallHooked(kXmlId, Regs{el, At(text::kName), Addr(&name), Ptr(At(kEmptyIdSlot)), 0});
+  CallHooked(kXmlBool, Regs{el, At(text::kLimitedTime), item + kItemLimited, 0});
+  CallHooked(kXmlString, Regs{el, At(text::kUnlocksInText), item + kItemUnlocksInText, At(text::kEmpty)});
+  CallHooked(kXmlString, Regs{el, At(text::kCustomBannerText), item + kItemBannerText, At(text::kEmpty)});
+  CallHooked(kXmlString, Regs{el, At(text::kButtonText), item + kItemButtonText, At(text::kEmpty)});
+  CallHooked(kXmlColour, Regs{el, At(text::kButtonColour), item + kItemButtonColour, 0x13711eff});
+  CallHooked(kXmlBool, Regs{el, At(text::kShowDuringTutorial), item + kItemInTutorial, 0});
+  CallHooked(kXmlId, Regs{el, At(text::kRecommendationColours), item + kItemRecColours, item + kItemRecColours, 0});
+  int64_t early_access_end = 0;
+  CallHooked(kXmlDate, Regs{el, At(text::kEarlyAccessEndDate), Addr(&early_access_end), 0});
+  CallHooked(kXmlDate, Regs{el, At(text::kLimitedTimeEndDate), item + kItemLimitedEnd, 0});
+  CallHooked(kXmlDate, Regs{el, At(text::kUnlocksInDate), item + kItemUnlocksInDate, 0});
+  CallHooked(kXmlDate, Regs{el, At(text::kCustomBannerEndDate), item + kItemBannerEnd, 0});
+  CallHooked(kXmlString, Regs{el, At(text::kUnlocksInDateFormula), item + kItemUnlockFormula, At(text::kEmpty)});
+  if (Ptr(item + kItemLimitedEnd) == 0) {  // no end date: a start time and a duration instead
+    CallHooked(kXmlString, Regs{el, At(text::kLimitedTimeStartTime), item + kItemLimitedStart, 0});
+    CallHooked(kXmlInt64, Regs{el, At(text::kLimitedTimeDuration), item + kItemLimitedDuration,
+                               Ptr(item + kItemLimitedDuration)});
+  }
+  if (!all) {
+    // 0xdf9c44 gives the tutorial's object, 0xe107e8 whether items may show now (the tutorial is over).
+    const bool open = CallBool(0xe107e8, Regs{Call0(0xdf9c44, Regs{})});
+    if (!Get<uint8_t>(item + kItemInTutorial) && !open) return false;
+  }
+  Localise(item + kItemButtonText);
+  Localise(item + kItemBannerText);
+  Localise(item + kItemUnlocksInText);
+
+  Set<int32_t>(item + kItemFocus, 0);
+  if (const uint64_t focus = Call0(kXmlAttribute, Regs{el, At(text::kFocus), 0})) {
+    const char* f = reinterpret_cast<const char*>(focus);
+    if (std::strcmp(f, "always") == 0) Set<int32_t>(item + kItemFocus, 2);
+    else if (std::strcmp(f, "once") == 0) Set<int32_t>(item + kItemFocus, 1);
+  }
+  if (Call0(kXmlChild, Regs{el, At(text::kVisibilityRequirements)})) {
+    Singleton(kRequirements);
+    CallHooked(0xf87c8c, Regs{el, item + kItemVisibility, 0, At(text::kVisibilityRequirements), 0, 1});
+  }
+
+  // The thing sold, by type: thing is what the flags below are read from, list the game data's list for that type
+  // (0x10902ec(game data, list number)) that says whether an id is for sale.
+  const uint64_t data = Singleton(kGameData);
+  const uint64_t limited = Get<uint8_t>(item + kItemLimited);
+  const uint32_t uid = static_cast<uint32_t>(id);
+  uint64_t thing = 0, list = 0;
+  if (type == SlotId(0x1abe840)) {  // "building"
+    thing = Call0(0xf4332c, Regs{Ptr(data + 0x58), uid});
+    if (thing) {
+      list = Call0(0x10902ec, Regs{Singleton(kGameData), 1});
+      Set<int32_t>(item + kItemType, 0);
+      Set<uint64_t>(item + kItemThing, thing);
+      if (apply) {
+        if (const uint64_t all_of_type = Ptr(Singleton(kGameData) + 0x58)) {
+          Set<uint64_t>(thing + 0x190, (Ptr(thing + 0x190) & ~(1ull << 20)) | (limited << 20));
+          if (early_access_end >= 1)
+            CallHooked(0x97cd80, Regs{all_of_type + 0x10, uid, el, static_cast<uint64_t>(early_access_end)});
+        }
+      }
+    }
+  } else if (type == SlotId(0x1abe868)) {  // "consumable"
+    thing = Call0(0x1081fc4, Regs{Ptr(data + 0x90), uid});
+    if (thing) {
+      list = Call0(0x10902ec, Regs{Singleton(kGameData), 4});
+      Set<int32_t>(item + kItemType, 2);
+      Set<uint64_t>(item + kItemThing, thing);
+      if (apply) {
+        if (const uint64_t all_of_type = Ptr(Singleton(kGameData) + 0x90)) {
+          Set<uint8_t>(thing + 0x1ba, static_cast<uint8_t>(limited));
+          if (early_access_end >= 1)
+            CallHooked(0x97d160, Regs{all_of_type + 0x18, uid, el, static_cast<uint64_t>(early_access_end)});
+        }
+      }
+    }
+  } else if (type == SlotId(0x1abe848)) {  // "character"
+    thing = Call0(0x11b6138, Regs{Ptr(data + 0x88), uid});
+    if (thing) {
+      list = Call0(0x10902ec, Regs{Singleton(kGameData), 2});
+      Set<int32_t>(item + kItemType, 1);
+      Set<uint64_t>(item + kItemThing, thing);
+      if (apply) {
+        if (const uint64_t all_of_type = Ptr(Singleton(kGameData) + 0x88)) {
+          Set<uint32_t>(thing + 0x1d8,
+                        (Get<uint32_t>(thing + 0x1d8) & 0xffffff7fu) | (static_cast<uint32_t>(limited) << 7));
+          if (early_access_end >= 1)
+            CallHooked(0x97d340, Regs{all_of_type + 8, uid, el, static_cast<uint64_t>(early_access_end)});
+        }
+      }
+    }
+  } else if (type == SlotId(0x1abe870)) {  // "mtxitem", kept by the object at 0x1adf388
+    thing = Call0(0xd958c4, Regs{Singleton(kRecommend), uid});
+    if (thing) {
+      list = Call0(0x10902ec, Regs{Singleton(kGameData), 8});
+      Set<int32_t>(item + kItemType, 3);
+      Set<uint64_t>(item + kItemThing, thing);
+    }
+  } else if (type == SlotId(0x1abe878)) {  // "gameObjectBundle": found by a key object, used through its +0x68 base
+    struct {
+      uint64_t vtable;
+      uint32_t id;
+    } key = {At(0x19da920), uid};
+    const uint64_t found = Call0(0x1005144, Regs{Ptr(data + 0x70), Addr(&key)});
+    const uint64_t part = found ? found + 0x68 : 0;  // the game does not check this either
+    thing = CallHookedAt(Method(part, 0xf8), Regs{part}).x0;
+    list = Call0(0x10902ec, Regs{Singleton(kGameData), 0xd});
+    Set<int32_t>(item + kItemType, 4);
+    Set<uint64_t>(item + kItemThing, part);
+    if (apply) {
+      if (const uint64_t all_of_type = Ptr(Singleton(kGameData) + 0x70)) {
+        CallHookedAt(Method(part, 0x170), Regs{part, limited});
+        if (early_access_end >= 1)
+          CallHooked(0x97d520, Regs{all_of_type, uid, el, static_cast<uint64_t>(early_access_end)});
+      }
+    }
+  }
+
+  if (!all) {
+    int32_t state = 2;
+    if (!list || !CallBool(0xe66c00, Regs{list, uid, Addr(&state)})) return false;
+  }
+  if (!thing) {
+    if (list) {
+      int32_t out = 0, two = 2;
+      CallHooked(0xe67178, Regs{list, uid, Addr(&out), Addr(&two)});
+    }
+    return false;
+  }
+
+  if (const uint64_t rebate = Call0(kXmlChild, Regs{el, At(text::kRebate)})) {
+    // The item's rebate component: the old one is dropped, a new one made, and dropped again if the entry is bad.
+    RebateTypeGuard();
+    CallHookedAt(Method(item, 0x20), Regs{item, At(kItemRebateType)});
+    RebateTypeGuard();
+    uint64_t component = CallHookedAt(Method(item, 0x18), Regs{item, At(kItemRebateType)}).x0;
+    if (!component) {
+      component = Call0(kOperatorNew, Regs{0x180});
+      std::memset(reinterpret_cast<void*>(component), 0, 0x180);
+      Set<uint64_t>(component, At(0x19fd700));
+      CallHooked(0x10c2e54, Regs{component + 8});
+      CallHookedAt(Method(item, 0x10), Regs{item, component});
+    }
+    if (!CallBool(0x10c334c, Regs{component, rebate, thing})) {
+      RebateTypeGuard();
+      CallHookedAt(Method(item, 0x20), Regs{item, At(kItemRebateType)});
+    }
+  }
+
+  // Three recommendation switches: the thing's own value is the default, the entry may override it, and the result
+  // is written back to the thing.
+  const auto Switch = [&](uint64_t field, uint64_t getter, uint64_t attribute, uint64_t setter) {
+    const uint64_t own = Call0(getter, Regs{thing}) & 1;
+    Set<uint8_t>(item + field, static_cast<uint8_t>(own));
+    CallHooked(kXmlBool, Regs{el, At(attribute), item + field, own});
+    CallHooked(setter, Regs{thing, Get<uint8_t>(item + field)});
+  };
+  Switch(0xf6, 0xf3e8dc, text::kAllowRandom, 0xf3e8e8);
+  Switch(0xf7, 0xf3e908, text::kAllowNewItem, 0xf3e914);
+  Switch(0xf8, 0xf3e934, text::kAllowPurchaseFailed, 0xf3e940);
+  return true;
+}
+
+// ---- 0x99d1b8 BuildDisplay(category, shown, per_page): the cards a category shows, in order -------------------------
+// Every visible card of the category goes into one of seven lists, named as the store file names them:
+//   recommended        made by 0x996e98 (the game's recommendations for this category)
+//   unlocked           everything not in another list
+//   newItems           card state 2            newUnviewedItems   card state 3
+//   earlyAccess        card states 5 and 6     limitedTime        card states 1 and 4
+//   locked             cards the player cannot buy yet (0x94b464)
+// The lists are then appended to the category's display list (+0x18 / +0x20) by 0x99f020, in the order the category's
+// "order" text gives (names separated by |) or else: recommended first when the category says so (+0xcb), unlocked,
+// newItems, newUnviewedItems, earlyAccess, limitedTime, recommended, locked. Last the cards are grouped per page and
+// the card to start on (+0x98) is set when nothing has set it.
+// shown is a small object of the store (store +0x150): +0x40 the category on screen, +8 its page kind.
+
+constexpr uint64_t kListEarlyAccess = 0x1abe908, kListLimitedTime = 0x1abe910, kListNewUnviewed = 0x1abe918;
+constexpr uint64_t kListNewItems = 0x1abe920, kListLocked = 0x1abe928, kListRecommended = 0x1abe930;
+constexpr uint64_t kListUnlocked = 0x1abe938;
+
+constexpr uint64_t kCatDisplay = 0x18;       // the display list: begin +0x18, end +0x20
+constexpr uint64_t kCatOrder = 0x60;         // string id of the list order text, 0 for the usual order
+constexpr uint64_t kCatFocusLast = 0xa0;     // int: the count the focus is taken from on a kind 5 page
+constexpr uint64_t kCatFilter = 0xa4;        // 0 all cards, 1 and 2 only cards passing a test, 3 (not known)
+constexpr uint64_t kCatRecommender = 0xa8;   // what 0x996e98 reads to make the recommended list
+constexpr uint64_t kCatRecFirst = 0xcb;      // byte: the recommended list goes first
+constexpr uint64_t kCatSorted = 0xcc;        // byte: cards are split into the lists (else all go to unlocked)
+constexpr uint64_t kCatFocusFirst = 0xcd;    // byte: start on the first card
+constexpr uint64_t kCardGroupKey = 0x80;     // card: set when it has a group of its own
+constexpr uint64_t kCardState = 0x118;       // card: 1 4 limited time, 2 new, 3 new unviewed, 5 6 early access
+constexpr uint64_t kCardTaken = 0x131;       // byte: the card is already in a list (cleared here, set by 0x996e98)
+constexpr uint64_t kCardRowMark = 0x132;     // byte: cleared on the cards before a full-page card
+
+// A vector of 8-byte entries laid out as the game's (begin, end, capacity end) and grown the way its inlined
+// push_back does (twice the size, the first block one entry, the game's allocator), so the game can fill, read and
+// free it. Freed with delete[] like the game's locals.
+struct GameVec {
+  uint64_t begin = 0, end = 0, cap = 0;
+  GameVec() = default;
+  GameVec(const GameVec&) = delete;
+  GameVec& operator=(const GameVec&) = delete;
+  ~GameVec() {
+    if (begin) Call(kOperatorDeleteArr, Regs{begin});
+  }
+  uint64_t at() const { return Addr(this); }
+  int32_t count() const { return static_cast<int32_t>((end - begin) >> 3); }
+  void Clear() { end = begin; }
+  void Push(uint64_t value) {
+    if (end < cap) {
+      Ref<uint64_t>(end) = value;
+      end += 8;
+      return;
+    }
+    const uint64_t bytes = end - begin;
+    const uint64_t entries = bytes ? bytes >> 2 : 1;
+    const uint64_t block = Call0(kAlloc, Regs{entries * 8, 0, 0, 0, 0, 0});
+    std::memmove(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(begin), bytes);
+    Ref<uint64_t>(block + bytes) = value;
+    if (begin) Call(kOperatorDeleteArr, Regs{begin});
+    begin = block;
+    end = block + bytes + 8;
+    cap = block + entries * 8;
+  }
+};
+
+// The same for bytes (the game's vector<bool-as-byte> of "append this list" answers).
+struct GameBytes {
+  uint64_t begin = 0, end = 0, cap = 0;
+  GameBytes() = default;
+  GameBytes(const GameBytes&) = delete;
+  GameBytes& operator=(const GameBytes&) = delete;
+  ~GameBytes() {
+    if (begin) Call(kOperatorDeleteArr, Regs{begin});
+  }
+  void Push(uint8_t value) {
+    if (end < cap) {
+      Ref<uint8_t>(end) = value;
+      end += 1;
+      return;
+    }
+    const uint64_t bytes = end - begin;
+    const uint64_t size = bytes ? bytes * 2 : 1;
+    const uint64_t block = Call0(kAlloc, Regs{size, 0, 0, 0, 0, 0});
+    std::memmove(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(begin), bytes);
+    Ref<uint8_t>(block + bytes) = value;
+    if (begin) Call(kOperatorDeleteArr, Regs{begin});
+    begin = block;
+    end = block + bytes + 1;
+    cap = block + size;
+  }
+};
+
+// The game's merge sorts over a list of cards (begin, end, a zeroed work buffer of the same size[, a "comes before"
+// function]); lists of fewer than two cards are left alone.
+void SortCards(GameVec& cards, uint64_t sorter, uint64_t before) {
+  const int64_t bytes = static_cast<int64_t>(cards.end - cards.begin);
+  if (bytes < 9) return;
+  const uint64_t work = Call0(kAlloc, Regs{static_cast<uint64_t>(bytes), 0, 0, 0, 0, 0});
+  if (const uint64_t whole = static_cast<uint64_t>(bytes) & ~7ull) std::memset(reinterpret_cast<void*>(work), 0, whole);
+  if (before) CallHooked(sorter, Regs{cards.begin, cards.end, work, At(before)});
+  else CallHooked(sorter, Regs{cards.begin, cards.end, work});
+  if (work) Call(kOperatorDeleteArr, Regs{work});
+}
+
+// The largest size of the "most popular" page, from the game's tuning values (-1: no limit given).
+int32_t MostPopularMax() {
+  int32_t max = -1;
+  TempString value;
+  if (CallBool(kSubstitute, Regs{At(text::kMostPopularMax), value.at(), 1})) {
+    // 0x120f8d0 turns the text into a value object behind a counted pointer (object, count).
+    uint64_t counted[2] = {0, 0};
+    CallHooked(0x120f8d0, Regs{value.text(), 2}.X(8, Addr(counted)));
+    max = static_cast<int32_t>(CallHookedAt(Method(counted[0], 0x40), Regs{counted[0]}).x0);
+    if (counted[1]) {
+      int32_t& count = Ref<int32_t>(counted[1]);
+      count -= 1;
+      if (count <= 0) {
+        if (counted[0]) CallHookedAt(Method(counted[0], 8), Regs{counted[0]});
+        Call(kFree, Regs{counted[1]});
+      }
+    }
+  }
+  return max;
+}
+
+void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
+  // Declared in this order so they are freed in the game's: appends, order, names, locked ... unlocked.
+  GameVec unlocked, recommended, limited_time, early_access, new_items, new_unviewed, locked;
+  GameVec names;      // the order text's names, as string ids
+  GameVec order;      // the lists to append, in order
+  GameBytes appends;  // per list in order: 0x99ee7c's answer for its name
+
+  const uint64_t cards_end = Ptr(cat + kCatCards + 8);  // read once: the card loop below stops here
+  for (uint64_t p = Ptr(cat + kCatCards); p != cards_end; p += 8) Set<uint8_t>(Ptr(p) + kCardTaken, 0);
+
+  if (Get<int32_t>(cat + kCatKind) == 5 && Ptr(shown + 0x40) == cat) {
+    Set<int32_t>(cat + kCatFocus, -1);
+    if (Get<int32_t>(shown + 8) != 5) Set<int32_t>(cat + kCatFocus, Get<int32_t>(cat + kCatFocusLast) - 1);
+  }
+
+  // Which lists the category uses: all of them, or the ones its order text names.
+  bool use_early = true, use_limited = true, use_unviewed = true, use_new = true, use_locked = true;
+  bool use_recommended = true;
+  if (Ptr(cat + kCatOrder)) {
+    {
+      TempString order_text(reinterpret_cast<const char*>(Call0(kIdText, Regs{cat + kCatOrder})));
+      CallHooked(0x13cfca0, Regs{order_text.at(), '|', names.at()});  // split into names
+    }
+    use_early = use_limited = use_unviewed = use_new = use_locked = use_recommended = false;
+    for (uint64_t p = names.begin; p != names.end; p += 8) {
+      const uint64_t name = Ptr(p);
+      if (name == SlotId(kListEarlyAccess)) use_early = true;
+      else if (name == SlotId(kListLimitedTime)) use_limited = true;
+      else if (name == SlotId(kListNewUnviewed)) use_unviewed = true;
+      else if (name == SlotId(kListNewItems)) use_new = true;
+      else if (name == SlotId(kListLocked)) use_locked = true;
+      else if (name == SlotId(kListRecommended)) use_recommended = true;
+    }
+  }
+  if (use_recommended) CallHooked(0x996e98, Regs{cat + kCatRecommender, cat, recommended.at()});
+
+  // A filter (1 or 2) that no card passes is switched off, and so is filter 3 on an empty category.
+  const auto AnyCard = [&](uint64_t test) {
+    for (uint64_t p = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8); p != e; p += 8)
+      if (CallBool(test, Regs{Ptr(p)})) return true;
+    return false;
+  };
+  bool filter_off = false;
+  if (Get<int32_t>(cat + kCatFilter) == 2 && !AnyCard(0x94e34c)) filter_off = true;
+  if (!filter_off && Get<int32_t>(cat + kCatFilter) == 1 && !AnyCard(0x94e49c)) filter_off = true;
+  if (!filter_off && Get<int32_t>(cat + kCatFilter) == 3 && Ptr(cat + kCatCards + 8) == Ptr(cat + kCatCards))
+    filter_off = true;
+  if (filter_off) {
+    Set<int32_t>(cat + kCatFilter, 0);
+    Set<int32_t>(cat + kCatFocus, -1);
+  }
+
+  for (uint64_t p = Ptr(cat + kCatCards); p != cards_end; p += 8) {
+    const uint64_t card = Ptr(p);
+    if (Get<int32_t>(cat + kCatFilter) == 2 && !CallBool(0x94e34c, Regs{card})) continue;
+    if (Get<int32_t>(cat + kCatFilter) == 1 && !CallBool(0x94e49c, Regs{card})) continue;
+    if (!CallBool(0x94cadc, Regs{card})) continue;  // not visible
+    if (Get<uint8_t>(cat + kCatSorted) && CallBool(0x94b464, Regs{card})) {
+      if (use_locked) locked.Push(card);
+      continue;
+    }
+    if (Get<int32_t>(cat + kCatKind) == 7 || !Get<uint8_t>(cat + kCatSorted)) {
+      unlocked.Push(card);
+      continue;
+    }
+    if (Get<uint8_t>(card + kCardTaken)) continue;
+    const int32_t state = Get<int32_t>(card + kCardState);
+    if (use_early && (state == 5 || state == 6)) early_access.Push(card);
+    else if (use_limited && (state == 4 || state == 1)) limited_time.Push(card);
+    else if (use_unviewed && state == 3) new_unviewed.Push(card);
+    else if (use_new && state == 2) new_items.Push(card);
+    else unlocked.Push(card);
+  }
+
+  // The "most popular" page (kind 7) drops the recommendations and sorts by 0x99d184 (the larger 0x94df3c first);
+  // a category that is not split drops them too; a kind 5 page sorts its cards with 0x9a2fcc.
+  if (Get<int32_t>(cat + kCatKind) == 7) {
+    recommended.Clear();
+    SortCards(unlocked, 0x9a2cf0, 0x99d184);
+    SortCards(locked, 0x9a2cf0, 0x99d184);
+  } else if (!Get<uint8_t>(cat + kCatSorted)) {
+    recommended.Clear();
+  }
+  if (Get<int32_t>(cat + kCatKind) == 5) SortCards(unlocked, 0x9a2fcc, 0);
+
+  Set<uint64_t>(cat + kCatDisplay + 8, Ptr(cat + kCatDisplay));  // the display list is emptied
+  int32_t max_size = -1;
+  if (Get<int32_t>(cat + kCatKind) == 7) max_size = MostPopularMax();
+  int32_t appended = 0;
+
+  const auto Use = [&](GameVec& list, uint64_t name_slot) {
+    order.Push(list.at());
+    appends.Push(static_cast<uint8_t>(Call0(0x99ee7c, Regs{cat, Ptr(At(name_slot))}) & 1));
+  };
+  if (!Ptr(cat + kCatOrder)) {
+    const bool recommended_first = Get<uint8_t>(cat + kCatRecFirst) != 0;
+    if (recommended_first) Use(recommended, kListRecommended);
+    Use(unlocked, kListUnlocked);
+    Use(new_items, kListNewItems);
+    Use(new_unviewed, kListNewUnviewed);
+    Use(early_access, kListEarlyAccess);
+    Use(limited_time, kListLimitedTime);
+    if (!Get<uint8_t>(cat + kCatRecFirst)) Use(recommended, kListRecommended);
+    Use(locked, kListLocked);
+  } else {
+    for (uint64_t p = names.begin; p != names.end; p += 8) {
+      const uint64_t name = Ptr(p);
+      if (name == SlotId(kListRecommended)) Use(recommended, kListRecommended);
+      else if (name == SlotId(kListUnlocked)) Use(unlocked, kListUnlocked);
+      else if (name == SlotId(kListNewItems)) Use(new_items, kListNewItems);
+      else if (name == SlotId(kListNewUnviewed)) Use(new_unviewed, kListNewUnviewed);
+      else if (name == SlotId(kListEarlyAccess)) Use(early_access, kListEarlyAccess);
+      else if (name == SlotId(kListLimitedTime)) Use(limited_time, kListLimitedTime);
+      else if (name == SlotId(kListLocked)) Use(locked, kListLocked);
+    }
+  }
+  for (int32_t i = 0, n = order.count(); i < n; ++i)
+    CallHooked(0x99f020, Regs{cat, Ptr(order.begin + 8 * static_cast<uint64_t>(i)), Addr(&appended), Addr(&max_size),
+                              Get<uint8_t>(appends.begin + static_cast<uint64_t>(i))});
+
+  // Grouping: a card whose group size (0x94dcf4) equals the page size is moved in front of the cards before it when
+  // those do not fill a page; when they do fill one (two or more), their row marks are cleared.
+  const uint64_t not_front = Get<uint8_t>(cat + kCatFlagC8) ? (Get<int32_t>(cat + kCatKind) != 0 ? 1 : 0) : 1;
+  const int32_t shown_cards = static_cast<int32_t>((Ptr(cat + kCatDisplay + 8) - Ptr(cat + kCatDisplay)) >> 3);
+  int32_t run = 0;  // cards since the last one of page size
+  for (int32_t i = 0; i < shown_cards; ++i) {
+    const uint64_t card = Ptr(Ptr(cat + kCatDisplay) + 8 * static_cast<uint64_t>(i));
+    const int32_t group = static_cast<int32_t>(
+        Call0(0x94dcf4, Regs{card, not_front, Ptr(card + kCardGroupKey) != 0 ? 1ull : 0ull}));
+    if (group != per_page) {
+      ++run;
+      continue;
+    }
+    if (run >= 1 && run < per_page) {
+      for (int32_t k = 0; k < run; ++k) {  // the card moves back past the run, one place at a time
+        const uint64_t slot = Ptr(cat + kCatDisplay) + 8 * static_cast<uint64_t>(i - k);
+        Set<uint64_t>(slot, Ptr(slot - 8));
+        Set<uint64_t>(Ptr(cat + kCatDisplay) + 8 * static_cast<uint64_t>(i - k) - 8, card);
+      }
+      continue;  // the run goes on
+    }
+    if (per_page > 1 && run > 1) {
+      const int32_t marked =
+          static_cast<uint32_t>(per_page - 2) < static_cast<uint32_t>(run - 2) ? per_page : run;
+      const uint64_t display = Ptr(cat + kCatDisplay);
+      for (int32_t k = 1; k < marked; ++k)
+        Set<uint8_t>(Ptr(display + 8 * static_cast<uint64_t>(i - k)) + kCardRowMark, 0);
+    }
+    run = 0;
+  }
+
+  if (Ptr(shown + 0x40) == cat) CallHooked(0x99f3a8, Regs{cat, shown});  // the focus for the category on screen
+  if (Get<int32_t>(cat + kCatFocus) != -1) return;
+  // Nothing chose a card to start on.
+  if (!Get<uint8_t>(cat + kCatFocusFirst)) {
+    const uint32_t filter = Get<uint32_t>(cat + kCatFilter);
+    if (filter == 2 || filter == 3) {
+      Set<int32_t>(cat + kCatFocus, 0);
+    } else if (filter <= 1) {  // the last card before the limited-time, recommended and locked ones... minus one
+      const int32_t last = unlocked.count() + new_items.count() + new_unviewed.count() + early_access.count() +
+                           limited_time.count() - 1;
+      Set<int32_t>(cat + kCatFocus, last < 0 ? 0 : last);
+    }
+    if (!Get<uint8_t>(cat + kCatRecFirst) && Get<uint8_t>(cat + kCatSorted)) return;
+  }
+  Set<int32_t>(cat + kCatFocus, 0);
+}
+
 // ---- mode, state log, hooks ------------------------------------------------------------------------------------------
 
 bool g_source = true;  // ARC_SRC_STORE (default on; 0 the game's own)
@@ -854,9 +1393,106 @@ void SizeHook(Hooked& h) {
                  static_cast<long long>(Ptr(menu + 8) - before));
 }
 
+// ---- the item parser and the display builder: hooks and their log lines ----------------------------------------------
+
+uint64_t Mix(uint64_t h, uint64_t v) {  // FNV-1a over the value's eight bytes
+  for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xff)) * 0x100000001b3ull;
+  return h;
+}
+uint64_t MixText(uint64_t h, uint64_t game_string) {
+  const uint64_t b = StrBegin(game_string), e = StrEnd(game_string);
+  if (!b || e < b || e - b > 4096 || !Readable(b, static_cast<size_t>(e - b))) return Mix(h, 0xbad);
+  for (uint64_t p = b; p != e; ++p) h = (h ^ Ref<uint8_t>(p)) * 0x100000001b3ull;
+  return Mix(h, e - b);
+}
+
+long g_items_parsed = 0;
+
+// One parsed entry, as numbers two runs can share: what the parser left in the item.
+void LogItem(uint64_t item, bool apply, bool all, uint64_t result) {
+  uint64_t texts = 0xcbf29ce484222325ull;
+  for (uint64_t s : {kItemButtonText, kItemUnlocksInText, kItemUnlockFormula, kItemBannerText, kItemLimitedStart})
+    texts = MixText(texts, item + s);
+  Log("[store-src] %s Item %ld (apply %d all %d) -> %d: type %d focus %d flags %02x%02x%02x%02x%02x colour %08x "
+      "dates %lld %lld %lld duration %lld texts %016llx\n",
+      g_source ? "src" : "game", g_items_parsed, apply ? 1 : 0, all ? 1 : 0, static_cast<int>(result),
+      result ? Get<int32_t>(item + kItemType) : -1, Get<int32_t>(item + kItemFocus), Get<uint8_t>(item + 0xf4),
+      Get<uint8_t>(item + 0xf5), result ? Get<uint8_t>(item + 0xf6) : 0, result ? Get<uint8_t>(item + 0xf7) : 0,
+      result ? Get<uint8_t>(item + 0xf8) : 0, Get<uint32_t>(item + kItemButtonColour),
+      static_cast<long long>(Get<int64_t>(item + kItemLimitedEnd)),
+      static_cast<long long>(Get<int64_t>(item + kItemUnlocksInDate)),
+      static_cast<long long>(Get<int64_t>(item + kItemBannerEnd)),
+      static_cast<long long>(Get<int64_t>(item + kItemLimitedDuration)), static_cast<unsigned long long>(texts));
+}
+
+void ParseItemHook(Hooked& h) {
+  const uint64_t item = h.X(0), el = h.X(1);
+  const bool apply = (h.X(2) & 1) != 0, all = (h.X(3) & 1) != 0;
+  uint64_t result;
+  if (g_source) {
+    result = ParseItem(item, el, apply, all) ? 1 : 0;
+    h.SetX(0, result);
+  } else {
+    h.Original();
+    result = h.X(0) & 1;
+  }
+  ++g_items_parsed;
+  if (g_log) LogItem(item, apply, all, result);
+}
+
+// The display list after the builder, before store.cpp sorts or filters it: each card as its place in the category's
+// own card list (-1: not one of them), so two runs compare without addresses.
+void LogDisplay(uint64_t cat, int32_t per_page) {
+  if (!g_log || !cat) return;
+  std::unordered_map<uint64_t, int> place;
+  std::string detail;
+  uint64_t marks = 0xcbf29ce484222325ull;
+  int n = 0;
+  for (uint64_t p = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8); p && p < e && n < 100000; p += 8, ++n) {
+    const uint64_t card = Ptr(p);
+    place.emplace(card, n);
+    marks = Mix(marks, (static_cast<uint64_t>(Get<uint8_t>(card + 0x130)) << 16) |
+                           (static_cast<uint64_t>(Get<uint8_t>(card + kCardTaken)) << 8) |
+                           Get<uint8_t>(card + kCardRowMark));
+    marks = Mix(marks, static_cast<uint32_t>(Get<int32_t>(card + kCardState)));
+    if (n < 16) {  // the first cards in full: bytes +0x130, +0x131, +0x132 and the state
+      char one[32];
+      std::snprintf(one, sizeof one, "%s%x%x%x/%d", n ? " " : "", Get<uint8_t>(card + 0x130),
+                    Get<uint8_t>(card + kCardTaken), Get<uint8_t>(card + kCardRowMark),
+                    Get<int32_t>(card + kCardState));
+      detail += one;
+    }
+  }
+  uint64_t order = 0xcbf29ce484222325ull;
+  std::string first;
+  int shown = 0;
+  for (uint64_t p = Ptr(cat + kCatDisplay), e = Ptr(cat + kCatDisplay + 8); p && p < e && shown < 100000;
+       p += 8, ++shown) {
+    const auto it = place.find(Ptr(p));
+    const int at = it == place.end() ? -1 : it->second;
+    order = Mix(order, static_cast<uint64_t>(static_cast<int64_t>(at)));
+    if (shown < 24) first += (shown ? " " : "") + std::to_string(at);
+  }
+  Log("[store-src] %s Display: category %s per page %d: %d of %d cards, order %016llx (%s), card marks %016llx (%s), "
+      "focus %d filter %d\n",
+      g_source ? "src" : "game", CatName(cat), per_page, shown, n, static_cast<unsigned long long>(order),
+      first.c_str(), static_cast<unsigned long long>(marks), detail.c_str(), Get<int32_t>(cat + kCatFocus),
+      Get<int32_t>(cat + kCatFilter));
+}
+
 }  // namespace
 
 namespace detail {
+
+// For store.cpp's hook on 0x99d1b8: the display list from source, or the game's own when ARC_SRC_STORE=0.
+bool StoreDisplaySource(Hooked& h) {
+  const uint64_t cat = h.X(0), shown = h.X(1);
+  const int32_t per_page = static_cast<int32_t>(h.X(2));
+  if (g_source) BuildDisplay(cat, shown, per_page);
+  else h.Original();
+  LogDisplay(cat, per_page);
+  return true;
+}
 
 // For store.cpp's hook on 0xc0146c: the build from source (true), or false when the caller must run the game's.
 bool StoreBuildSource(Hooked& h) {
@@ -879,6 +1515,7 @@ void InstallStoreSource() {
   Hook(0x8f0d28, ShowHook);
   Hook(0xc00400, OpenPageHook);
   Hook(0xc0132c, SizeHook);
+  Hook(0x97afb0, ParseItemHook);
 }
 
 }  // namespace detail

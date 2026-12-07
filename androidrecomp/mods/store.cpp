@@ -130,7 +130,7 @@ void StoreBuildHook(Hooked& h) {
   const uint64_t cat = Ptr(store ? store + 0x1a8 : 0);
   const long before = cat ? static_cast<long>((Ptr(cat + 0x20) - Ptr(cat + 0x18)) / 8) : -1;
   const uint64_t a0 = h.X(0), a1 = h.X(1), a2 = h.X(2);
-  h.Original();
+  detail::StoreDisplaySource(h);  // the list from source (store_src.cpp), or the game's own with ARC_SRC_STORE=0
   // Sort (Nick's MuMu sort): ARC_STORE_SORT = cheap (default: cash, donuts, level-locked, quest-locked, each low to
   // high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
   static const int env_sort_mode = [] {

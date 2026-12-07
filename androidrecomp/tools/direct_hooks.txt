@@ -12,6 +12,7 @@
 0x8f01b8   # store reload (12 direct calls): mods\store_src.cpp ReloadHook
 0x8f0aac   # store select category (5 direct calls): mods\store_src.cpp SelectHook
 0x8f0d28   # store show category, the tab switch (4 direct calls): mods\store_src.cpp ShowHook
+0x97afb0   # store item parser (1 direct call, from 0x95f568 in 0x95f39c): mods\store_src.cpp ParseItemHook
 0x12ac160  # floating text over the town (14 direct calls): mods\landing_src.cpp FloatingShowHook, check mode only
 0x129dc34  # HUD: an element flies to a counter (4 direct calls): mods\landing_src.cpp HudFlyToHook, check mode only
 0x129e088  # HUD: an element flies to a listed counter (4 direct calls): mods\landing_src.cpp HudFlyToListedHook, check mode only

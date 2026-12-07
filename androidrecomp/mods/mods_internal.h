@@ -90,6 +90,8 @@ void InstallStore();
 void InstallStoreSource();
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
+// The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
+bool StoreDisplaySource(game::Hooked& h);
 void InstallCamera();
 void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).

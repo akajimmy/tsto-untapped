@@ -484,6 +484,33 @@ def store_test(zin):
             tag = '<Category name="Currency">'
             assert tag in text, n
             changed[n] = text.replace(tag, tag + '\n  <ObjectSet name="ArcTest_StoreItems" />', 1).encode("utf-8")
+    # Category attributes no category of the live store uses (the reader is 0x979ba4): an order text on Walls,
+    # recommended first on TheVault, newest first with an exempt list on Premium.
+    extra = {"Walls": ' subCategoryOrder="locked|unlocked|newItems"',
+             "TheVault": ' recommendAtStart="true"',
+             "Premium": ' newestFirst="true" newestFirstExemptions="unlocked"'}
+    tagged = 0
+    for n in zin.namelist():
+        if not n.lower().endswith(".xml"):
+            continue
+        text = changed[n].decode("utf-8") if n in changed else rd(n)
+        new = text
+        for name, attrs in extra.items():
+            start = '<Category name="%s" ' % name
+            at = new.find(start)
+            while at >= 0:
+                end = new.index(">", at)
+                tag = new[at:end]
+                if name == "Premium":
+                    tag = tag.replace(' newestFirst="false"', "")
+                slash = tag.endswith("/")
+                tag = (tag[:-1].rstrip() if slash else tag) + attrs + (" /" if slash else "")
+                new = new[:at] + tag + new[end:]
+                tagged += 1
+                at = new.find(start, at + len(tag))
+        if new != text:
+            changed[n] = new.encode("utf-8")
+    assert tagged, "no Category tags found for the test attributes"
     return changed
 
 

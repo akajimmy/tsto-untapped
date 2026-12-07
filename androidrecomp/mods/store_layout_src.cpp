@@ -112,6 +112,38 @@ uint64_t Mix(uint64_t h, uint64_t v) {
   return h;
 }
 
+// 0x1283c78 -> 0x1281df0 (any menu's layout start, here with its last argument 0): marks the menu as laid out
+// (+0xa5), takes a zeroed 0x108-byte root element from the menu's block pool (+0x18: next free +8, bytes left +0x18,
+// used flag +0x20) and constructs it (0x1404380, with the layout's second argument as its owner) as the root (+0x10), empties the menu's name table (+0x48
+// buckets, +0x50 bucket count, +0x58 node list, +0x60 node count), then reads the name list file (0x1281f04).
+void BeginLayout(uint64_t menu, uint64_t owner, uint64_t x2, uint64_t name_list) {
+  if (Ref<uint8_t>(menu + 0xa5)) return;
+  Ref<uint8_t>(menu + 0xa5) = 1;
+  if (const uint64_t pool = Ref<uint64_t>(menu + 0x18)) {
+    const uint64_t root = Ref<uint64_t>(pool + 8);
+    Ref<uint8_t>(pool + 0x20) = 1;
+    Ref<uint64_t>(pool + 0x18) -= 0x108;
+    Ref<uint64_t>(pool + 8) = root + 0x108;
+    std::memset(reinterpret_cast<void*>(root), 0, 0x108);
+    Call(0x1404380, Regs{root, owner});  // the base constructor 0x13fac1c keeps the owner at +0x78
+    Ref<uint64_t>(menu + 0x10) = root;
+    Ref<uint8_t>(root + 0xcf) = 0;
+  }
+  Ref<uint32_t>(menu + 0x8c) = 0;
+  Ref<uint64_t>(menu + 0x28) = x2;
+  if (Ref<uint64_t>(menu + 0x60)) {
+    for (uint64_t node = Ref<uint64_t>(menu + 0x58); node;) {
+      const uint64_t next = Ref<uint64_t>(node);
+      Call(0x19bdd60, Regs{node});  // operator delete
+      node = next;
+    }
+    Ref<uint64_t>(menu + 0x58) = 0;
+    for (uint64_t i = 0, n = Ref<uint64_t>(menu + 0x50); i != n; ++i) Ref<uint64_t>(Ref<uint64_t>(menu + 0x48) + 8 * i) = 0;
+    Ref<uint64_t>(menu + 0x60) = 0;
+  }
+  Call(0x1281f04, Regs{menu, name_list, 0});
+}
+
 // Test lever (ARC_TEST_STORE_PARTS, e.g. "2=1,3=0"): the store provider's answer to the part question (its method
 // +0x50, 0x951d54: x1 = which) is replaced for the parts listed, for both the game's layout and the source one.
 // The provider's own answer for part 2 is always 0, and for part 3 it is 1 in the player's own town, so those
@@ -152,7 +184,8 @@ void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2) {
   Ref<uint16_t>(head + 0x34) = 2;
 
   // The name list: the offsets of every named element, per page.
-  Call(0x1283c78, Regs{menu, arg, x2, At(0x3558de)});  // "StoreMenusNameList.txt"
+  if (SettingOff("ARC_SRC_STORE_LAYOUT_BEGIN")) Call(0x1283c78, Regs{menu, arg, x2, At(0x3558de)});
+  else BeginLayout(menu, arg, x2, At(0x3558de));  // "StoreMenusNameList.txt"
 
   uint64_t* page[27];  // page[p][i] = element i of page p
   for (int p = 0; p < 27; ++p) {
@@ -215,6 +248,11 @@ void LogStoreLayout(const char* mode, uint64_t menu) {
           i, static_cast<unsigned long long>(e - first), static_cast<unsigned long long>(Ref<uint64_t>(e) - Base()),
           Ref<float>(e + 0x14), Ref<float>(e + 0x24), Ref<float>(e + 0x34), Ref<float>(e + 0xc4), Ref<float>(e + 0xc8),
           static_cast<unsigned long long>(h));
+      if (page_number == 0 && i < 2 && SettingIs("ARC_TEST_STORE_LAYOUT_DUMP", '1')) {
+        for (uint64_t p = e; p < e + 0x108; p += 8)
+          Log("[store-src] %s Dump %u +%llx: %016llx\n", mode, i, static_cast<unsigned long long>(p - e),
+              static_cast<unsigned long long>(word(Ref<uint64_t>(p))));
+      }
     }
     ++page_number;
   }

@@ -1135,6 +1135,330 @@ int32_t MostPopularMax() {
   return max;
 }
 
+// ---- The builder's helpers from source (2026-12-07; ARC_SRC_STORE_HELPERS=0 calls the game's own instead) ----------
+// A card (0x138 bytes) wraps one thing the store can show: +0x90 its type (0 to 12), +0x98 the thing itself (for
+// types 3, 4 and 5 a holder whose first word is the thing, and the thing's method +0x48 says what it is: 1, 2 or 6).
+// +0x100 a size record, +0x108 a requirement, +0x118 the state, +0x130 the cached "can be bought" answer (0xff: not
+// asked yet), +0x131 taken by a list.
+bool g_helpers_source = true;
+
+constexpr uint64_t kCardType = 0x90, kCardThing = 0x98, kCardSize = 0x100, kCardNeeds = 0x108, kCardBuyable = 0x130;
+constexpr Single kRecommendLists{0x1ae4528, 0x300, 0x99399c};
+
+int32_t CardType(uint64_t card) { return Get<int32_t>(card + kCardType); }
+uint64_t CardThing(uint64_t card) { return Ptr(card + kCardThing); }
+
+// The held thing of a type 3, 4 or 5 card when it is of the wanted sort, else 0 (the game then reads through 0).
+uint64_t HeldThing(uint64_t card, int32_t sort) {
+  const uint64_t thing = Ptr(CardThing(card));
+  return static_cast<int32_t>(CallHookedAt(Method(thing, 0x48), Regs{thing}).x0) == sort ? thing : 0;
+}
+uint64_t HeldThingOrNone(uint64_t card, int32_t sort) { return Ptr(CardThing(card)) ? HeldThing(card, sort) : 0; }
+
+// 0x94b4cc: can the player buy it? The answer is in bit 0.
+uint64_t CanBuy(uint64_t card) {
+  const uint64_t thing = CardThing(card);
+  switch (CardType(card)) {
+    case 1: case 2: case 9: return CallHookedAt(Method(thing, 0x58), Regs{thing}).x0;
+    case 3: { const uint64_t held = HeldThing(card, 1); return CallHookedAt(Method(held, 0x68), Regs{held}).x0; }
+    case 4: { const uint64_t held = HeldThing(card, 2); return CallHookedAt(Method(held, 0x68), Regs{held}).x0; }
+    case 5: { const uint64_t held = HeldThing(card, 6); return CallHookedAt(Method(held, 0x68), Regs{held}).x0; }
+    case 8: return CallHooked(0x122461c, Regs{thing}).x0;
+    case 10: return CallHooked(0x9267a8, Regs{thing}).x0;
+    case 0: {
+      if (!(CallHookedAt(Method(thing, 0x58), Regs{thing}).x0 & 1)) return 0;
+      const uint64_t town = CallHooked(0x105d988, Regs{}).x0;
+      return (CallHooked(0x113ff10, Regs{town, thing ? thing + 0x68 : 0, 1}).x0 & 1) ? 0 : 1;
+    }
+    default: return 1;  // types 6 and 7, and anything past 10
+  }
+}
+
+// 0x94b6f0: can be bought (asked once, then remembered).
+bool Buyable(uint64_t card) {
+  uint8_t known = Get<uint8_t>(card + kCardBuyable);
+  if (known == 0xff) {
+    known = static_cast<uint8_t>(CanBuy(card) & 1);
+    Set<uint8_t>(card + kCardBuyable, known);
+  }
+  return known == 1;
+}
+
+// 0x94b6cc: not buyable, but in early access (states 5 and 6).
+bool EarlyAccessOnly(uint64_t card) {
+  if (Get<uint8_t>(card + kCardBuyable)) return false;
+  return static_cast<uint32_t>(Get<int32_t>(card + kCardState) - 5) < 2;
+}
+
+// 0x94b464: locked = cannot be bought and not in early access.
+bool Locked(uint64_t card) {
+  const uint8_t known = Get<uint8_t>(card + kCardBuyable);
+  if (known == 1) return false;
+  if (known == 0xff) {
+    if (CanBuy(card) & 1) {
+      Set<uint8_t>(card + kCardBuyable, 1);
+      return false;
+    }
+    Set<uint8_t>(card + kCardBuyable, 0);
+  }
+  return static_cast<uint32_t>(Get<int32_t>(card + kCardState) - 5) > 1;
+}
+
+// 0x94cadc: is the card shown at all?
+bool Visible(uint64_t card) {
+  if (Get<uint8_t>(card + kCardBuyable) == 0 && static_cast<uint32_t>(Get<int32_t>(card + kCardState) - 5) < 2)
+    return true;
+  if (const uint64_t needs = Ptr(card + kCardNeeds)) {
+    Singleton(kRequirements);
+    if (!CallBool(0xf88064, Regs{needs})) return false;
+  }
+  const uint64_t thing = CardThing(card);
+  switch (CardType(card)) {
+    case 0: case 1: case 2: case 9: return (CallHookedAt(Method(thing, 0x60), Regs{thing}).x0 & 1) != 0;
+    case 6: return thing ? CallBool(0xd8a500, Regs{thing}) : false;
+    case 8: return CallBool(0x1224668, Regs{thing});
+    case 11: return (CallHookedAt(Method(thing, 0x160), Regs{thing}).x0 & 1) != 0;
+    default: return true;
+  }
+}
+
+// 0x94e34c: filter 2. The card's requirement group (0xf8839c of its requirement) is the one the town is on
+// (0x110e0f0() +0xe8); cards without one count as group 0.
+bool PassesFilter2(uint64_t card) {
+  const uint64_t requirements = Singleton(kRequirements);
+  const uint64_t thing = CardThing(card);
+  const auto Group = [&](uint64_t requirement) {
+    return static_cast<int32_t>(CallHooked(0xf8839c, Regs{requirements, requirement}).x0);
+  };
+  const auto GroupOfHeld = [&](uint64_t held) { return Group(CallHookedAt(Method(held, 0x50), Regs{held}).x0); };
+  int32_t group = 0;
+  switch (CardType(card)) {
+    case 0: group = Group(thing + 0x160); break;
+    case 1: group = Group(thing + 0x28); break;
+    case 2: case 9: group = Group(CallHooked(0xff7434, Regs{thing}).x0); break;
+    case 3: group = GroupOfHeld(HeldThingOrNone(card, 1)); break;
+    case 4: group = GroupOfHeld(HeldThingOrNone(card, 2)); break;
+    case 5: group = GroupOfHeld(HeldThing(card, 6)); break;
+    case 11: group = Group(CallHookedAt(Method(thing, 0x148), Regs{thing}).x0); break;
+    default: break;
+  }
+  return Get<int32_t>(CallHooked(0x110e0f0, Regs{}).x0 + 0xe8) == group;
+}
+
+// 0x94e49c: filter 1. The thing's record (per type) has a non-zero int at +8.
+bool PassesFilter1(uint64_t card) {
+  const uint64_t thing = CardThing(card);
+  uint64_t record = 0;
+  switch (CardType(card)) {
+    case 0: record = CallHookedAt(Method(thing, 0x88), Regs{thing}).x0; break;
+    case 1: record = CallHooked(0xf81c44, Regs{thing}).x0; break;
+    case 2: record = CallHooked(0xff8fec, Regs{thing}).x0; break;
+    case 3: { const uint64_t held = HeldThing(card, 1); record = CallHookedAt(Method(held, 0x88), Regs{held}).x0; break; }
+    case 4: record = CallHooked(0xf81c44, Regs{HeldThingOrNone(card, 2)}).x0; break;
+    case 5: record = CallHooked(0xff8fec, Regs{HeldThingOrNone(card, 6)}).x0; break;
+    case 11: record = CallHookedAt(Method(thing, 0x40), Regs{thing}).x0; break;
+    default: return false;
+  }
+  return Get<int32_t>(record + 8) != 0;
+}
+
+// 0x94df3c: how popular the card's thing is (0xf3e8c4), 0 for the types that have none.
+int32_t Popularity(uint64_t card) {
+  switch (CardType(card)) {
+    case 0: case 1: case 2: case 9: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{CardThing(card)}).x0);
+    case 3: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{HeldThingOrNone(card, 1)}).x0);
+    case 4: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{HeldThingOrNone(card, 2)}).x0);
+    case 5: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{HeldThingOrNone(card, 6)}).x0);
+    default: return 0;
+  }
+}
+
+// 0x99d184: the more popular card comes first.
+bool MorePopular(uint64_t a, uint64_t b) {
+  const int32_t pa = Popularity(a);
+  return pa > Popularity(b);
+}
+
+// The comparison inside 0x9a3118 (the kind 5 page): type 6 cards (currency packs) come before the others, and among
+// themselves the smaller amount (the double at the start of the pack) first.
+bool PackBefore(uint64_t a, uint64_t b) {
+  const bool a_pack = CardType(a) == 6, b_pack = CardType(b) == 6;
+  if (a_pack != b_pack) return a_pack;
+  if (!a_pack) return false;
+  const uint64_t pa = CardThing(a), pb = CardThing(b);
+  if (!pa || !pb) return false;
+  return Ref<double>(pa) < Ref<double>(pb);
+}
+
+// 0x9a2cf0 and 0x9a2fcc: the game's merge sort. The first half is sorted as two quarters merged into the work
+// buffer, the second half the same, then both halves are merged back. In a merge the right-hand card is taken only
+// when it comes before the left-hand one, so equal cards keep their order.
+template <typename Before>
+void MergeCards(uint64_t a, uint64_t a_end, uint64_t b, uint64_t b_end, uint64_t out, Before before) {
+  while (a != a_end && b != b_end) {
+    if (before(Ptr(b), Ptr(a))) {
+      Set<uint64_t>(out, Ptr(b));
+      b += 8;
+    } else {
+      Set<uint64_t>(out, Ptr(a));
+      a += 8;
+    }
+    out += 8;
+  }
+  std::memmove(reinterpret_cast<void*>(out), reinterpret_cast<const void*>(a), a_end - a);
+  std::memmove(reinterpret_cast<void*>(out + (a_end - a)), reinterpret_cast<const void*>(b), b_end - b);
+}
+
+template <typename Before>
+void MergeSortCards(uint64_t first, uint64_t last, uint64_t work, Before before) {
+  const int64_t bytes = static_cast<int64_t>(last - first);
+  if (bytes < 9) return;
+  const int64_t n = bytes >> 3, half = n / 2;
+  const uint64_t mid = first + 8 * static_cast<uint64_t>(half);
+  if (bytes < 0x19) {
+    Set<uint64_t>(work, Ptr(first));
+  } else {
+    const int64_t quarter = n / 4;
+    const uint64_t q = first + 8 * static_cast<uint64_t>(quarter);
+    MergeSortCards(first, q, work, before);
+    MergeSortCards(q, mid, work + 8 * static_cast<uint64_t>(quarter), before);
+    MergeCards(first, q, q, mid, work, before);
+  }
+  if (n - half < 2) {
+    Set<uint64_t>(work + 8 * static_cast<uint64_t>(half), Ptr(mid));
+  } else {
+    const int64_t three = (half + n) / 2;
+    const uint64_t t = first + 8 * static_cast<uint64_t>(three);
+    MergeSortCards(mid, t, work + 8 * static_cast<uint64_t>(half), before);
+    MergeSortCards(t, last, work + 8 * static_cast<uint64_t>(three), before);
+    MergeCards(mid, t, t, last, work + 8 * static_cast<uint64_t>(half), before);
+  }
+  const uint64_t work_mid = work + 8 * static_cast<uint64_t>(half), work_end = work + 8 * static_cast<uint64_t>(n);
+  MergeCards(work, work_mid, work_mid, work_end, first, before);
+}
+
+// The work buffer the game's callers make: the list's size, zeroed.
+template <typename Before>
+void SortCardsSource(GameVec& cards, Before before) {
+  const int64_t bytes = static_cast<int64_t>(cards.end - cards.begin);
+  if (bytes < 9) return;
+  const uint64_t work = Call0(kAlloc, Regs{static_cast<uint64_t>(bytes), 0, 0, 0, 0, 0});
+  if (const uint64_t whole = static_cast<uint64_t>(bytes) & ~7ull) std::memset(reinterpret_cast<void*>(work), 0, whole);
+  MergeSortCards(cards.begin, cards.end, work, before);
+  if (work) Call(kOperatorDeleteArr, Regs{work});
+}
+
+// 0x94dcf4: how many card places the card takes (1, or 2 to 4 from its size record's +0x20 of 1 to 3).
+int32_t GroupSize(uint64_t card, bool not_front, bool own_group) {
+  const uint64_t size = Ptr(card + kCardSize);
+  if (!size) return 1;
+  const uint64_t record = CallHooked(0x945964, Regs{size, not_front ? 1ull : 0ull, own_group ? 1ull : 0ull}).x0;
+  const int32_t v = Get<int32_t>(record + 0x20);
+  return static_cast<uint32_t>(v - 1) > 2 ? 1 : v + 1;
+}
+
+// 0x99ee7c: is this list appended back to front? Yes when the category's +0xcd is set and its text at +0x68 (list
+// names separated by |) does not name the list.
+bool AppendReversed(uint64_t cat, uint64_t list_name) {
+  GameVec named;
+  {
+    TempString text(reinterpret_cast<const char*>(Call0(kIdText, Regs{cat + 0x68})));
+    CallHooked(0x13cfca0, Regs{text.at(), '|', named.at()});
+  }
+  bool found = false;
+  for (uint64_t p = named.begin; p != named.end && !found; p += 8) found = Ptr(p) == list_name;
+  return !found && Get<uint8_t>(cat + kCatFocusFirst) != 0;
+}
+
+// One card onto the category's display list (+0x18 begin, +0x20 end, +0x28 capacity end), grown as the game grows it.
+void PushDisplay(uint64_t cat, uint64_t card) {
+  const uint64_t end = Ptr(cat + kCatDisplay + 8);
+  if (end < Ptr(cat + kCatDisplay + 0x10)) {
+    Set<uint64_t>(cat + kCatDisplay + 8, end + 8);
+    Set<uint64_t>(end, card);
+    return;
+  }
+  const uint64_t old = Ptr(cat + kCatDisplay);
+  const uint64_t bytes = end - old;
+  const uint64_t entries = bytes ? bytes >> 2 : 1;
+  const uint64_t block = Call0(kAlloc, Regs{entries * 8, 0, 0, 0, 0, 0});
+  std::memmove(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(old), bytes);
+  Set<uint64_t>(block + bytes, card);
+  if (old) Call(kOperatorDeleteArr, Regs{old});
+  Set<uint64_t>(cat + kCatDisplay, block);
+  Set<uint64_t>(cat + kCatDisplay + 8, block + bytes + 8);
+  Set<uint64_t>(cat + kCatDisplay + 0x10, block + entries * 8);
+}
+
+// 0x99f020: one list onto the display list, forwards or back to front, until the page limit (max, -1 none) is reached.
+void AppendList(uint64_t cat, const GameVec& list, int32_t& appended, const int32_t& max, bool reversed) {
+  if (!reversed) {
+    for (uint64_t p = list.begin; p != list.end; p += 8) {
+      if (appended == max) return;
+      PushDisplay(cat, Ptr(p));
+      ++appended;
+    }
+  } else {
+    for (uint64_t p = list.end; p != list.begin; p -= 8) {
+      if (appended == max) return;
+      PushDisplay(cat, Ptr(p - 8));
+      ++appended;
+    }
+  }
+}
+
+// 0x99d130: the category's card with this name id (0x94bef4 gives a card's), or 0.
+uint64_t CardNamed(uint64_t cat, uint64_t name_id) {
+  for (uint64_t p = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8); p != e; p += 8) {
+    const uint64_t card = Ptr(p);
+    if (CallHooked(0x94bef4, Regs{card}).x0 == name_id) return card;
+  }
+  return 0;
+}
+
+// 0x996e98: the recommended list. rec (category +0xa8) is a list of int pairs (how many to take or -1 for all, which
+// of the game's recommendation lists) and at +0x1c the most to take in all (-1 none). Each recommendation names an
+// item (+0x38); its card is taken when it passes the category's filter, can be bought or is in early access, is
+// visible and is not already taken. A taken card is marked (+0x131) and reported to 0xd558ac.
+void Recommend(uint64_t rec, uint64_t cat, GameVec& out) {
+  int32_t total = 0;
+  bool done = false;
+  for (uint64_t pair = Ptr(rec), pairs_end = Ptr(rec + 8); pair != pairs_end && !done; pair += 8) {
+    const int32_t limit = Get<int32_t>(pair);
+    const int64_t which = Get<int32_t>(pair + 4);
+    const uint64_t lists = Singleton(kRecommendLists);
+    const uint64_t src = lists + static_cast<uint64_t>(which * 0x18);
+    uint64_t bytes = Ptr(src + 0x10) - Ptr(src + 8);
+    uint64_t copy = 0;  // the game walks a copy of the list
+    if (bytes) {
+      copy = Call0(kAlloc, Regs{bytes, 0, 0, 0, 0, 0});
+      bytes = Ptr(src + 0x10) - Ptr(src + 8);
+      std::memmove(reinterpret_cast<void*>(copy), reinterpret_cast<const void*>(Ptr(src + 8)), bytes);
+    }
+    int32_t taken = 0;
+    for (uint64_t p = copy, e = copy + (bytes & ~7ull); p != e; p += 8) {
+      const uint64_t card = CardNamed(cat, Ptr(Ptr(p) + 0x38));
+      if (!card) continue;
+      if (Get<int32_t>(cat + kCatFilter) == 2 && !PassesFilter2(card)) continue;
+      if (Get<int32_t>(cat + kCatFilter) == 1 && !PassesFilter1(card)) continue;
+      if (!Buyable(card) && !EarlyAccessOnly(card)) continue;
+      if (!Visible(card)) continue;
+      if (Get<uint8_t>(card + kCardTaken)) continue;
+      Set<uint8_t>(card + kCardTaken, 1);
+      out.Push(card);
+      CallHooked(0xd558ac, Regs{CallHooked(0x94bef4, Regs{card}).x0, 0});
+      ++total;
+      const int32_t most = Get<int32_t>(rec + 0x1c);
+      if (most >= 0 && most <= total) {
+        done = true;
+        break;
+      }
+      if (limit >= 0 && limit <= ++taken) break;
+    }
+    if (copy) Call(kOperatorDeleteArr, Regs{copy});
+  }
+}
+
 void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
   // Declared in this order so they are freed in the game's: appends, order, names, locked ... unlocked.
   GameVec unlocked, recommended, limited_time, early_access, new_items, new_unviewed, locked;
@@ -1169,17 +1493,26 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
       else if (name == SlotId(kListRecommended)) use_recommended = true;
     }
   }
-  if (use_recommended) CallHooked(0x996e98, Regs{cat + kCatRecommender, cat, recommended.at()});
+  if (use_recommended) {
+    if (g_helpers_source) Recommend(cat + kCatRecommender, cat, recommended);
+    else CallHooked(0x996e98, Regs{cat + kCatRecommender, cat, recommended.at()});
+  }
+  const auto Filter2 = [](uint64_t card) {
+    return g_helpers_source ? PassesFilter2(card) : CallBool(0x94e34c, Regs{card});
+  };
+  const auto Filter1 = [](uint64_t card) {
+    return g_helpers_source ? PassesFilter1(card) : CallBool(0x94e49c, Regs{card});
+  };
 
   // A filter (1 or 2) that no card passes is switched off, and so is filter 3 on an empty category.
-  const auto AnyCard = [&](uint64_t test) {
+  const auto AnyCard = [&](bool (*test)(uint64_t)) {
     for (uint64_t p = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8); p != e; p += 8)
-      if (CallBool(test, Regs{Ptr(p)})) return true;
+      if (test(Ptr(p))) return true;
     return false;
   };
   bool filter_off = false;
-  if (Get<int32_t>(cat + kCatFilter) == 2 && !AnyCard(0x94e34c)) filter_off = true;
-  if (!filter_off && Get<int32_t>(cat + kCatFilter) == 1 && !AnyCard(0x94e49c)) filter_off = true;
+  if (Get<int32_t>(cat + kCatFilter) == 2 && !AnyCard(Filter2)) filter_off = true;
+  if (!filter_off && Get<int32_t>(cat + kCatFilter) == 1 && !AnyCard(Filter1)) filter_off = true;
   if (!filter_off && Get<int32_t>(cat + kCatFilter) == 3 && Ptr(cat + kCatCards + 8) == Ptr(cat + kCatCards))
     filter_off = true;
   if (filter_off) {
@@ -1189,10 +1522,10 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
 
   for (uint64_t p = Ptr(cat + kCatCards); p != cards_end; p += 8) {
     const uint64_t card = Ptr(p);
-    if (Get<int32_t>(cat + kCatFilter) == 2 && !CallBool(0x94e34c, Regs{card})) continue;
-    if (Get<int32_t>(cat + kCatFilter) == 1 && !CallBool(0x94e49c, Regs{card})) continue;
-    if (!CallBool(0x94cadc, Regs{card})) continue;  // not visible
-    if (Get<uint8_t>(cat + kCatSorted) && CallBool(0x94b464, Regs{card})) {
+    if (Get<int32_t>(cat + kCatFilter) == 2 && !Filter2(card)) continue;
+    if (Get<int32_t>(cat + kCatFilter) == 1 && !Filter1(card)) continue;
+    if (!(g_helpers_source ? Visible(card) : CallBool(0x94cadc, Regs{card}))) continue;
+    if (Get<uint8_t>(cat + kCatSorted) && (g_helpers_source ? Locked(card) : CallBool(0x94b464, Regs{card}))) {
       if (use_locked) locked.Push(card);
       continue;
     }
@@ -1213,12 +1546,20 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
   // a category that is not split drops them too; a kind 5 page sorts its cards with 0x9a2fcc.
   if (Get<int32_t>(cat + kCatKind) == 7) {
     recommended.Clear();
-    SortCards(unlocked, 0x9a2cf0, 0x99d184);
-    SortCards(locked, 0x9a2cf0, 0x99d184);
+    if (g_helpers_source) {
+      SortCardsSource(unlocked, MorePopular);
+      SortCardsSource(locked, MorePopular);
+    } else {
+      SortCards(unlocked, 0x9a2cf0, 0x99d184);
+      SortCards(locked, 0x9a2cf0, 0x99d184);
+    }
   } else if (!Get<uint8_t>(cat + kCatSorted)) {
     recommended.Clear();
   }
-  if (Get<int32_t>(cat + kCatKind) == 5) SortCards(unlocked, 0x9a2fcc, 0);
+  if (Get<int32_t>(cat + kCatKind) == 5) {
+    if (g_helpers_source) SortCardsSource(unlocked, PackBefore);
+    else SortCards(unlocked, 0x9a2fcc, 0);
+  }
 
   Set<uint64_t>(cat + kCatDisplay + 8, Ptr(cat + kCatDisplay));  // the display list is emptied
   int32_t max_size = -1;
@@ -1227,7 +1568,8 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
 
   const auto Use = [&](GameVec& list, uint64_t name_slot) {
     order.Push(list.at());
-    appends.Push(static_cast<uint8_t>(Call0(0x99ee7c, Regs{cat, Ptr(At(name_slot))}) & 1));
+    if (g_helpers_source) appends.Push(AppendReversed(cat, SlotId(name_slot)) ? 1 : 0);
+    else appends.Push(static_cast<uint8_t>(Call0(0x99ee7c, Regs{cat, Ptr(At(name_slot))}) & 1));
   };
   if (!Ptr(cat + kCatOrder)) {
     const bool recommended_first = Get<uint8_t>(cat + kCatRecFirst) != 0;
@@ -1251,9 +1593,12 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
       else if (name == SlotId(kListLocked)) Use(locked, kListLocked);
     }
   }
-  for (int32_t i = 0, n = order.count(); i < n; ++i)
-    CallHooked(0x99f020, Regs{cat, Ptr(order.begin + 8 * static_cast<uint64_t>(i)), Addr(&appended), Addr(&max_size),
-                              Get<uint8_t>(appends.begin + static_cast<uint64_t>(i))});
+  for (int32_t i = 0, n = order.count(); i < n; ++i) {
+    const uint64_t list = Ptr(order.begin + 8 * static_cast<uint64_t>(i));
+    const uint8_t reversed = Get<uint8_t>(appends.begin + static_cast<uint64_t>(i));
+    if (g_helpers_source) AppendList(cat, *reinterpret_cast<const GameVec*>(list), appended, max_size, reversed & 1);
+    else CallHooked(0x99f020, Regs{cat, list, Addr(&appended), Addr(&max_size), reversed});
+  }
 
   // Grouping: a card whose group size (0x94dcf4) equals the page size is moved in front of the cards before it when
   // those do not fill a page; when they do fill one (two or more), their row marks are cleared.
@@ -1262,8 +1607,9 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
   int32_t run = 0;  // cards since the last one of page size
   for (int32_t i = 0; i < shown_cards; ++i) {
     const uint64_t card = Ptr(Ptr(cat + kCatDisplay) + 8 * static_cast<uint64_t>(i));
-    const int32_t group = static_cast<int32_t>(
-        Call0(0x94dcf4, Regs{card, not_front, Ptr(card + kCardGroupKey) != 0 ? 1ull : 0ull}));
+    const int32_t group = g_helpers_source
+        ? GroupSize(card, not_front != 0, Ptr(card + kCardGroupKey) != 0)
+        : static_cast<int32_t>(Call0(0x94dcf4, Regs{card, not_front, Ptr(card + kCardGroupKey) != 0 ? 1ull : 0ull}));
     if (group != per_page) {
       ++run;
       continue;
@@ -1420,11 +1766,38 @@ void LogItem(uint64_t item, uint64_t el, bool apply, bool all, uint64_t result) 
   // Which optional children the entry has, so a run shows whether the Rebate and VisibilityRequirements parts ran.
   const int rebate = Call0(kXmlChild, Regs{el, At(text::kRebate)}) ? 1 : 0;
   const int visibility = Call0(kXmlChild, Regs{el, At(text::kVisibilityRequirements)}) ? 1 : 0;
+  // The rebate component the parser left (0x180 bytes), pointers made comparable: 0 when the item has none.
+  uint64_t rebate_data = 0;
+  if (rebate) {
+    RebateTypeGuard();
+    if (const uint64_t component = CallHookedAt(Method(item, 0x18), Regs{item, At(kItemRebateType)}).x0) {
+      rebate_data = 0xcbf29ce484222325ull;
+      for (uint64_t p = component; p < component + 0x180; p += 8) {
+        uint64_t v = Ptr(p);
+        if (v == p + 9 && p + 0x18 <= component + 0x180) {
+          // A short text kept inside its own three words: only its length and characters count. The bytes after
+          // them (and the unused third word) are whatever the stack held, and differ from call to call.
+          const uint8_t length = Get<uint8_t>(p + 8);
+          rebate_data = Mix(rebate_data, 2);
+          rebate_data = Mix(rebate_data, length);
+          for (uint8_t k = 0; k < length && k < 15; ++k) rebate_data = Mix(rebate_data, Get<uint8_t>(p + 9 + k));
+          p += 0x10;
+          continue;
+        }
+        if (v >= Base() && v < Base() + 0x2000000) v -= Base();
+        else if (v > 0x100000000ull && v < 0x800000000000ull) v = 1;  // a heap pointer
+        rebate_data = Mix(rebate_data, v);
+        if (SettingLong("ARC_TEST_STORE_REBATE_DUMP", -1) == g_items_parsed)
+          Log("[store-src] %s RebateDump +%llx: %016llx\n", g_source ? "src" : "game",
+              static_cast<unsigned long long>(p - component), static_cast<unsigned long long>(v));
+      }
+    }
+  }
   uint64_t texts = 0xcbf29ce484222325ull;
   for (uint64_t s : {kItemButtonText, kItemUnlocksInText, kItemUnlockFormula, kItemBannerText, kItemLimitedStart})
     texts = MixText(texts, item + s);
   Log("[store-src] %s Item %ld (apply %d all %d) -> %d: type %d focus %d flags %02x%02x%02x%02x%02x colour %08x "
-      "dates %lld %lld %lld duration %lld texts %016llx rebate %d visibility %d\n",
+      "dates %lld %lld %lld duration %lld texts %016llx rebate %d visibility %d rebate-data %016llx\n",
       g_source ? "src" : "game", g_items_parsed, apply ? 1 : 0, all ? 1 : 0, static_cast<int>(result),
       result ? Get<int32_t>(item + kItemType) : -1, Get<int32_t>(item + kItemFocus), Get<uint8_t>(item + 0xf4),
       Get<uint8_t>(item + 0xf5), result ? Get<uint8_t>(item + 0xf6) : 0, result ? Get<uint8_t>(item + 0xf7) : 0,
@@ -1433,7 +1806,7 @@ void LogItem(uint64_t item, uint64_t el, bool apply, bool all, uint64_t result) 
       static_cast<long long>(Get<int64_t>(item + kItemUnlocksInDate)),
       static_cast<long long>(Get<int64_t>(item + kItemBannerEnd)),
       static_cast<long long>(Get<int64_t>(item + kItemLimitedDuration)), static_cast<unsigned long long>(texts),
-      rebate, visibility);
+      rebate, visibility, static_cast<unsigned long long>(rebate_data));
 }
 
 void ParseItemHook(Hooked& h) {
@@ -1495,7 +1868,8 @@ void LogDisplay(uint64_t cat, int32_t per_page) {
 // TEST ONLY (ARC_TEST_STORE_DISPLAY): category fields set just before the display builder runs and put back after
 // its result is logged, the same for the game's builder and the source one, so the paths real data never takes
 // (a filter, an order text, the most-popular kind, recommended first) can be compared. The setting is a comma list of
-// CATEGORY.FIELD=VALUE with FIELD one of filter, kind, recfirst (numbers) or order (list names joined by +).
+// CATEGORY.FIELD=VALUE with FIELD one of filter, kind, recfirst (numbers), order (list names joined by +) or
+// cards (cards=0: the category has no cards while the builder runs).
 struct DisplayForce {
   std::string category, field, value;
 };
@@ -1527,12 +1901,13 @@ struct DisplaySaved {
   int32_t filter, kind;
   uint8_t rec_first;
   uint64_t order;
+  uint64_t cards_end;
   bool any = false;
 };
 
 DisplaySaved ForceDisplay(uint64_t cat) {
   DisplaySaved was{Get<int32_t>(cat + kCatFilter), Get<int32_t>(cat + kCatKind), Get<uint8_t>(cat + kCatRecFirst),
-                   Ptr(cat + kCatOrder)};
+                   Ptr(cat + kCatOrder), Ptr(cat + kCatCards + 8)};
   if (g_display_force.empty()) return was;
   const std::string name = CatName(cat);
   for (const DisplayForce& f : g_display_force) {
@@ -1541,6 +1916,7 @@ DisplaySaved ForceDisplay(uint64_t cat) {
     if (f.field == "filter") Set<int32_t>(cat + kCatFilter, std::atoi(f.value.c_str()));
     else if (f.field == "kind") Set<int32_t>(cat + kCatKind, std::atoi(f.value.c_str()));
     else if (f.field == "recfirst") Set<uint8_t>(cat + kCatRecFirst, static_cast<uint8_t>(std::atoi(f.value.c_str())));
+    else if (f.field == "cards") Set<uint64_t>(cat + kCatCards + 8, Ptr(cat + kCatCards));  // cards=0: no cards
     else if (f.field == "order") {
       TempString text(f.value.c_str());
       Set<uint64_t>(cat + kCatOrder, Call0(kIdOf, Regs{text.at()}));
@@ -1555,6 +1931,7 @@ void UnforceDisplay(uint64_t cat, const DisplaySaved& was) {
   Set<int32_t>(cat + kCatKind, was.kind);
   Set<uint8_t>(cat + kCatRecFirst, was.rec_first);
   Set<uint64_t>(cat + kCatOrder, was.order);
+  Set<uint64_t>(cat + kCatCards + 8, was.cards_end);
 }
 
 }  // namespace
@@ -1586,6 +1963,7 @@ void InstallStoreSource() {
   g_source = !SettingOff("ARC_SRC_STORE") && !SettingIs("ARC_SRC_STORE", 'g');
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
   g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");
+  g_helpers_source = !SettingOff("ARC_SRC_STORE_HELPERS");
   g_layout_log = g_log;
   detail::InstallStoreLayoutTest();
   ReadDisplayForce();

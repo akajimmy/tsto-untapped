@@ -23,9 +23,16 @@
 //
 // ARC_SRC_XML: unset or 1 from source; 0 off (no hook: the game's own code); check: both, the answers compared.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -94,6 +101,207 @@ void AttributeHook(Hooked& h) {
   g_xml_last_frame.store(FrameNumber(), std::memory_order_relaxed);
 }
 
+// ---- the attribute helpers (2026-12-06 night, load step 9) ------------------------------------------------------------
+// The game reads an attribute into a typed value through three helpers, called about 10 million times in load 1 alone
+// (the script interpreter 0xe5fbdc asks every Attribute element for a dozen of them) and throughout the other loads:
+//
+//   0xe74adc(element, name, string* out, default)  string. Found: unless the substitution check 0xe754a8 takes it,
+//            out = the value (string assign 0x6eed04); returns 1. Not found: out = default (cleared when default is
+//            "", left alone when out already holds that very pointer); returns 0.
+//   0xe7533c(element, name, bool* out, default)    *out = default; a value starting with "_" goes through 0xe754a8
+//            first; then 0xe76594: 0 F N f n false, 1 T t y true, anything else leaves *out; returns whether it parsed.
+//   0xe770d8(element, name, id* out, id* default, flags)  id of the text (0x13d39a4(text, length), or with flags bit
+//            0 0x13d3a50(text)); not found: *out = *default, returns 0.
+//
+// 0xe754a8 returns false at once unless the value starts with "_" (its third argument is 0 from all three helpers),
+// so a value starting with "_" is handed to the game's helper unchanged and everything else is done here. The game's
+// string (24 bytes): text pointer +0; when it points at +9 the text is stored inline and its length is the signed byte
+// at +8, otherwise +8 is the end pointer. An assign that fits in the current length is done in place exactly as 0x6eed04
+// does it (copy, move the terminator, set the length); a longer one calls 0x6eed04, which may allocate.
+// ARC_SRC_XML_HELPERS: unset or 1 on, 0 off, check (both; results compared).
+
+constexpr uint64_t kGetString = 0xe74adc, kGetBool = 0xe7533c, kGetId = 0xe770d8;
+constexpr uint64_t kAssign = 0x6eed04;       // (string*, begin, end)
+constexpr uint64_t kIdOf = 0x13d39a4;        // (text, length) -> id, in the global table *0x1ae0258
+constexpr uint64_t kIdOfFlag = 0x13d3a50;    // (text) -> id
+constexpr uint64_t kIdTable = 0x1ae0258;
+
+int HelperMode() {
+  static const int mode = SettingOff("ARC_SRC_XML_HELPERS") ? 0 : SettingIs("ARC_SRC_XML_HELPERS", 'c') ? 2 : 1;
+  return mode;
+}
+
+struct HelperStats {
+  std::atomic<long> strings{0}, bools{0}, ids{0}, to_game{0}, checked{0}, different{0};
+};
+HelperStats g_helpers;
+
+struct GameString {
+  uint64_t at;
+  bool Inline() const { return Ref<uint64_t>(at) == at + 9; }
+  const char* Begin() const { return reinterpret_cast<const char*>(Ref<uint64_t>(at)); }
+  size_t Length() const {
+    return Inline() ? static_cast<size_t>(static_cast<int64_t>(Ref<int8_t>(at + 8)))
+                    : static_cast<size_t>(Ref<uint64_t>(at + 8) - Ref<uint64_t>(at));
+  }
+  std::string_view View() const { return std::string_view(Begin(), Length()); }
+};
+
+void Assign(uint64_t out, const char* src, size_t n) {
+  const GameString s{out};
+  const size_t cur = s.Length();
+  if (n > cur) {
+    Call(kAssign, {out, Addr(src), Addr(src) + n});
+    return;
+  }
+  char* p = reinterpret_cast<char*>(Ref<uint64_t>(out));
+  const bool small = s.Inline();
+  char* old_end = small ? p + cur : reinterpret_cast<char*>(Ref<uint64_t>(out + 8));
+  std::memmove(p, src, n);
+  char* new_end = p + n;
+  if (new_end == old_end) return;
+  std::memmove(new_end, old_end, 1);  // the terminator
+  if (small) Ref<int8_t>(out + 8) = static_cast<int8_t>(n);
+  else Ref<uint64_t>(out + 8) = Addr(new_end);
+}
+
+// What the string helper does to "out" when the attribute is missing.
+void Default(uint64_t out, const char* def) {
+  if (!def || Ref<uint64_t>(out) == Addr(def)) return;
+  if (*def) {
+    Call(kAssign, {out, Addr(def), Addr(def) + std::strlen(def)});
+    return;
+  }
+  char* p = reinterpret_cast<char*>(Ref<uint64_t>(out));
+  const bool small = Ref<uint64_t>(out) == out + 9;
+  char* end = small ? p + Ref<int8_t>(out + 8) : reinterpret_cast<char*>(Ref<uint64_t>(out + 8));
+  if (p == end) return;
+  *p = 0;
+  if (small) Ref<int8_t>(out + 8) = 0;
+  else Ref<uint64_t>(out + 8) = Addr(p);
+}
+
+// Census of the values handed to the game (they start with "_" and go through the substitution check 0xe754a8, which
+// may build a whole attribute set with the script interpreter): how many, how many distinct, the most repeated.
+std::mutex g_census_lock;
+std::unordered_map<std::string, long> g_underscore;
+
+void CountUnderscore(const char* v) {
+  Bump(g_helpers.to_game);
+  std::lock_guard<std::mutex> g(g_census_lock);
+  ++g_underscore[v];
+}
+
+void ReportUnderscore() {
+  std::lock_guard<std::mutex> g(g_census_lock);
+  std::vector<std::pair<long, std::string>> top;
+  for (const auto& kv : g_underscore) top.emplace_back(kv.second, kv.first);
+  std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  Log("[xml-src] values starting with _: %ld, %zu distinct\n", g_helpers.to_game.load(), g_underscore.size());
+  for (size_t i = 0; i < top.size() && i < 12; ++i)
+    Log("[xml-src]   %6ld x \"%.70s\"\n", top[i].first, top[i].second.c_str());
+}
+
+void Differ(const char* what, const char* name) {
+  const long n = g_helpers.different.fetch_add(1, std::memory_order_relaxed);
+  if (n < 20) Log("[xml-src] DIFFERENT: %s \"%.40s\"\n", what, name);
+}
+
+void GetStringHook(Hooked& h) {
+  const uint64_t element = h.X(0), out = h.X(2);
+  const char* name = reinterpret_cast<const char*>(h.X(1));
+  const char* def = reinterpret_cast<const char*>(h.X(3));
+  const char* v = reinterpret_cast<const char*>(Attribute(element, name, nullptr));
+  if (v && *v == '_') {
+    CountUnderscore(v);
+    return h.Original();
+  }
+  Bump(g_helpers.strings);
+  uint64_t r;
+  if (v) {
+    Assign(out, v, std::strlen(v));
+    r = 1;
+  } else {
+    Default(out, def);
+    r = 0;
+  }
+  if (HelperMode() == 2) {
+    const std::string mine(GameString{out}.View());
+    h.Original();
+    g_helpers.checked.fetch_add(1, std::memory_order_relaxed);
+    if ((h.X(0) & 1) != r || GameString{out}.View() != mine) Differ("string", name);
+    return;
+  }
+  h.SetX(0, r);
+}
+
+// 0xe76594: the first character decides.
+uint64_t ParseBool(const char* v, uint8_t* out) {
+  if (!v) return 0;
+  switch (*v) {
+    case '0': case 'F': case 'N': case 'f': case 'n': *out = 0; return 1;
+    case '1': case 'T': case 't': case 'y': *out = 1; return 1;
+    default: return 0;
+  }
+}
+
+void GetBoolHook(Hooked& h) {
+  const uint64_t element = h.X(0);
+  const char* name = reinterpret_cast<const char*>(h.X(1));
+  uint8_t* out = reinterpret_cast<uint8_t*>(h.X(2));
+  const uint8_t def = static_cast<uint8_t>(h.X(3) & 1);
+  const char* v = reinterpret_cast<const char*>(Attribute(element, name, nullptr));
+  if (v && *v == '_') {
+    CountUnderscore(v);
+    return h.Original();
+  }
+  Bump(g_helpers.bools);
+  *out = def;
+  const uint64_t r = ParseBool(v, out);
+  if (HelperMode() == 2) {
+    const uint8_t mine = *out;
+    h.Original();
+    g_helpers.checked.fetch_add(1, std::memory_order_relaxed);
+    if ((h.X(0) & 1) != r || *out != mine) Differ("bool", name);
+    return;
+  }
+  h.SetX(0, r);
+}
+
+void GetIdHook(Hooked& h) {
+  const uint64_t element = h.X(0);
+  const char* name = reinterpret_cast<const char*>(h.X(1));
+  uint64_t* out = reinterpret_cast<uint64_t*>(h.X(2));
+  const uint64_t* def = reinterpret_cast<const uint64_t*>(h.X(3));
+  const uint64_t flags = h.X(4);
+  const char* v = reinterpret_cast<const char*>(Attribute(element, name, nullptr));
+  if (v && *v == '_') {
+    CountUnderscore(v);
+    return h.Original();
+  }
+  Bump(g_helpers.ids);
+  uint64_t r = 0, id = 0;
+  if (!v) {
+    id = *def;
+  } else {
+    r = 1;
+    if (flags & 1) {
+      id = Call(kIdOfFlag, {Addr(v)}).x0;
+    } else {
+      const size_t n = std::strlen(v);
+      if (!InternKnown(Ref<uint64_t>(At(kIdTable)), v, n, &id)) id = Call(kIdOf, {Addr(v), n}).x0;
+    }
+  }
+  *out = id;
+  if (HelperMode() == 2) {
+    h.Original();
+    g_helpers.checked.fetch_add(1, std::memory_order_relaxed);
+    if ((h.X(0) & 1) != r || *out != id) Differ("id", name);
+    return;
+  }
+  h.SetX(0, r);
+}
+
 }  // namespace
 
 // Totals once the lookups have gone quiet for a second (the end of a load), so every run reports them.
@@ -106,6 +314,14 @@ void XmlFrame() {
     if (CheckMode())
       Log("[xml-src] check: %ld answers compared with the game's, %ld different\n", g_xml.checked.load(),
           g_xml.different.load());
+    if (HelperMode())
+      Log("[xml-src] helpers: %ld strings, %ld bools, %ld ids from source, %ld handed to the game (value starts "
+          "with _)\n",
+          g_helpers.strings.load(), g_helpers.bools.load(), g_helpers.ids.load(), g_helpers.to_game.load());
+    if (HelperMode()) ReportUnderscore();
+    if (HelperMode() == 2)
+      Log("[xml-src] helpers check: %ld compared with the game's, %ld different\n", g_helpers.checked.load(),
+          g_helpers.different.load());
     reported = calls;
   }
 }
@@ -117,6 +333,12 @@ void InstallXml() {
   }
   Log("[xml-src] attribute lookup: from source%s\n", CheckMode() ? ", checked against the game's" : "");
   Hook(kAttribute, AttributeHook);
+  if (HelperMode()) {
+    Log("[xml-src] attribute helpers: from source%s\n", HelperMode() == 2 ? ", checked against the game's" : "");
+    Hook(kGetString, GetStringHook);
+    Hook(kGetBool, GetBoolHook);
+    Hook(kGetId, GetIdHook);
+  }
 }
 
 }  // namespace mods::detail

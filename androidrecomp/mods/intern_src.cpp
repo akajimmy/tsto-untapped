@@ -116,6 +116,23 @@ void InternHook(Hooked& h) {
 
 }  // namespace
 
+// For other host code (xml_src.cpp's attribute helpers): the id of a text already in the map, without going through
+// the game's wrappers. False when the map is off or in check mode, the text is new, empty, or its id is stale; the
+// caller then asks the game.
+bool InternKnown(uint64_t table, const char* text, size_t length, uint64_t* id) {
+  static const bool usable = !SettingOff("ARC_SRC_INTERN") && !CheckMode();
+  if (!usable || !table || !text || !length || !*text) return false;
+  std::lock_guard<std::mutex> g(g_lock);
+  const auto t = g_tables.find(table);
+  if (t == g_tables.end()) return false;
+  const auto it = t->second.ids.find(std::string_view(text, length));
+  if (it == t->second.ids.end() || !StillInTable(table, it->second)) return false;
+  *id = it->second;
+  Bump(g_in.calls);
+  Bump(g_in.hits);
+  return true;
+}
+
 void InternFrame() {
   // At the end of a load (quiet for 60 frames), and otherwise every 300 frames: in town the game keeps asking for
   // ids, so a quiet spell may never come.

@@ -37,3 +37,6 @@
 0x13e4194  # zip stream read (2 direct calls, 0xd89424 and 0xd895dc; otherwise vtable +0x10): mods/textpool_src.cpp ZipReadHook
 0xda31e0   # TinyXML-2 XMLElement::Attribute (544 direct calls, 11.7 million a load): mods/xml_src.cpp AttributeHook
 0x13cbf90  # string to id table (7 direct calls; wrappers 0x13cbd68, 0x13cc264): mods/intern_src.cpp InternHook
+0xe74adc   # XML get string attribute (540 direct calls): mods/xml_src.cpp GetStringHook
+0xe7533c   # XML get bool attribute (846 direct calls): mods/xml_src.cpp GetBoolHook
+0xe770d8   # XML get id attribute (552 direct calls): mods/xml_src.cpp GetIdHook

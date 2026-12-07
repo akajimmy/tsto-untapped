@@ -76,6 +76,8 @@ void XmlFrame();
 // (ARC_SRC_INTERN: 0 off, check compares). InternFrame logs totals after a load.
 void InstallIntern();
 void InternFrame();
+// The id of a text the host map already knows (false: ask the game). The global table is at *0x1ae0258.
+bool InternKnown(uint64_t table, const char* text, size_t length, uint64_t* id);
 // dsa_src.cpp (2026-12-06, load step 7): BN_mod_exp2_mont 0x158ce18 of the signature check before the title, native
 // (ARC_SRC_DSA: 0 off, check compares).
 void InstallDsa();

@@ -144,7 +144,10 @@ void StoreBuildHook(Hooked& h) {
   // MOD_StoreSortOff, MOD_StoreSortExpensive, MOD_StoreHideLocked and MOD_StoreHideDonuts with the game's own
   // setVariable action; they are read here with GameVar on every category page (not the front page). A variable that
   // is 0 (or was never set) leaves the ARC_STORE_* setting as it is.
-  const bool page = a0 && Readable(a0 + 0x70, 4) && Ref<int32_t>(a0 + 0x70) != 0;
+  // The front page (kind +0x70 == 0; 2026-12-06, Nick: the filters should apply there too): the two filters apply,
+  // the sort does not, so what is left keeps the game's own order.
+  const bool page = a0 && Readable(a0 + 0x70, 4);
+  const bool front = page && Ref<int32_t>(a0 + 0x70) == 0;
   int sort_mode = env_sort_mode;
   bool var_hide_locked = false, var_no_donuts = false;
   if (page) {
@@ -152,12 +155,12 @@ void StoreBuildHook(Hooked& h) {
     const bool expensive = GameVar("MOD_StoreSortExpensive", 0) != 0;
     var_hide_locked = GameVar("MOD_StoreHideLocked", 0) != 0;
     var_no_donuts = GameVar("MOD_StoreHideDonuts", 0) != 0;
-    if (off) sort_mode = 0;
+    if (off || front) sort_mode = 0;
     else if (expensive) sort_mode = 1;
     static int last = -1;
-    const int now = sort_mode | (var_hide_locked ? 4 : 0) | (var_no_donuts ? 8 : 0);
+    const int now = sort_mode | (var_hide_locked ? 4 : 0) | (var_no_donuts ? 8 : 0) | (front ? 16 : 0);
     if (now != last) {
-      Log("[store] settings: sort %s, hide locked %s, hide donut items %s\n",
+      Log("[store] settings%s: sort %s, hide locked %s, hide donut items %s\n", front ? " (front page)" : "",
           sort_mode == 0 ? "off" : sort_mode == 1 ? "expensive" : "cheap", var_hide_locked ? "on" : "off",
           var_no_donuts ? "on" : "off");
       last = now;
@@ -182,11 +185,16 @@ void StoreBuildHook(Hooked& h) {
   // pointer, +0x20, moved down; the storage is the game's and stays as it is).
   static const bool env_hide_locked = SettingIs("ARC_STORE_HIDE_LOCKED", '1');
   static const bool env_no_donuts = SettingIs("ARC_STORE_NO_DONUTS", '1');
-  const bool hide_locked = env_hide_locked || var_hide_locked;
-  const bool no_donuts = env_no_donuts || var_no_donuts;
-  if ((sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60) && Ref<int32_t>(a0 + 0x70) != 0) {
+  // =0 forces a filter off whatever the town's script variable says (tests: the test towns have them saved on).
+  static const bool env_show_locked = SettingIs("ARC_STORE_HIDE_LOCKED", '0');
+  static const bool env_show_donuts = SettingIs("ARC_STORE_NO_DONUTS", '0');
+  const bool hide_locked = (env_hide_locked || var_hide_locked) && !env_show_locked;
+  const bool no_donuts = (env_no_donuts || var_no_donuts) && !env_show_donuts;
+  if (front) sort_mode = 0;
+  if ((sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60)) {
     const uint64_t b = Ptr(a0 + 0x18), e = Ptr(a0 + 0x20);
     size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
+    const size_t built = n;
     if (n > 1) {
       std::vector<std::pair<uint64_t, uint64_t>> cards;  // key, card
       cards.reserve(n);
@@ -203,6 +211,9 @@ void StoreBuildHook(Hooked& h) {
       for (size_t i = 0; i < cards.size(); ++i) Ref<uint64_t>(b + i * 8) = cards[i].second;
       if (cards.size() < n) Ref<uint64_t>(a0 + 0x20) = b + cards.size() * 8;
       n = cards.size();
+      if (n < built)
+        Log("[store] filters%s: %zu of %zu cards kept (hide locked %s, hide donut items %s)\n",
+            front ? " on the front page" : "", n, built, hide_locked ? "on" : "off", no_donuts ? "on" : "off");
       if (trace) {
         Log("[store] sorted %zu cards (%s):", n, sort_mode == 1 ? "expensive" : "cheap");
         for (size_t i = 0; i < n && i < 40; ++i)
@@ -382,28 +393,27 @@ bool StoreShow(uint64_t menu, int delta, bool* moved) {
   const uint64_t store = Ptr(menu + 0x2e0);
   const uint64_t cat = Ptr(store ? store + 0x1a8 : 0);
   if (!store || !cat) return true;
-  // The store's front page keeps its cards in another list (+0xa8, count at +0xc4) and ignores the focus index: a
-  // scroll there re-opened the store at its first card (run sw1). Its category reads 0 at +0x70 (3 on Buildings; run
-  // sn2 -- observed on those two, not read from the code). The wheel leaves it alone.
-  if (delta != 0 && Readable(cat + 0x70, 4) && Ref<int32_t>(cat + 0x70) == 0) {
-    static int said = 0;
-    if (said++ < 2) Log("[store] wheel on the store front page: not scrolled (not supported yet)\n");
-    return true;
-  }
+  // The front page (the game's test 0x99cc6c: byte +0xc8 set and kind +0x70 == 0). show_category starts a front page
+  // at its first card unless its fourth argument is set and the focus index is not -1 (0x8f0d28, the test before its
+  // call to 0x8f30d0), which is why a scroll there re-opened the store at card 0 (run sw1). So the front page gets
+  // that argument. It shows three cards where the other pages show four (0x8f30d0: the last start is count - 3).
+  const bool front = Readable(cat + 0x70, 0x60) && Ref<uint8_t>(cat + 0xc8) && Ref<int32_t>(cat + 0x70) == 0;
+  const long in_view = front ? 3 : 4;
   const Result first = Call(0xc03590, {menu});
   if (!first.ok) return false;
   const long cur = static_cast<int32_t>(first.x0);
   const long cards = static_cast<long>((Ptr(cat + 0x20) - Ptr(cat + 0x18)) / 8);
   long want = cur + delta;
-  if (want > cards - 4) want = cards - 4;
+  if (want > cards - in_view) want = cards - in_view;
   if (want < 0) want = 0;
   if (delta != 0 && want == cur) return true;  // already at that end
   Ref<int32_t>(cat + 0x98) = static_cast<int32_t>(want);
   Ref<uint8_t>(cat + 0xc9) = 1;  // selected, as the game's own category switch sets it
   g_store_focus = static_cast<int>(want);  // the display builder hook keeps this card (not "open at left")
-  const Result s = Call(0x8f0d28, {store, cat});
+  const Result s = Call(0x8f0d28, {store, cat, 0, front ? 1ull : 0ull});
   g_store_focus = -1;
-  Log("[store] show_category: first card %ld -> %ld of %ld: %s\n", cur, want, cards, s.ok ? "done" : "FAILED");
+  Log("[store] show_category%s: first card %ld -> %ld of %ld: %s\n", front ? " (front page)" : "", cur, want, cards,
+      s.ok ? "done" : "FAILED");
   *moved = true;
   return s.ok;
 }

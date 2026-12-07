@@ -32,7 +32,8 @@ Mods:
   store test items (2026-12-07, with --store-test; only ever built into a test overlay under testruns): an object
     set ArcTest_StoreItems with no requirements, listed in the Currency category, holding the kinds of store entry
     the live store never offers any more: an mtxitem, a gameObjectBundle and an entry with a
-    VisibilityRequirements child (all three copied from event files of the game's own data). For the regression
+    VisibilityRequirements child (all three copied from event files of the game's own data), and a locked building
+    (TheHungryHun, level 25) with an early-access end date in the future (SeasonWinter_End). For the regression
     cases that compare the store item parser from source with the game's (CODE-MAP "Store test cases").
 """
 import glob
@@ -467,6 +468,7 @@ STORE_TEST_SET = """
 					<Requirement type="level" level="1" />
 				</VisibilityRequirements>
 			</Object>
+			<Object type="building" id="34001" name="TheHungryHun" earlyAccessEndDate="SeasonWinter_End" limitedTime="false" />
 		</ObjectSet>"""
 
 

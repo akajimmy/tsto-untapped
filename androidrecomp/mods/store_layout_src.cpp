@@ -22,6 +22,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -82,6 +84,14 @@ inline int32_t Left(uint64_t e) { return static_cast<int32_t>(Method(e, 0x48, Re
 inline int32_t Top(uint64_t e) { return static_cast<int32_t>(Method(e, 0x50, Regs{e}).x0); }
 inline void AddChild(uint64_t parent, uint64_t child) { Method(parent, 0xb0, Regs{parent, child}); }
 inline void SetColour(uint64_t e, uint64_t colour) { Method(e, 0x80, Regs{e, colour}); }
+// Two more kinds of element, used by the component builders only (arguments from each callee's first instructions).
+// 0x127feec passes on to 0x127ff18 with one width; 0x127f794 makes a 0x1b0-byte element that keeps id at +0x90.
+inline uint64_t TextInWidth(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, uint64_t a, float width) {
+  return Call(0x127feec, Regs{menu, index, page, instance, a}.S(0, width)).x0;
+}
+inline uint64_t PressArea(uint64_t menu, uint64_t arg, uint64_t id, float width, float height) {
+  return Call(0x127f794, Regs{menu, arg, id}.S(0, width).S(1, height)).x0;
+}
 
 // The tables the layout fills, one per page: where the menu keeps the table, and its size in bytes (8 per element).
 struct PageTable {
@@ -156,9 +166,118 @@ void PartAnswerHook(Hooked& h) {
   else h.Original();
 }
 
+// ---- the 26 components ------------------------------------------------------------------------------------------------
+//
+// StoreMenusNameList.txt has 27 lists of names: the main page (the layout below) and 26 components, the pieces a
+// store page is put together from while it is open (a card, a category button, a header amount, the inventory rows).
+// Component k is made by the menu's method 10 + k (StoreMenus, vtable 0x1a05078): builder(menu, arg, instance)
+// makes the component's elements from the menu's block, fills page k's table, and returns the top element. The
+// builders are machine-made like the layout, so tools\gen_store_parts.py (in tstorecomp) writes them too.
+//
+// ARC_SRC_STORE_PARTS: default on (with ARC_SRC_STORE); 0 the game's own builders.
+#include "store_parts_body.inc"
+
+bool g_parts_source = true;
+bool g_parts_log = false;  // ARC_SRC_STORE_LOG=1: one line per component built, the same in both modes
+bool g_parts_both = false; // ARC_SRC_STORE_PARTS=both (test): every component built by both and compared
+// With the log on: the bytes of every countdown (component 12) built since the page's build began. A countdown's
+// elements change with the clock, so a hash of the block that is to be the same in two runs leaves them out.
+std::vector<std::pair<uint64_t, uint64_t>> g_clock_parts;
+void NoteClockPart(const StorePart* part, uint64_t from, uint64_t block) {
+  if (g_parts_log && part && block && part->method == 22) g_clock_parts.emplace_back(from, Ref<uint64_t>(block + 8));
+}
+
+void PartHook(Hooked& h) {
+  const uint64_t menu = h.X(0), arg = h.X(1);
+  const uint32_t instance = static_cast<uint32_t>(h.X(2));
+  const StorePart* part = nullptr;
+  for (const StorePart& p : kStoreParts) {
+    if (At(p.address) == h.Target()) part = &p;
+  }
+  const uint64_t block = Ref<uint64_t>(menu + 0x18);
+  const uint64_t from = block ? Ref<uint64_t>(block + 8) : 0;
+  if (part && block && g_parts_both) {
+    // Test: the game's builder, then the source one over the same bytes of the block, and the two results compared
+    // word by word. Both run in one process over the same addresses, so only what each allocated for itself can
+    // differ: a heap pointer (upper half 0x100 to 0x7fff, outside the block and the image) is compared as 1.
+    // What the source one made is what stays.
+    const uint64_t first = Ref<uint64_t>(menu + 0x1f8), left = Ref<uint64_t>(block + 0x18);
+    const auto words = [&](std::vector<uint64_t>& out) {
+      const uint64_t end = Ref<uint64_t>(block + 8);
+      for (uint64_t p = from; p + 8 <= end; p += 8) {
+        uint64_t v = Ref<uint64_t>(p);
+        const bool known = (v >= first && v < end) || (v >= Base() && v < Base() + 0x2000000);
+        if (!known && (v >> 32) >= 0x100 && (v >> 32) <= 0x7fff) v = 1;
+        out.push_back(v);
+      }
+    };
+    std::vector<uint64_t> game, src;
+    h.Original();
+    const uint64_t game_top = h.X(0);
+    words(game);
+    Ref<uint64_t>(block + 8) = from;
+    Ref<uint64_t>(block + 0x18) = left;
+    const uint64_t src_top = part->build(menu, arg, instance);
+    words(src);
+    h.SetX(0, src_top);
+    NoteClockPart(part, from, block);
+    size_t at = 0;
+    while (at < game.size() && at < src.size() && game[at] == src[at]) ++at;
+    if (game.size() == src.size() && at == game.size() && game_top == src_top) {
+      Log("[store-src] both Part %d instance %u: same, %llu bytes\n", part->method - 10, instance,
+          static_cast<unsigned long long>(game.size() * 8));
+    } else {
+      Log("[store-src] both Part %d instance %u: DIFFERENT, game %llu bytes src %llu, first at +%llx (%llx / %llx), "
+          "top %llx / %llx\n",
+          part->method - 10, instance, static_cast<unsigned long long>(game.size() * 8),
+          static_cast<unsigned long long>(src.size() * 8), static_cast<unsigned long long>(at * 8),
+          static_cast<unsigned long long>(at < game.size() ? game[at] : 0),
+          static_cast<unsigned long long>(at < src.size() ? src[at] : 0),
+          static_cast<unsigned long long>(game_top - first), static_cast<unsigned long long>(src_top - first));
+    }
+    return;
+  }
+  if (part && g_parts_source) h.SetX(0, part->build(menu, arg, instance));
+  else h.Original();
+  NoteClockPart(part, from, block);
+  if (!g_parts_log || !part || !block) return;
+  // What the builder took from the block, hashed with addresses made relative as in LogStoreLayout.
+  const uint64_t first = Ref<uint64_t>(menu + 0x1f8), end = Ref<uint64_t>(block + 8), top = h.X(0);
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint64_t p = from; p + 8 <= end; p += 8) {
+    uint64_t v = Ref<uint64_t>(p);
+    if (v >= first && v < end) v = v - first + 0x10;
+    else if (v >= Base() && v < Base() + 0x2000000) v -= Base();
+    else if (v > 0x100000000ull && v < 0x800000000000ull) v = 1;
+    hash = Mix(hash, v);
+  }
+  Log("[store-src] %s Part %d instance %u: %llu bytes at %llx, top %llx, hash %016llx\n",
+      g_parts_source ? "src" : "game", part->method - 10, instance, static_cast<unsigned long long>(end - from),
+      static_cast<unsigned long long>(from - first), static_cast<unsigned long long>(top >= first ? top - first : top),
+      static_cast<unsigned long long>(hash));
+}
+
 }  // namespace
 
 namespace detail {
+
+bool InClockPart(uint64_t address) {
+  for (const auto& r : g_clock_parts) {
+    if (address >= r.first && address < r.second) return true;
+  }
+  return false;
+}
+void ForgetClockParts() { g_clock_parts.clear(); }
+
+void InstallStoreParts(bool source, bool log) {
+  g_parts_source = source && !SettingOff("ARC_SRC_STORE_PARTS");
+  g_parts_log = log;
+  g_parts_both = SettingIs("ARC_SRC_STORE_PARTS", 'b');
+  if (!g_parts_source && !g_parts_log && !g_parts_both) return;
+  for (const StorePart& p : kStoreParts) Hook(p.address, PartHook);
+  Log("[store-src] store components: %s\n",
+      g_parts_both ? "TEST: built by both and compared" : g_parts_source ? "from source" : "the game's own");
+}
 
 void InstallStoreLayoutTest() {
   const char* v = Setting("ARC_TEST_STORE_PARTS");

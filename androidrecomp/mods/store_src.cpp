@@ -722,6 +722,493 @@ void Place(uint64_t e, int32_t x, int32_t y) {
   CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(x)).S(1, static_cast<float>(y)).S(2, 0.0f));
 }
 
+// ---- what the build adds to the layout: the header amounts and a category page's cards --------------------------------
+// Hand-written game code (not machine-made like the layout): it asks for components by the menu's methods and
+// places them. ARC_SRC_STORE_GLUE: default on (with ARC_SRC_STORE); 0 the game's own routines.
+bool g_glue_source = true;
+
+constexpr uint64_t kOperatorNewArr = 0x19bdde0;  // operator new[](size)       (import stub)
+constexpr uint64_t kMoveBy = 0x13fb638;          // menu element: move by (element; s0 x, s1 y, s2 z)
+constexpr uint64_t kSpan = 0x1404264;            // element: its float +0xe0 as an int (a stretched piece's length)
+constexpr uint64_t kSetSpan = 0x1404270;         // element: set +0xe0 from an int and mark it changed (+0x100)
+constexpr uint64_t kMenuRoot = 0x10;             // the element everything hangs from
+constexpr uint64_t kMenuBlock = 0x18;            // the menu's block of bytes: next free +8, bytes left +0x18
+constexpr uint64_t kMenuAmounts = 0x318;         // vector of the header amounts' last elements (begin, end, capacity)
+constexpr uint64_t kMenuCards = 0x330;           // the card state in use (the one at +0x338 or +0x340)
+constexpr uint64_t kMenuCardsMain = 0x338;       // a category page's card state (0x70 bytes from the block)
+constexpr uint64_t kMenuCardBytes = 0x358;       // bytes one pooled card needs (from Size)
+// The card state record.
+constexpr uint64_t kCsCards = 0x0;      // per pool slot: the card it shows (8 each)
+constexpr uint64_t kCsList = 0x8;       // the scrolling list element (0x1281854)
+constexpr uint64_t kCsEntries = 0x10;   // new[] of 24-byte entries, one per pool slot
+constexpr uint64_t kCsStarts = 0x18;    // vector<int32>: the slot each card starts at
+constexpr uint64_t kCsOrder = 0x30;     // per pool slot: an int, its own number to start with
+constexpr uint64_t kCsBuffers = 0x38;   // per pool slot: the bytes a card's elements are built in
+constexpr uint64_t kCsPerPage = 0x40;   // slots on screen (4)
+constexpr uint64_t kCsCardBytes = 0x44;
+constexpr uint64_t kCsCount = 0x48;     // cards in the category
+constexpr uint64_t kCsLastStart = 0x4c; // the last card that can be first on screen
+constexpr uint64_t kCsBar = 0x58;       // the scroll bar's handle (component 8, element 1)
+constexpr uint64_t kCsBarX = 0x60;
+constexpr uint64_t kCsBarRoom = 0x64;   // how far the handle can travel
+constexpr uint64_t kCsFlag68 = 0x68;    // byte, 1 (passed on to the slot count of a card)
+
+uint64_t PageElement(uint64_t menu, int page, int index) {
+  return CallHookedAt(Ptr(Ptr(menu) + 0x40), Regs{menu, static_cast<uint64_t>(page), static_cast<uint64_t>(index)}).x0;
+}
+int32_t ElementW(uint64_t e) { return static_cast<int32_t>(CallHookedAt(Ptr(Ptr(e) + 0x38), Regs{e}).x0); }
+int32_t ElementH(uint64_t e) { return static_cast<int32_t>(CallHookedAt(Ptr(Ptr(e) + 0x40), Regs{e}).x0); }
+int32_t Span(uint64_t e) { return static_cast<int32_t>(Call0(kSpan, Regs{e})); }
+void SetSpan(uint64_t e, int32_t v) { CallHooked(kSetSpan, Regs{e, static_cast<uint64_t>(static_cast<uint32_t>(v))}); }
+void MoveAcross(uint64_t e, int32_t dx) {
+  CallHooked(kMoveBy, Regs{e}.S(0, static_cast<float>(dx)).S(1, 0.0f).S(2, 0.0f));
+}
+void PlaceAt(uint64_t e, int32_t x, float y) {
+  CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(x)).S(1, y).S(2, 0.0f));
+}
+void AddToRoot(uint64_t menu, uint64_t e) {
+  const uint64_t root = Ptr(menu + kMenuRoot);
+  CallHookedAt(Ptr(Ptr(root) + 0xb0), Regs{root, e});
+}
+// Zeroed bytes from the menu's block.
+uint64_t Take(uint64_t menu, uint64_t bytes) {
+  const uint64_t block = Ptr(menu + kMenuBlock);
+  const uint64_t at = Ptr(block + 8);
+  Set<uint64_t>(block + 0x18, Ptr(block + 0x18) - bytes);
+  Set<uint64_t>(block + 8, at + bytes);
+  std::memset(reinterpret_cast<void*>(at), 0, bytes);
+  return at;
+}
+// push_back on a vector the game keeps as (begin, end, capacity end), grown as its inlined code grows it: twice
+// the count, 1 to start, the game's allocator for the new block and delete[] for the old one.
+template <typename T>
+void PushBack(uint64_t vec, T value) {
+  const uint64_t end = Ptr(vec + 8);
+  if (end < Ptr(vec + 0x10)) {
+    Set<uint64_t>(vec + 8, end + sizeof(T));
+    Set<T>(end, value);
+    return;
+  }
+  const uint64_t old = Ptr(vec);
+  const uint64_t bytes = end - old;
+  const uint64_t entries = bytes ? bytes / sizeof(T) * 2 : 1;
+  const uint64_t block = Call0(kAlloc, Regs{entries * sizeof(T), 0, 0, 0, 0, 0});
+  Call(kMemmove, Regs{block, old, bytes});
+  Set<T>(block + bytes, value);
+  if (old) Call(kOperatorDeleteArr, Regs{old});
+  Set<uint64_t>(vec, block);
+  Set<uint64_t>(vec + 8, block + bytes + sizeof(T));
+  Set<uint64_t>(vec + 0x10, block + entries * sizeof(T));
+}
+
+// 0x94dcf4: how many of the page's slots a card takes: 1, or one more than its size class (+0x20 of what 0x945964
+// finds from the card's +0x100) when that is 1 to 3.
+int32_t CardSlots(uint64_t card, uint32_t flag, bool has80) {
+  if (const uint64_t d = Ptr(card + 0x100)) {
+    const uint64_t r = Call0(0x945964, Regs{d, flag & 1, has80 ? 1u : 0u});
+    const int32_t n = Get<int32_t>(r + 0x20);
+    if (static_cast<uint32_t>(n - 1) < 3) return n + 1;
+  }
+  return 1;
+}
+uint64_t CardAt(uint64_t cat, int32_t index) {  // 0x99ccd0: the category's display list entry, or 0
+  return Call0(0x99ccd0, Regs{cat, static_cast<uint64_t>(static_cast<uint32_t>(index))});
+}
+int32_t SlotsOf(uint64_t menu, uint64_t state_field, uint64_t card) {
+  return CardSlots(card, Get<uint8_t>(Ptr(menu + state_field) + kCsFlag68), Ptr(card + 0x80) != 0);
+}
+
+// ---- 0xc01794 HeaderAmounts(menu, arg) ----------------------------------------------------------------------------------
+// One "amount" (component 1, the menu's method +0x58) per entry of the category's +0x30 list, placed left to right
+// from main-page element 48. An amount whose part 1 the provider offers (0x127e9a8 with 1, 1, n) has its piece 1
+// stretched to reach the end of piece 20 and piece 2 moved along by the same amount. Then main-page element 46 is
+// stretched over all of them and element 51 moved to its end.
+void HeaderAmounts(uint64_t menu, uint64_t arg) {
+  const uint64_t cat = Ptr(menu + kMenuCategory);
+  const int32_t count = static_cast<int32_t>((Ptr(cat + kCategoryIdsEnd) - Ptr(cat + kCategoryIdsBegin)) >> 2);
+  const uint64_t anchor = PageElement(menu, 0, 0x30);
+  int32_t x = ElementX(anchor);
+  for (int32_t i = 0; i < count; ++i) {
+    const uint64_t amount =
+        CallHookedAt(Ptr(Ptr(menu) + 0x58), Regs{menu, arg, static_cast<uint64_t>(static_cast<uint32_t>(i))}).x0;
+    Place(amount, x, ElementY(anchor));
+    uint64_t last, spacer;
+    int32_t right;
+    if (CallBool(0x127e9a8, Regs{menu, 1, 1, static_cast<uint64_t>(static_cast<uint32_t>(i))})) {
+      const uint64_t piece = PageElement(menu, 1, 1);
+      last = PageElement(menu, 1, 0x14);
+      const int32_t before = Span(piece);
+      const int32_t last_x = ElementX(last);
+      const int32_t reach = last_x - ElementX(piece);
+      SetSpan(piece, reach + ElementW(last));
+      const uint64_t next = PageElement(menu, 1, 2);
+      MoveAcross(next, Span(piece) - before);
+      spacer = PageElement(menu, 1, 3);
+      const int32_t piece_x = ElementX(piece);
+      right = Span(piece) + piece_x;
+    } else {
+      last = PageElement(menu, 1, 0x16);
+      const int32_t last_x = ElementX(last);
+      right = ElementW(last) + last_x;
+      spacer = anchor;
+    }
+    const int32_t gap = ElementW(spacer);
+    PushBack<uint64_t>(menu + kMenuAmounts, last);
+    x = right + gap + x;
+    AddToRoot(menu, amount);
+  }
+  const uint64_t bar = PageElement(menu, 0, 0x2e), after = PageElement(menu, 0, 0x33);
+  MoveAcross(after, -Span(bar));
+  x -= ElementX(bar);
+  x -= ElementW(anchor);
+  SetSpan(bar, x + ElementW(anchor) * 2);
+  MoveAcross(after, Span(bar));
+}
+
+// ---- 0xc02ea0 CardPool(menu, state, slots, with cards) ------------------------------------------------------------------
+// The pool a page builds its cards in: per slot a buffer of the card's bytes, an order number, a 24-byte entry
+// (new[], the count in front) and, with cards, the card it shows. All but the entries come from the menu's block.
+void CardPool(uint64_t menu, uint64_t state, int32_t slots, bool with_cards) {
+  const uint64_t n = static_cast<uint64_t>(static_cast<int64_t>(slots));
+  Set<uint64_t>(state + kCsBuffers, Take(menu, n * 8));
+  Set<uint64_t>(state + kCsOrder, Take(menu, n * 4));
+  const uint64_t entries = Call0(kOperatorNewArr, Regs{n * 0x18 + 8});
+  Set<uint64_t>(entries, n);
+  if (slots) std::memset(reinterpret_cast<void*>(entries + 8), 0, n * 0x18);
+  Set<uint64_t>(state + kCsEntries, entries + 8);
+  Set<uint64_t>(state + kCsCards, with_cards ? Take(menu, n * 8) : 0);
+  for (int32_t i = 0; i < slots; ++i) {
+    Set<int32_t>(Ptr(state + kCsOrder) + 4 * i, i);
+    const uint64_t buffer = Take(menu, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(state + kCsCardBytes))));
+    Set<uint64_t>(Ptr(state + kCsBuffers) + 8 * i, buffer);
+    if (with_cards) Set<uint64_t>(Ptr(state + kCsCards) + 8 * i, 0);
+  }
+}
+
+// ---- 0xc03148 QueueCardPictures(menu) -----------------------------------------------------------------------------------
+// For the cards the page will show first, hands each one's picture name (0x94bdf0) to the loader (the object at
+// 0x1ae47f8, 0xf400d0), skipping item kinds 6 to 10 and 12. How many: the state's slots per page when the state in
+// use is not the category one; otherwise as many cards from the store's saved position (0x8f245c) as fill the page
+// (the menu's method +0x148).
+void QueueCardPictures(uint64_t menu) {
+  for (int32_t i = 0;; ++i) {
+    int32_t limit;
+    const uint64_t state = Ptr(menu + kMenuCards);
+    if (state != Ptr(menu + kMenuCardsMain)) {
+      limit = Get<int32_t>(state + kCsPerPage);
+    } else {
+      const uint64_t saved = Call0(0x8f245c, Regs{Ptr(menu + kMenuStore)});
+      const int32_t first = saved ? Get<int32_t>(saved) : 0;
+      int32_t slots = 0;
+      for (int32_t k = 0;; ++k) {
+        limit = k;
+        if (first + k >= Get<int32_t>(Ptr(menu + kMenuCards) + kCsCount)) break;
+        slots += SlotsOf(menu, kMenuCards, CardAt(Ptr(menu + kMenuCategory), first + k));
+        if (slots > static_cast<int32_t>(CallHookedAt(Ptr(Ptr(menu) + 0x148), Regs{menu}).x0)) break;
+      }
+    }
+    if (i >= limit) return;
+    const uint64_t item = Call0(0x8f2f7c, Regs{Ptr(menu + kMenuStore), static_cast<uint64_t>(static_cast<uint32_t>(i))});
+    if (!item) continue;
+    const int32_t kind = Get<int32_t>(item + 0x90);
+    if (static_cast<uint32_t>(kind - 6) < 5 || kind == 0xc) continue;
+    const uint64_t name = Call0(0x94bdf0, Regs{item});
+    CallHooked(0xf400d0, Regs{Singleton(Single{0x1ae47f8, 0x60, 0xf3f094}), name});
+  }
+}
+
+// ---- 0xc00f88 ScrollArrows(menu) ----------------------------------------------------------------------------------------
+// Main-page element 29 (back) shows when the first card on screen (the menu's method +0x140) is not card 0, element
+// 24 (forward) when it is before the last start (method +0x150); neither on the front page.
+void ScrollArrows(uint64_t menu) {
+  const auto show = [&](int index, bool on) {
+    const uint64_t e = PageElement(menu, 0, index);
+    Set<uint8_t>(e + 0xcd, on ? 1 : 0);
+    CallHooked(kSetVisible, Regs{e, on ? 1u : 0u});
+  };
+  const auto first = [&] { return static_cast<int32_t>(CallHookedAt(Ptr(Ptr(menu) + 0x140), Regs{menu}).x0); };
+  show(0x1d, first() != 0 && !FrontPage(Ptr(menu + kMenuCategory)));
+  const int32_t last = static_cast<int32_t>(CallHookedAt(Ptr(Ptr(menu) + 0x150), Regs{menu}).x0);
+  show(0x18, first() < last && !FrontPage(Ptr(menu + kMenuCategory)));
+}
+
+// ---- the start of both card routines (inlined in each by the game) -----------------------------------------------------
+// A fresh card state (0x70 zeroed bytes of the block) in one of the menu's two fields; what the old one kept on the
+// heap is freed.
+uint64_t NewCardState(uint64_t menu, uint64_t field, int32_t per_page, int32_t card_bytes) {
+  const uint64_t state = Take(menu, 0x70);
+  if (Ptr(menu + field) != state) {
+    FreeCardTable(menu + field);
+    Set<uint64_t>(menu + field, state);
+  }
+  Set<int32_t>(state + kCsPerPage, per_page);
+  Set<int32_t>(state + kCsCardBytes, card_bytes);
+  return state;
+}
+// Into the main card state: the category's card count, the slot every card starts at (a wide card takes more than
+// one), and the last card that can be first on screen (from the end, the cards that fill the page).
+void CardStarts(uint64_t menu, int32_t per_page, uint8_t flag68) {
+  const uint64_t state = Ptr(menu + kMenuCardsMain);
+  const uint64_t cat = Ptr(menu + kMenuCategory);
+  const int32_t count = static_cast<int32_t>((Ptr(cat + 0x20) - Ptr(cat + 0x18)) >> 3);  // the display list
+  Set<uint8_t>(state + kCsFlag68, flag68);
+  Set<int32_t>(state + kCsCount, count);
+  if (count <= 0) return;
+  int32_t start = 0;
+  for (int32_t i = 0;; ++i) {
+    const uint64_t card = CardAt(Ptr(menu + kMenuCategory), i);
+    PushBack<int32_t>(Ptr(menu + kMenuCardsMain) + kCsStarts, start);
+    const int32_t slots = SlotsOf(menu, kMenuCardsMain, card);
+    if (i == count - 1) break;
+    start += slots;
+  }
+  int32_t filled = 0;
+  for (int32_t left = count;;) {
+    const int32_t index = left - 1;
+    if (index == 0) {
+      Set<int32_t>(Ptr(menu + kMenuCardsMain) + kCsLastStart, 0);
+      return;
+    }
+    filled += SlotsOf(menu, kMenuCardsMain, CardAt(Ptr(menu + kMenuCategory), index));
+    if (filled > per_page) return;
+    Set<int32_t>(Ptr(menu + kMenuCardsMain) + kCsLastStart, index);
+    if (filled == per_page || left < 2) return;
+    left = index;
+  }
+}
+
+// ---- 0xc02890 CategoryCards(menu, arg) ----------------------------------------------------------------------------------
+// A category page's cards. Takes the card state from the block: 4 slots on screen, the slot every card starts at
+// (a wide card takes more than one), and the last card that can be first on screen (from the end, the cards that
+// fill 4 slots). Then the page's base (component 8, method +0x90) and the scrolling list (0x1281854) are placed at
+// main-page element 19, the list's touch area made taller by the rows above and below, 12 list rows (0x1423368)
+// and a pool of 12 cards made, the first pictures queued, and the empty notice (method +0xc8) added when the
+// category has no cards. The scroll bar shows when there are more than 4 cards.
+void CategoryCards(uint64_t menu, uint64_t arg) {
+  const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
+  const int32_t area_y = ElementY(area);
+  const int32_t top = ElementH(area) + area_y;
+  NewCardState(menu, kMenuCardsMain, 4, Get<int32_t>(menu + kMenuCardBytes));
+  CardStarts(menu, 4, 1);
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+
+  const uint64_t base = CallHookedAt(Ptr(Ptr(menu) + 0x90), Regs{menu, arg, 0}).x0;
+  const float y = static_cast<float>(top);
+  PlaceAt(base, ElementX(area), y);
+  AddToRoot(menu, base);
+  const uint64_t edge = PageElement(menu, 0, 0xb);
+  const uint64_t st = Ptr(menu + kMenuCardsMain);
+  Set<uint64_t>(st + kCsBar, PageElement(menu, 8, 1));
+  Set<int32_t>(st + kCsBarX, ElementX(Ptr(st + kCsBar)));
+  int32_t room = ElementW(frame);
+  room -= ElementW(Ptr(st + kCsBar));
+  room -= ElementW(edge);
+  Set<int32_t>(st + kCsBarRoom, room);
+
+  const int32_t width = ElementW(area);
+  const int32_t height = ElementY(frame) - top;
+  const uint64_t list =
+      CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
+  Set<uint64_t>(list + 0x90, 0);
+  Set<uint64_t>(st + kCsList, list);
+  PlaceAt(list, ElementX(area), y);
+  AddToRoot(menu, list);
+  int32_t pad = ElementH(frame);
+  pad += ElementH(PageElement(menu, 0, 0xd));
+  pad += ElementH(PageElement(menu, 0, 0xc));
+  pad += ElementH(PageElement(menu, 0, 6)) * 2;
+  Ref<float>(list + 0x11c) -= static_cast<float>(pad);
+  Ref<float>(list + 0x128) += static_cast<float>(pad * 2);
+  CallHooked(0x1423368, Regs{list, 12, Ptr(menu + kMenuBlock)});
+  if (g_glue_source) CardPool(menu, Ptr(menu + kMenuCardsMain), 12, true);
+  else CallHooked(0xc02ea0, Regs{menu, Ptr(menu + kMenuCardsMain), 12, 1});
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+  CallHooked(0x7d6bd8, Regs{Ptr(menu + kMenuProvider)});
+  QueueCardPictures(menu);
+  CallHooked(0xbedf88, Regs{0, menu + 0x2d0, Ptr(menu + kMenuBlock)});
+  ScrollArrows(menu);
+  if (CallBool(0x99cc8c, Regs{Ptr(menu + kMenuCategory)})) {
+    const uint64_t empty = CallHookedAt(Ptr(Ptr(menu) + 0xc8), Regs{menu, arg, 0}).x0;
+    PlaceAt(empty, ElementX(area), y);
+    AddToRoot(menu, empty);
+  }
+  const uint64_t s = Ptr(menu + kMenuCardsMain);
+  const int32_t cards = Get<int32_t>(s + kCsCount);
+  Set<uint8_t>(Ptr(s + kCsBar) + 0xcd, cards > 4 ? 1 : 0);
+  Set<uint8_t>(Ptr(s + kCsList) + 0x177, cards < 5 ? 1 : 0);
+}
+
+// ---- 0xc01b58 FrontCards(menu, arg) -------------------------------------------------------------------------------------
+// The front page: two card states. The main one (+0x338) is the row of featured cards, 3 on screen, pool of 9;
+// the second (+0x340) is the grid of categories, 3 to a row, 5 rows on screen, pool of 15 rows, its row count from
+// the store's category count (0x8fd99c). Each gets a scrolling list (0x1281854) inside one holder container placed
+// at main-page element 13; the two lists sit side by side and the page slides between them: the menu's byte +0x380
+// says which is showing (0 the cards, 1 the categories), the other is hidden and moved off by the list's width.
+// Also made here: the page base (method +0x98), the piece that switches between the two (+0x68), the category
+// grid's own base (+0x60, kept at +0x348) and the empty notice (+0xd0, kept at +0x350) when there are no cards.
+constexpr uint64_t kMenuCardsGrid = 0x340;   // the front page's second card state: the category grid
+constexpr uint64_t kMenuGridBase = 0x348;    // component from method +0x60
+constexpr uint64_t kMenuEmpty = 0x350;       // the empty notice, when made
+constexpr uint64_t kMenuRowBytes = 0x35c;    // bytes one pooled grid row needs (from Size)
+constexpr uint64_t kMenuCellWidth = 0x360;   // a sixth of the grid list's width
+constexpr uint64_t kMenuShowGrid = 0x380;    // byte: the front page shows the category grid
+constexpr uint64_t kSetBox = 0x1405028;      // element: (element, 0, 0, width, height)
+constexpr uint64_t kCategoryCount = 0x8fd99c;
+
+void FrontCards(uint64_t menu, uint64_t arg) {
+  const auto component = [&](uint64_t slot) { return CallHookedAt(Ptr(Ptr(menu) + slot), Regs{menu, arg, 0}).x0; };
+  const auto add_to = [](uint64_t parent, uint64_t child) {
+    CallHookedAt(Ptr(Ptr(parent) + 0xb0), Regs{parent, child});
+  };
+  const auto slide = [](uint64_t e, float dx) { CallHooked(kMoveBy, Regs{e}.S(0, dx).S(1, 0.0f).S(2, 0.0f)); };
+  const auto pool = [&](uint64_t field, int32_t slots, bool with_cards) {
+    if (g_glue_source) CardPool(menu, Ptr(menu + field), slots, with_cards);
+    else CallHooked(0xc02ea0, Regs{menu, Ptr(menu + field), static_cast<uint64_t>(slots), with_cards ? 1u : 0u});
+  };
+  const uint64_t area = PageElement(menu, 0, 0x13), below = PageElement(menu, 0, 0xc);
+  const uint64_t base = component(0x98);
+  {
+    const int32_t x = ElementX(area), y = ElementY(area);
+    PlaceAt(base, x, static_cast<float>(ElementH(area) + y));
+  }
+  const uint64_t row0 = PageElement(menu, 9, 0x20), row1 = PageElement(menu, 9, 0x22),
+                 row2 = PageElement(menu, 9, 0x23), row3 = PageElement(menu, 9, 0x24);
+  for (int i = 0; i < 3; ++i) {  // the three row offsets of the grid (+0x364, +0x368, +0x36c)
+    const int32_t y = ElementY(i == 0 ? row1 : i == 1 ? row2 : row3);
+    Set<int32_t>(menu + 0x364 + 4 * i, y - ElementY(row0));
+  }
+
+  const uint64_t cards = NewCardState(menu, kMenuCardsMain, 3, Get<int32_t>(menu + kMenuCardBytes));
+  CardStarts(menu, 3, 0);
+  Set<int32_t>(menu + 0x374,
+               Get<int32_t>(cards + kCsPerPage) - Get<int32_t>(cards + kCsCount) + Get<int32_t>(cards + kCsLastStart));
+
+  NewCardState(menu, kMenuCardsGrid, 5, Get<int32_t>(menu + kMenuRowBytes));
+  int32_t rows = static_cast<int32_t>(Call0(kCategoryCount, Regs{Ptr(menu + kMenuStore)})) / 3;
+  if (static_cast<int32_t>(Call0(kCategoryCount, Regs{Ptr(menu + kMenuStore)})) % 3 > 0) ++rows;
+  Set<int32_t>(Ptr(menu + kMenuCardsGrid) + kCsCount, rows);
+  for (int32_t i = 0; i < Get<int32_t>(Ptr(menu + kMenuCardsGrid) + kCsCount); ++i)
+    PushBack<int32_t>(Ptr(menu + kMenuCardsGrid) + kCsStarts, i);
+  rows = Get<int32_t>(Ptr(menu + kMenuCardsGrid) + kCsCount);
+  Set<int32_t>(Ptr(menu + kMenuCardsGrid) + kCsLastStart, (rows > 5 ? rows : 5) - 5);
+
+  const uint64_t switcher = component(0x68);
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+  const uint64_t column = PageElement(menu, 0, 0xd);
+  const uint64_t side_a = PageElement(menu, 9, 0x14), side_b = PageElement(menu, 9, 0x13);
+  const int32_t area_y = ElementY(area);
+  const int32_t top = ElementH(area) + area_y;
+  const int32_t side_a_w = ElementW(side_a);
+  const int32_t side = ElementW(side_b) + side_a_w;
+  const int32_t column_w = ElementW(column);
+  const int32_t width = column_w - side;
+  int32_t height = ElementY(below) - top;
+  height += ElementH(PageElement(menu, 3, 1));
+  height += ElementH(below);
+
+  const uint64_t holder = CallHooked(0x1280778, Regs{menu, arg}).x0;
+  AddToRoot(menu, holder);
+  CallHooked(kSetBox, Regs{holder, 0, 0, static_cast<uint64_t>(static_cast<uint32_t>(column_w)),
+                           static_cast<uint64_t>(static_cast<uint32_t>(height))});
+  const float y = static_cast<float>(top), list_w = static_cast<float>(width), list_h = static_cast<float>(height);
+  PlaceAt(holder, ElementX(column), y);
+  const uint64_t card_list = CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, list_w).S(1, list_h)).x0;
+  Set<uint64_t>(card_list + 0x90, 0);
+  Set<uint64_t>(Ptr(menu + kMenuCardsMain) + kCsList, card_list);
+  slide(card_list, static_cast<float>(side));
+  add_to(holder, card_list);
+  CallHooked(0x1423368, Regs{card_list, 9, Ptr(menu + kMenuBlock)});
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsGrid));
+  PlaceAt(switcher, ElementX(column), y);
+  AddToRoot(menu, switcher);
+  const uint64_t grid_base = component(0x60);
+  Set<uint64_t>(menu + kMenuGridBase, grid_base);
+  add_to(holder, grid_base);
+
+  const uint64_t track = PageElement(menu, 2, 1);
+  const uint64_t grid = Ptr(menu + kMenuCardsGrid);
+  Set<uint64_t>(grid + kCsBar, PageElement(menu, 3, 2));
+  Set<int32_t>(grid + kCsBarX, ElementX(Ptr(grid + kCsBar)));
+  int32_t room = ElementW(track);
+  room -= ElementW(Ptr(grid + kCsBar));
+  const int32_t bar_x = Get<int32_t>(grid + kCsBarX);
+  Set<int32_t>(grid + kCsBarRoom, room + (ElementX(track) - bar_x) * 2);
+  Set<uint64_t>(Ptr(menu + kMenuCardsMain) + kCsBar, Ptr(grid + kCsBar));
+  Set<uint64_t>(Ptr(menu + kMenuCardsMain) + kCsBarX, Ptr(grid + kCsBarX));  // the x and the room, 8 bytes
+
+  if (CallBool(0x99cc8c, Regs{Ptr(menu + kMenuCategory)})) {
+    const uint64_t empty = component(0xd0);
+    Set<uint64_t>(menu + kMenuEmpty, empty);
+    const int32_t x = ElementX(column), ay = ElementY(area);
+    PlaceAt(empty, x, static_cast<float>(ElementH(area) + ay));
+    AddToRoot(menu, Ptr(menu + kMenuEmpty));
+    if (Get<uint8_t>(menu + kMenuShowGrid) && Ptr(menu + kMenuEmpty)) Set<uint8_t>(Ptr(menu + kMenuEmpty) + 0xce, 1);
+  }
+
+  const uint64_t grid_list = CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, list_w).S(1, list_h)).x0;
+  Set<uint64_t>(grid_list + 0x90, 0);
+  Set<uint64_t>(Ptr(menu + kMenuCardsGrid) + kCsList, grid_list);
+  slide(grid_list, static_cast<float>(ElementW(side_a)));
+  add_to(holder, grid_list);
+  Set<int32_t>(menu + kMenuCellWidth, ElementW(grid_list) / 6);
+  CallHooked(0x1423368, Regs{grid_list, 15, Ptr(menu + kMenuBlock)});
+  AddToRoot(menu, base);
+  pool(kMenuCardsMain, 9, true);
+  pool(kMenuCardsGrid, 15, false);
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+  CallHooked(0x7d6bd8, Regs{Ptr(menu + kMenuProvider)});
+  CallHooked(0xbedf88, Regs{0, menu + 0x2d0, Ptr(menu + kMenuBlock)});
+  ScrollArrows(menu);
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsGrid));
+  CallHooked(0xbedf88, Regs{0, menu + 0x2d0, Ptr(menu + kMenuBlock)});
+  ScrollArrows(menu);
+
+  const uint64_t cover = PageElement(menu, 9, 0x10);
+  const int32_t cover_w = ElementW(row0) + column_w;
+  CallHooked(kSetBox, Regs{cover, 0, 0, static_cast<uint64_t>(static_cast<uint32_t>(cover_w)),
+                           static_cast<uint64_t>(static_cast<uint32_t>(height))});
+  const float back = static_cast<float>(-width);
+  const auto slider = [&](int index, float distance) {  // the two buttons that slide the page: how far, how fast
+    const uint64_t e = PageElement(menu, 9, index);
+    Set<float>(e + 0x188, distance);
+    Set<uint32_t>(e + 0x18c, 0);
+    Set<uint8_t>(e + 0x1a9, 3);
+    Set<float>(e + 0x198, Get<float>(Ptr(menu + kMenuStore) + 0x318));
+  };
+  slider(0x1f, list_w);
+  slider(0xf, back);
+
+  const auto hide = [&](int index) {
+    const uint64_t e = PageElement(menu, 9, index);
+    CallHooked(kSetVisible, Regs{e, 0});
+    Set<uint8_t>(e + 0xcd, 0);
+  };
+  if (Get<uint8_t>(menu + kMenuShowGrid)) {
+    hide(0x10);
+    CallHooked(kSetVisible, Regs{Ptr(Ptr(menu + kMenuCardsMain) + kCsList), 0});
+    CallHooked(kSetVisible, Regs{Ptr(Ptr(menu + kMenuCardsGrid) + kCsList), 1});
+    if (static_cast<int32_t>(Call0(kCategoryCount, Regs{Ptr(menu + kMenuStore)})) <= 15) {
+      const uint64_t g = Ptr(menu + kMenuCardsGrid);
+      Set<uint8_t>(Ptr(g + kCsList) + 0x177, 1);
+      Set<uint8_t>(Ptr(g + kCsBar) + 0xcd, 0);
+    }
+    slide(Ptr(Ptr(menu + kMenuCardsMain) + kCsList), list_w);
+    Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsGrid));
+  } else {
+    hide(2);
+    CallHooked(kSetVisible, Regs{Ptr(Ptr(menu + kMenuCardsMain) + kCsList), 1});
+    CallHooked(kSetVisible, Regs{Ptr(Ptr(menu + kMenuCardsGrid) + kCsList), 0});
+    const uint64_t c = Ptr(menu + kMenuCardsMain);
+    const int32_t count = Get<int32_t>(c + kCsCount);
+    Set<uint8_t>(Ptr(c + kCsBar) + 0xcd, count > 3 ? 1 : 0);
+    Set<uint8_t>(Ptr(c + kCsList) + 0x177, count < 4 ? 1 : 0);
+    slide(Ptr(Ptr(menu + kMenuCardsGrid) + kCsList), back);
+    slide(Ptr(menu + kMenuGridBase), back);
+    Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+  }
+  ScrollArrows(menu);
+}
+
 constexpr int kHelp = 0x23, kGear = 0x26, kCamera = 0x29, kClose = 0x2c;  // main-page name-list indexes
 
 // The build itself reads only menu and arg, but leaves x2 as its caller set it for the layout, which reads three
@@ -729,7 +1216,62 @@ constexpr int kHelp = 0x23, kGear = 0x26, kCamera = 0x29, kClose = 0x2c;  // mai
 bool g_layout_source = true;  // ARC_SRC_STORE_LAYOUT (default on; 0 the game's own layout 0xb65ca4)
 bool g_layout_log = false;    // ARC_SRC_STORE_LOG=1: what the layout made, logged before anything else is added
 
+// One line for everything the build has put in the menu's block so far, the same whichever code built it and in
+// every run: addresses inside the block relative to its first table, addresses in the game's image relative to the
+// image, a heap pointer as 1, a countdown's own bytes left out. The block is read in 4-byte steps, because an
+// element can start 4 bytes off a multiple of 8 (a pointer inside it is then missed by an 8-byte walk, seen in
+// run store-glue 2026-12-07), and a heap pointer is one whose upper half is 0x100 to 0x7fff, so that two small
+// numbers side by side are not taken for one.
+void LogBuilt(uint64_t menu) {
+  const uint64_t first = Ptr(menu + 0x1f8), block = Ptr(menu + kMenuBlock);
+  if (!first || !block) return;
+  const uint64_t end = Ptr(block + 8);
+  // Test lever ARC_TEST_STORE_BUILT_DUMP=PATH: the words that are hashed, written to PATH-N.bin for build N.
+  static int builds = 0;
+  FILE* dump = nullptr;
+  if (const char* path = Setting("ARC_TEST_STORE_BUILT_DUMP")) {
+    char name[512];
+    std::snprintf(name, sizeof name, "%s-%d.bin", path, ++builds);
+    dump = std::fopen(name, "wb");
+  }
+  uint64_t hash = 0xcbf29ce484222325ull;
+  const auto mix = [&](uint64_t v, int bytes) {
+    if (dump) std::fwrite(&v, bytes, 1, dump);
+    for (int i = 0; i < bytes; ++i) {
+      hash ^= (v >> (i * 8)) & 0xff;
+      hash *= 0x100000001b3ull;
+    }
+  };
+  for (uint64_t p = first; p + 4 <= end;) {
+    if (detail::InClockPart(p)) {
+      mix(0xc10cc10c, 4);
+      p += 4;
+      continue;
+    }
+    if (p + 8 <= end && !detail::InClockPart(p + 4)) {
+      const uint64_t v = Ptr(p);
+      bool pointer = true;
+      uint64_t as = 1;
+      if (v >= first && v < end) as = v - first + 0x10;
+      else if (v >= Base() && v < Base() + 0x2000000) as = v - Base();
+      else if ((v >> 32) < 0x100 || (v >> 32) > 0x7fff) pointer = false;
+      if (pointer) {
+        mix(as, 8);
+        p += 8;
+        continue;
+      }
+    }
+    mix(Get<uint32_t>(p), 4);
+    p += 4;
+  }
+  if (dump) std::fclose(dump);
+  const uint64_t cat = Ptr(menu + kMenuCategory);
+  Log("[store-src] Built: front %d, block of %llu bytes, hash %016llx\n", FrontPage(cat) ? 1 : 0,
+      static_cast<unsigned long long>(end - first), static_cast<unsigned long long>(hash));
+}
+
 void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
+  detail::ForgetClockParts();
   if (g_layout_source) detail::StoreLayoutSource(menu, arg, x2);  // store_layout_src.cpp
   else CallHooked(0xb65ca4, Regs{menu, arg, x2});
   if (g_layout_log) detail::LogStoreLayout("src", menu);
@@ -737,9 +1279,13 @@ void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
   FreeCardTable(menu + 0x338);
   FreeCardTable(menu + 0x340);
   Set<uint64_t>(menu + 0x350, 0);
-  CallHooked(0xc01794, Regs{menu, arg});
-  if (FrontPage(Ptr(menu + kMenuCategory))) CallHooked(0xc01b58, Regs{menu, arg});
-  else CallHooked(0xc02890, Regs{menu, arg});
+  if (g_glue_source) HeaderAmounts(menu, arg);
+  else CallHooked(0xc01794, Regs{menu, arg});
+  const bool front = FrontPage(Ptr(menu + kMenuCategory));
+  if (!g_glue_source) CallHooked(front ? 0xc01b58 : 0xc02890, Regs{menu, arg});
+  else if (front) FrontCards(menu, arg);
+  else CategoryCards(menu, arg);
+  if (g_layout_log) LogBuilt(menu);
 
   const uint64_t help = Element(menu, kHelp), gear = Element(menu, kGear), close = Element(menu, kClose),
                  camera = Element(menu, kCamera);
@@ -2062,8 +2608,10 @@ void InstallStoreSource() {
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
   g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");
   g_helpers_source = !SettingOff("ARC_SRC_STORE_HELPERS");
+  g_glue_source = !SettingOff("ARC_SRC_STORE_GLUE");
   g_layout_log = g_log;
   detail::InstallStoreLayoutTest();
+  detail::InstallStoreParts(g_source, g_log);
   ReadDisplayForce();
   Log("[store-src] store flow: %s%s\n", g_source ? "from source" : "the game's own",
       g_log ? ", state logged after each call" : "");

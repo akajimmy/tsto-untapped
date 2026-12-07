@@ -98,6 +98,12 @@ void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2);
 void LogStoreLayout(const char* mode, uint64_t menu);
 // Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.
 void InstallStoreLayoutTest();
+// The store's 26 component builders from source (ARC_SRC_STORE_PARTS=0 the game's own); log = one line per build.
+void InstallStoreParts(bool source, bool log);
+// With the log on: is this address inside a countdown component built since ForgetClockParts (its bytes change
+// with the clock, so the block's hash leaves them out).
+bool InClockPart(uint64_t address);
+void ForgetClockParts();
 void InstallCamera();
 void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).

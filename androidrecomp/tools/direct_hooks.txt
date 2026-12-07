@@ -35,3 +35,4 @@
 0x1036c78  # lookup of an object by id: cache tree, else a walk over the whole set (131 direct calls): mods/idfind_src.cpp FindHook
 0x142eb4c  # text pool: search of its source files (1 direct call, from the pool lookup 0x142e980): mods/textpool_src.cpp SearchHook
 0x13e4194  # zip stream read (2 direct calls, 0xd89424 and 0xd895dc; otherwise vtable +0x10): mods/textpool_src.cpp ZipReadHook
+0xda31e0   # TinyXML-2 XMLElement::Attribute (544 direct calls, 11.7 million a load): mods/xml_src.cpp AttributeHook

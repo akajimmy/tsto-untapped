@@ -34,25 +34,42 @@ uint64_t g_base = 0;
 bool (*g_readable)(const void*, size_t) = nullptr;
 game::pc::FrameCaller g_frame_caller;
 // Filled before the game's first frame and only read after, so no lock.
-std::unordered_map<uint64_t, game::HookFn> g_hooks;
+// One flat open-addressing table (2026-12-06): a hook on a function the game calls millions of times in a load
+// (the XML attribute lookup, 11.7 million calls) paid two std::unordered_map finds per call before; this is one
+// probe, usually the first slot. 512 slots for at most a few hundred hooks.
+struct HookSlot {
+  uint64_t at = 0;
+  game::HookFn fn = nullptr;
+  std::atomic<long> calls{0};
+};
+constexpr size_t kHookSlots = 512;
+HookSlot g_hook_table[kHookSlots];
+int g_hook_count = 0;
+size_t HookIndex(uint64_t at) { return static_cast<size_t>((at >> 2) ^ (at >> 11)) & (kHookSlots - 1); }
+HookSlot* HookSlotFor(uint64_t at) {
+  for (size_t i = HookIndex(at);; i = (i + 1) & (kHookSlots - 1)) {
+    HookSlot& s = g_hook_table[i];
+    if (s.at == at) return &s;
+    if (s.at == 0) return nullptr;
+  }
+}
 // Start-up self-check (2026-12-04): hooks refused by Hook, and how often each hook ran.
 int g_hook_errors = 0;
-std::unordered_map<uint64_t, std::atomic<long>> g_hook_calls;
 thread_local Arm64Ctx* t_current = nullptr;  // the context of the hook running on this thread, if any
 
 Arm64Ctx* Ctx(void* impl) { return static_cast<Arm64Ctx*>(impl); }
 
 void Dispatch(Arm64Ctx* c, uint64_t target) {
-  const auto it = g_hooks.find(target);
-  if (it == g_hooks.end()) {
+  HookSlot* const slot = HookSlotFor(target);
+  if (!slot) {
     arc_call_original(c, target);
     return;
   }
-  if (const auto n = g_hook_calls.find(target); n != g_hook_calls.end()) n->second.fetch_add(1, std::memory_order_relaxed);
+  slot->calls.fetch_add(1, std::memory_order_relaxed);
   Arm64Ctx* const outer = t_current;
   t_current = c;
   game::Hooked h(c, target);
-  it->second(h);
+  slot->fn(h);
   t_current = outer;
 }
 
@@ -111,13 +128,22 @@ void Hook(uint64_t offset, HookFn fn) {
     ++g_hook_errors;
     return;
   }
-  if (g_hooks.count(at)) {
+  if (HookSlotFor(at)) {
     fprintf(stderr, "[mods] HOOK ERROR: +%#llx is hooked twice\n", static_cast<unsigned long long>(offset));
     ++g_hook_errors;
     return;
   }
-  g_hook_calls[at].store(0);
-  g_hooks[at] = fn;
+  if (g_hook_count >= static_cast<int>(kHookSlots / 2)) {
+    fprintf(stderr, "[mods] HOOK ERROR: +%#llx: hook table full\n", static_cast<unsigned long long>(offset));
+    ++g_hook_errors;
+    return;
+  }
+  size_t i = HookIndex(at);
+  while (g_hook_table[i].at) i = (i + 1) & (kHookSlots - 1);
+  g_hook_table[i].fn = fn;
+  g_hook_table[i].calls.store(0);
+  g_hook_table[i].at = at;
+  ++g_hook_count;
   arc_register_override(at, Dispatch);
 }
 
@@ -159,17 +185,18 @@ bool SaveTextFile(const std::string& path, const std::string& text) {
 
 namespace pc {
 
-int HookCount() { return static_cast<int>(g_hooks.size()); }
+int HookCount() { return g_hook_count; }
 int HookErrors() { return g_hook_errors; }
 
 void ReportHooks(FILE* out) {
   int never = 0;
-  for (const auto& kv : g_hook_calls)
-    if (kv.second.load() == 0) ++never;
+  for (const HookSlot& s : g_hook_table)
+    if (s.at && s.calls.load() == 0) ++never;
   fprintf(out, "[mods] hooks: %d installed, %d never called in this run\n", HookCount(), never);
-  for (const auto& kv : g_hook_calls)
-    fprintf(out, "[mods]   hook +%#llx called %ld times\n", static_cast<unsigned long long>(kv.first - g_base),
-            kv.second.load());
+  for (const HookSlot& s : g_hook_table)
+    if (s.at)
+      fprintf(out, "[mods]   hook +%#llx called %ld times\n", static_cast<unsigned long long>(s.at - g_base),
+              s.calls.load());
 }
 
 void Bind(uint64_t image_base, bool (*readable)(const void*, size_t), FrameCaller frame_caller) {

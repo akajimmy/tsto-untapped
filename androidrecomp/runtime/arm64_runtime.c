@@ -775,16 +775,25 @@ static volatile int g_ovr_n;
  * the entry counts, and never cleared. */
 static volatile uint8_t g_ovr_filter[8192];
 #define ARC_OVR_BIT(address) (g_ovr_filter[((address) >> 5) & 8191] & (1u << (((address) >> 2) & 7)))
+/* Local, 2026-12-06: and a hash of the list (1-based indexes, open addressing), so a call to an overridden
+ * function finds its entry in one probe instead of comparing with each entry in turn. With over fifty overrides
+ * a function hooked for speed (called millions of times in a load) paid for the scan on every call. */
+#define ARC_OVR_SLOTS 256
+static volatile uint8_t g_ovr_slot[ARC_OVR_SLOTS];
+#define ARC_OVR_HASH(address) ((size_t)(((address) >> 2) ^ ((address) >> 11)) & (ARC_OVR_SLOTS - 1))
 
 void arc_register_override(uint64_t address, ArcOverrideFn fn) {
   int i;
+  size_t h;
   for (i = 0; i < g_ovr_n; ++i)
     if (g_ovr_addr[i] == address) { g_ovr_fn[i] = fn; return; }
   if (g_ovr_n >= ARC_MAX_OVERRIDES) { arc_full("override", "?"); return; }
-  g_ovr_filter[(address >> 5) & 8191] |= (uint8_t)(1u << ((address >> 2) & 7));
   g_ovr_addr[g_ovr_n] = address;
   g_ovr_fn[g_ovr_n] = fn;
+  for (h = ARC_OVR_HASH(address); g_ovr_slot[h]; h = (h + 1) & (ARC_OVR_SLOTS - 1)) {}
+  g_ovr_slot[h] = (uint8_t)(g_ovr_n + 1);
   g_ovr_n = g_ovr_n + 1;
+  g_ovr_filter[(address >> 5) & 8191] |= (uint8_t)(1u << ((address >> 2) & 7));
 }
 
 void arc_call_original(Arm64Ctx* c, uint64_t target) {
@@ -799,11 +808,11 @@ void arc_dispatch(Arm64Ctx* c, uint64_t target) {
   const uint64_t sret = c->x[8];
   if (watch) arc_watch_report("call", c, target, sret);
   if (ARC_OVR_BIT(target)) {
-    const int n = g_ovr_n;
-    int i;
-    for (i = 0; i < n; ++i)
-      if (g_ovr_addr[i] == target) {
-        g_ovr_fn[i](c, target);
+    size_t h;
+    uint8_t s;
+    for (h = ARC_OVR_HASH(target); (s = g_ovr_slot[h]) != 0; h = (h + 1) & (ARC_OVR_SLOTS - 1))
+      if (g_ovr_addr[s - 1] == target) {
+        g_ovr_fn[s - 1](c, target);
         if (watch) arc_watch_report("back", c, target, sret);
         return;
       }

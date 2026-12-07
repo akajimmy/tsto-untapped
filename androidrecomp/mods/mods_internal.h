@@ -63,6 +63,10 @@ void InstallIdFind();
 // inflated once and its reads served from that copy (ARC_TEXT_CACHE). TextPoolFrame logs totals after a load.
 void InstallTextPool();
 void TextPoolFrame();
+// xml_src.cpp (2026-12-06, load step 4): TinyXML-2's attribute lookup 0xda31e0 in host code (ARC_SRC_XML: 0 off,
+// check compares with the game's). XmlFrame logs totals after a load.
+void InstallXml();
+void XmlFrame();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

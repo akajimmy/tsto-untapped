@@ -112,9 +112,31 @@ uint64_t Mix(uint64_t h, uint64_t v) {
   return h;
 }
 
+// Test lever (ARC_TEST_STORE_PARTS, e.g. "2=1,3=0"): the store provider's answer to the part question (its method
+// +0x50, 0x951d54: x1 = which) is replaced for the parts listed, for both the game's layout and the source one.
+// The provider's own answer for part 2 is always 0, and for part 3 it is 1 in the player's own town, so those
+// paths of the layout never run otherwise.
+int g_forced_part[4] = {-1, -1, -1, -1};
+
+void PartAnswerHook(Hooked& h) {
+  const uint64_t which = h.X(1) & 0xffffffff;
+  if (which < 4 && g_forced_part[which] >= 0) h.SetX(0, static_cast<uint64_t>(g_forced_part[which]));
+  else h.Original();
+}
+
 }  // namespace
 
 namespace detail {
+
+void InstallStoreLayoutTest() {
+  const char* v = Setting("ARC_TEST_STORE_PARTS");
+  if (!v || !*v) return;
+  for (const char* p = v; *p; ++p) {
+    if (p[0] >= '0' && p[0] <= '3' && p[1] == '=' && (p[2] == '0' || p[2] == '1')) g_forced_part[p[0] - '0'] = p[2] - '0';
+  }
+  Hook(0x951d54, PartAnswerHook);
+  Log("[store-src] TEST: layout part answers forced: %s\n", v);
+}
 
 void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2) {
   if (Ref<uint8_t>(menu + 0xa5)) return;  // already built

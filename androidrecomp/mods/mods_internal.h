@@ -96,6 +96,8 @@ bool StoreDisplaySource(game::Hooked& h);
 // and a log of what a layout made (the block's hash and one line per element), the same for both.
 void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2);
 void LogStoreLayout(const char* mode, uint64_t menu);
+// Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.
+void InstallStoreLayoutTest();
 void InstallCamera();
 void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).

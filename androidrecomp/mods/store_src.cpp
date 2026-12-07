@@ -20,11 +20,13 @@
 // lines). The build (0xc0146c) is hooked by store.cpp, which calls StoreBuildSource here in place of the game's.
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -1414,12 +1416,15 @@ uint64_t MixText(uint64_t h, uint64_t game_string) {
 long g_items_parsed = 0;
 
 // One parsed entry, as numbers two runs can share: what the parser left in the item.
-void LogItem(uint64_t item, bool apply, bool all, uint64_t result) {
+void LogItem(uint64_t item, uint64_t el, bool apply, bool all, uint64_t result) {
+  // Which optional children the entry has, so a run shows whether the Rebate and VisibilityRequirements parts ran.
+  const int rebate = Call0(kXmlChild, Regs{el, At(text::kRebate)}) ? 1 : 0;
+  const int visibility = Call0(kXmlChild, Regs{el, At(text::kVisibilityRequirements)}) ? 1 : 0;
   uint64_t texts = 0xcbf29ce484222325ull;
   for (uint64_t s : {kItemButtonText, kItemUnlocksInText, kItemUnlockFormula, kItemBannerText, kItemLimitedStart})
     texts = MixText(texts, item + s);
   Log("[store-src] %s Item %ld (apply %d all %d) -> %d: type %d focus %d flags %02x%02x%02x%02x%02x colour %08x "
-      "dates %lld %lld %lld duration %lld texts %016llx\n",
+      "dates %lld %lld %lld duration %lld texts %016llx rebate %d visibility %d\n",
       g_source ? "src" : "game", g_items_parsed, apply ? 1 : 0, all ? 1 : 0, static_cast<int>(result),
       result ? Get<int32_t>(item + kItemType) : -1, Get<int32_t>(item + kItemFocus), Get<uint8_t>(item + 0xf4),
       Get<uint8_t>(item + 0xf5), result ? Get<uint8_t>(item + 0xf6) : 0, result ? Get<uint8_t>(item + 0xf7) : 0,
@@ -1427,7 +1432,8 @@ void LogItem(uint64_t item, bool apply, bool all, uint64_t result) {
       static_cast<long long>(Get<int64_t>(item + kItemLimitedEnd)),
       static_cast<long long>(Get<int64_t>(item + kItemUnlocksInDate)),
       static_cast<long long>(Get<int64_t>(item + kItemBannerEnd)),
-      static_cast<long long>(Get<int64_t>(item + kItemLimitedDuration)), static_cast<unsigned long long>(texts));
+      static_cast<long long>(Get<int64_t>(item + kItemLimitedDuration)), static_cast<unsigned long long>(texts),
+      rebate, visibility);
 }
 
 void ParseItemHook(Hooked& h) {
@@ -1442,7 +1448,7 @@ void ParseItemHook(Hooked& h) {
     result = h.X(0) & 1;
   }
   ++g_items_parsed;
-  if (g_log) LogItem(item, apply, all, result);
+  if (g_log) LogItem(item, el, apply, all, result);
 }
 
 // The display list after the builder, before store.cpp sorts or filters it: each card as its place in the category's
@@ -1479,10 +1485,76 @@ void LogDisplay(uint64_t cat, int32_t per_page) {
     if (shown < 24) first += (shown ? " " : "") + std::to_string(at);
   }
   Log("[store-src] %s Display: category %s per page %d: %d of %d cards, order %016llx (%s), card marks %016llx (%s), "
-      "focus %d filter %d\n",
+      "focus %d filter %d kind %d split %d recommended-first %d order-text %d\n",
       g_source ? "src" : "game", CatName(cat), per_page, shown, n, static_cast<unsigned long long>(order),
       first.c_str(), static_cast<unsigned long long>(marks), detail.c_str(), Get<int32_t>(cat + kCatFocus),
-      Get<int32_t>(cat + kCatFilter));
+      Get<int32_t>(cat + kCatFilter), Get<int32_t>(cat + kCatKind), Get<uint8_t>(cat + kCatSorted),
+      Get<uint8_t>(cat + kCatRecFirst), Ptr(cat + kCatOrder) ? 1 : 0);
+}
+
+// TEST ONLY (ARC_TEST_STORE_DISPLAY): category fields set just before the display builder runs and put back after
+// its result is logged, the same for the game's builder and the source one, so the paths real data never takes
+// (a filter, an order text, the most-popular kind, recommended first) can be compared. The setting is a comma list of
+// CATEGORY.FIELD=VALUE with FIELD one of filter, kind, recfirst (numbers) or order (list names joined by +).
+struct DisplayForce {
+  std::string category, field, value;
+};
+std::vector<DisplayForce> g_display_force;
+
+void ReadDisplayForce() {
+  const char* v = Setting("ARC_TEST_STORE_DISPLAY");
+  if (!v || !*v) return;
+  std::string all(v);
+  size_t at = 0;
+  while (at <= all.size()) {
+    size_t end = all.find(',', at);
+    if (end == std::string::npos) end = all.size();
+    const std::string one = all.substr(at, end - at);
+    const size_t dot = one.find('.'), eq = one.find('=');
+    if (dot != std::string::npos && eq != std::string::npos && dot < eq) {
+      DisplayForce f{one.substr(0, dot), one.substr(dot + 1, eq - dot - 1), one.substr(eq + 1)};
+      if (f.field == "order")
+        for (char& c : f.value)
+          if (c == '+') c = '|';
+      g_display_force.push_back(f);
+    }
+    at = end + 1;
+  }
+  Log("[store-src] TEST: display fields forced: %s (%d entries)\n", v, static_cast<int>(g_display_force.size()));
+}
+
+struct DisplaySaved {
+  int32_t filter, kind;
+  uint8_t rec_first;
+  uint64_t order;
+  bool any = false;
+};
+
+DisplaySaved ForceDisplay(uint64_t cat) {
+  DisplaySaved was{Get<int32_t>(cat + kCatFilter), Get<int32_t>(cat + kCatKind), Get<uint8_t>(cat + kCatRecFirst),
+                   Ptr(cat + kCatOrder)};
+  if (g_display_force.empty()) return was;
+  const std::string name = CatName(cat);
+  for (const DisplayForce& f : g_display_force) {
+    if (f.category != name) continue;
+    was.any = true;
+    if (f.field == "filter") Set<int32_t>(cat + kCatFilter, std::atoi(f.value.c_str()));
+    else if (f.field == "kind") Set<int32_t>(cat + kCatKind, std::atoi(f.value.c_str()));
+    else if (f.field == "recfirst") Set<uint8_t>(cat + kCatRecFirst, static_cast<uint8_t>(std::atoi(f.value.c_str())));
+    else if (f.field == "order") {
+      TempString text(f.value.c_str());
+      Set<uint64_t>(cat + kCatOrder, Call0(kIdOf, Regs{text.at()}));
+    }
+  }
+  return was;
+}
+
+void UnforceDisplay(uint64_t cat, const DisplaySaved& was) {
+  if (!was.any) return;
+  Set<int32_t>(cat + kCatFilter, was.filter);
+  Set<int32_t>(cat + kCatKind, was.kind);
+  Set<uint8_t>(cat + kCatRecFirst, was.rec_first);
+  Set<uint64_t>(cat + kCatOrder, was.order);
 }
 
 }  // namespace
@@ -1493,9 +1565,11 @@ namespace detail {
 bool StoreDisplaySource(Hooked& h) {
   const uint64_t cat = h.X(0), shown = h.X(1);
   const int32_t per_page = static_cast<int32_t>(h.X(2));
+  const DisplaySaved was = ForceDisplay(cat);
   if (g_source) BuildDisplay(cat, shown, per_page);
   else h.Original();
   LogDisplay(cat, per_page);
+  UnforceDisplay(cat, was);
   return true;
 }
 
@@ -1513,6 +1587,8 @@ void InstallStoreSource() {
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
   g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");
   g_layout_log = g_log;
+  detail::InstallStoreLayoutTest();
+  ReadDisplayForce();
   Log("[store-src] store flow: %s%s\n", g_source ? "from source" : "the game's own",
       g_log ? ", state logged after each call" : "");
   if (!g_source && !g_log) return;

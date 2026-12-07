@@ -302,6 +302,99 @@ void GetIdHook(Hooked& h) {
   h.SetX(0, r);
 }
 
+// ---- load step 10: the substitution check 0xe754a8, its answer reused within one frame ----------------------------
+//
+// 0xe754a8(value, out, flags) (decompile _deps\decomp\load2): a value "__File:Section:Key__" is first looked up in two
+// override maps, else split on ':' and answered from the attribute set of File.xml / Section, which 0xe5fa38 builds with
+// the interpreter 0xe5fbdc. The game keeps a built set only when its section says cache="true"; otherwise every call
+// rebuilds the whole set (the MiniEvents hub texts: about 900 builds each per load, 90 percent of the longest load
+// frame). A set can hold formulas, local times, localised text and the player id, so an answer is not kept across
+// frames; within one frame those do not change, and the same value gets the same answer. Only "__...__" values with
+// exactly two ':' are reused; "_[...]_" (0xe2dab8) and flagged calls always go to the game.
+// ARC_SRC_SUBST: default on, 0 off, check (the game asked every time, compared with the kept answer).
+
+constexpr uint64_t kSubst = 0xe754a8;
+
+int SubstMode() {
+  static const int mode = SettingOff("ARC_SRC_SUBST") ? 0 : SettingIs("ARC_SRC_SUBST", 'c') ? 2 : 1;
+  return mode;
+}
+
+struct SubstAnswer {
+  uint64_t result;
+  std::string text;  // what "out" held after the game's call
+};
+
+struct SubstStats {
+  std::atomic<long> calls{0}, reused{0}, asked{0}, other{0}, not_kept{0}, checked{0}, different{0};
+};
+SubstStats g_subst;
+std::mutex g_subst_lock;
+long g_subst_frame = -1;
+std::unordered_map<std::string, SubstAnswer> g_subst_answers;
+
+bool Reusable(const char* v, size_t n) {
+  if (n < 6 || v[0] != '_' || v[1] != '_' || v[n - 2] != '_' || v[n - 1] != '_') return false;
+  return std::count(v, v + n, ':') == 2;
+}
+
+void SubstHook(Hooked& h) {
+  const char* v = reinterpret_cast<const char*>(h.X(0));
+  const uint64_t out = h.X(1), flags = h.X(2);
+  Bump(g_subst.calls);
+  if (!v || (flags & 1) || *v != '_') return h.Original();
+  const size_t n = std::strlen(v);
+  if (!Reusable(v, n)) {
+    Bump(g_subst.other);
+    return h.Original();
+  }
+  const std::string key(v, n);
+  const long frame = FrameNumber();
+  bool have = false;
+  SubstAnswer kept;
+  {
+    std::lock_guard<std::mutex> g(g_subst_lock);
+    if (g_subst_frame != frame) {
+      g_subst_answers.clear();
+      g_subst_frame = frame;
+    }
+    const auto it = g_subst_answers.find(key);
+    if (it != g_subst_answers.end()) {
+      have = true;
+      kept = it->second;
+    }
+  }
+  if (have && SubstMode() == 1) {
+    Assign(out, kept.text.data(), kept.text.size());
+    h.SetX(0, kept.result);
+    Bump(g_subst.reused);
+    return;
+  }
+  h.Original();
+  const uint64_t r = h.X(0) & 1;
+  const std::string text(GameString{out}.View());
+  if (have) {
+    g_subst.checked.fetch_add(1, std::memory_order_relaxed);
+    if (r != kept.result || text != kept.text) {
+      const long d = g_subst.different.fetch_add(1, std::memory_order_relaxed);
+      if (d < 20)
+        Log("[xml-src] DIFFERENT: substitution \"%.60s\": game %llu \"%.40s\", kept %llu \"%.40s\"\n", key.c_str(),
+            static_cast<unsigned long long>(r), text.c_str(), static_cast<unsigned long long>(kept.result),
+            kept.text.c_str());
+    }
+    return;
+  }
+  Bump(g_subst.asked);
+  // The game always writes "out" on this path except when the value did not split into three parts (then it returns
+  // false and leaves "out" alone); keep only answers that show the write: true, or "out" now holding the value.
+  if (!r && text != key) {
+    Bump(g_subst.not_kept);
+    return;
+  }
+  std::lock_guard<std::mutex> g(g_subst_lock);
+  if (g_subst_frame == frame) g_subst_answers.emplace(key, SubstAnswer{r, text});
+}
+
 }  // namespace
 
 // Totals once the lookups have gone quiet for a second (the end of a load), so every run reports them.
@@ -322,11 +415,25 @@ void XmlFrame() {
     if (HelperMode() == 2)
       Log("[xml-src] helpers check: %ld compared with the game's, %ld different\n", g_helpers.checked.load(),
           g_helpers.different.load());
+    if (SubstMode())
+      Log("[xml-src] substitutions: %ld calls; %ld reused within their frame, %ld asked of the game, %ld other forms, "
+          "%ld not kept\n",
+          g_subst.calls.load(), g_subst.reused.load(), g_subst.asked.load(), g_subst.other.load(),
+          g_subst.not_kept.load());
+    if (SubstMode() == 2)
+      Log("[xml-src] substitutions check: %ld compared with the game's, %ld different\n", g_subst.checked.load(),
+          g_subst.different.load());
     reported = calls;
   }
 }
 
 void InstallXml() {
+  if (SubstMode()) {
+    Log("[xml-src] substitutions: reused within a frame%s\n", SubstMode() == 2 ? ", checked against the game's" : "");
+    Hook(kSubst, SubstHook);
+  } else {
+    Log("[xml-src] substitutions: the game's own every time (ARC_SRC_SUBST=0)\n");
+  }
   if (SettingOff("ARC_SRC_XML")) {
     Log("[xml-src] attribute lookup: the game's own (ARC_SRC_XML=0)\n");
     return;

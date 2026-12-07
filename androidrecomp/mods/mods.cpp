@@ -63,6 +63,8 @@ void Install() {
   detail::InstallIdFind();
   detail::InstallTextPool();
   detail::InstallXml();
+  detail::InstallIntern();
+  detail::InstallDsa();
   detail::InstallStore();
   detail::InstallStoreSource();
   detail::InstallCamera();
@@ -76,6 +78,7 @@ bool Frame(const FrameIn& in, FrameOut* out) {
   *out = FrameOut();
   detail::TextPoolFrame();
   detail::XmlFrame();
+  detail::InternFrame();
   // ARC_WHEEL_ZOOM=0 keeps the wheel a scroll everywhere: no town, no store wheel.
   static const bool wheel_modes = !SettingOff("ARC_WHEEL_ZOOM");
   const uint64_t mgr = wheel_modes ? Ptr(At(detail::kMenuManager)) : 0;

@@ -48,7 +48,7 @@ std::atomic<long> g_xml_last_frame{0};
 // The text of a StrPair, finished by the game's own GetStr if it has not been yet.
 const char* Text(uint64_t pair) {
   if (Ref<uint32_t>(pair) & 0x100) {
-    g_xml.finished.fetch_add(1, std::memory_order_relaxed);
+    Bump(g_xml.finished);
     Call(kGetStr, {pair});
   }
   return reinterpret_cast<const char*>(Ref<uint64_t>(pair + 8));
@@ -73,7 +73,7 @@ bool CheckMode() {
 }
 
 void AttributeHook(Hooked& h) {
-  g_xml.calls.fetch_add(1, std::memory_order_relaxed);
+  Bump(g_xml.calls);
   const uint64_t element = h.X(0);
   const char* name = reinterpret_cast<const char*>(h.X(1));
   const char* value = reinterpret_cast<const char*>(h.X(2));

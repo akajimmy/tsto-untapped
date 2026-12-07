@@ -20,6 +20,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
+#include <unordered_map>
+#include <vector>
 
 #include "game.h"
 #include "mods_internal.h"
@@ -75,22 +78,137 @@ bool Cached(uint64_t manager, uint64_t id, uint64_t* answer, uint64_t* place = n
   return true;
 }
 
+// "Is this your id", asked of one object (its virtual +0x90), in host code for the classes read so far (2026-12-06
+// night; decompiles _deps\decomp\idother). Besides the common class, the other objects in the set are containers that
+// ask their children the same question and give the first non-zero answer:
+//   0x106f7c4  two children, pointers at +0x48 and +0x50 (either may be 0)
+//   0x107d928  a tree of children: anchor at +0x70, first node at +0x78, the child at node +0x20, in order
+//   0x1100f28  a vector of child pointers, begin +0x30, end +0x38
+//   0x11bbb18  a vector of 32-byte entries, begin +0x48, end +0x50, the child pointer first in each (0 skipped)
+// Any other method, or a nesting deeper than 32, is called through the dispatcher as before. Read live on every
+// lookup, so nothing can go stale.
+constexpr uint64_t kAskTwo = 0x106f7c4, kAskTree = 0x107d928, kAskVector = 0x1100f28, kAskEntries = 0x11bbb18;
+
+uint64_t Ask(uint64_t object, uint64_t id, int depth = 0) {
+  const uint64_t method = Ref<uint64_t>(Ref<uint64_t>(object) + 0x90);
+  const uint64_t m = method - Base();
+  if (m == kIsYourId) return Ref<uint64_t>(object + 0x160) == id ? object : 0;
+  if (depth < 32) {
+    if (m == kAskTwo) {
+      for (const uint64_t at : {object + 0x48, object + 0x50}) {
+        const uint64_t child = Ref<uint64_t>(at);
+        if (child)
+          if (const uint64_t r = Ask(child, id, depth + 1)) return r;
+      }
+      return 0;
+    }
+    if (m == kAskTree) {
+      for (uint64_t node = Ref<uint64_t>(object + 0x78); node != object + 0x70; node = Next(node))
+        if (const uint64_t r = Ask(Ref<uint64_t>(node + 0x20), id, depth + 1)) return r;
+      return 0;
+    }
+    if (m == kAskVector) {
+      const uint64_t b = Ref<uint64_t>(object + 0x30), e = Ref<uint64_t>(object + 0x38);
+      for (uint64_t at = b; at != e; at += 8)
+        if (const uint64_t r = Ask(Ref<uint64_t>(at), id, depth + 1)) return r;
+      return 0;
+    }
+    if (m == kAskEntries) {
+      const uint64_t b = Ref<uint64_t>(object + 0x48), e = Ref<uint64_t>(object + 0x50);
+      for (uint64_t at = b; at != e; at += 32) {
+        const uint64_t child = Ref<uint64_t>(at);
+        if (child)
+          if (const uint64_t r = Ask(child, id, depth + 1)) return r;
+      }
+      return 0;
+    }
+  }
+  ++g_stats.asked;
+  return CallAt(method, {object, id}).x0;
+}
+
+// Step 2 with an index (2026-12-06 night, load step 6). The set is a tree of object pointers, so the walk visits the
+// objects in address order and the answer is the lowest-address object that says yes. The index keeps, for the
+// common class (method 0x116c778, id at +0x160), the lowest-address object of each id, and the other objects in
+// address order. A lookup asks only the other objects below the index's candidate (through their own methods, as
+// the walk does), and takes the candidate when none says yes. The index is rebuilt whenever the set's size (at
+// manager +0xd8, after the anchor) has changed, and a candidate whose id no longer matches sends that lookup to the
+// full walk. ARC_SRC_IDFIND_INDEX=0: the plain walk.
+struct Index {
+  uint64_t manager = 0, size = ~0ull;
+  bool ordered = true;
+  std::unordered_map<uint64_t, uint64_t> first;  // id -> lowest-address object of the common class
+  std::vector<uint64_t> others;                  // other classes' objects, in address order
+  long builds = 0, from_index = 0, fallbacks = 0;
+  std::map<uint64_t, long> other_methods;        // census: which methods the other objects use
+};
+Index g_index;
+
+bool IndexOn() {
+  static const bool on = !SettingOff("ARC_SRC_IDFIND_INDEX");
+  return on;
+}
+
+void Build(uint64_t manager) {
+  Index& x = g_index;
+  x.manager = manager;
+  x.size = Ref<uint64_t>(manager + 0xd8);
+  x.first.clear();
+  x.others.clear();
+  x.other_methods.clear();
+  x.ordered = true;
+  ++x.builds;
+  const uint64_t anchor = manager + 0xb8;
+  const uint64_t is_your_id = At(kIsYourId);
+  uint64_t last = 0, count = 0;
+  for (uint64_t node = Ref<uint64_t>(manager + 0xc0); node != anchor; node = Next(node)) {
+    const uint64_t object = Ref<Node>(node).key;
+    if (object < last) x.ordered = false;
+    last = object;
+    ++count;
+    const uint64_t method = Ref<uint64_t>(Ref<uint64_t>(object) + 0x90);
+    if (method == is_your_id) {
+      x.first.emplace(Ref<uint64_t>(object + 0x160), object);
+    } else {
+      x.others.push_back(object);
+      ++x.other_methods[method - Base()];  // census of the latest build
+    }
+  }
+  if (count != x.size) {
+    x.ordered = false;  // the size field is not what it was read to be: no index
+    Log("[idfind-src] index: the set has %llu objects but +0xd8 says %llu; index off\n",
+        static_cast<unsigned long long>(count), static_cast<unsigned long long>(x.size));
+  }
+}
+
+uint64_t Walk(uint64_t manager, uint64_t id);
+
+uint64_t IndexedWalk(uint64_t manager, uint64_t id) {
+  Index& x = g_index;
+  if (x.manager != manager || x.size != Ref<uint64_t>(manager + 0xd8)) Build(manager);
+  if (!x.ordered) return Walk(manager, id);
+  const auto it = x.first.find(id);
+  const uint64_t candidate = it == x.first.end() ? 0 : it->second;
+  if (candidate && Ref<uint64_t>(candidate + 0x160) != id) {
+    ++x.fallbacks;
+    return Walk(manager, id);
+  }
+  for (const uint64_t object : x.others) {
+    if (candidate && object > candidate) break;
+    ++g_stats.steps;
+    if (const uint64_t answer = Ask(object, id)) return answer;
+  }
+  ++x.from_index;
+  return candidate;
+}
+
 // Step 2: the walk. The first non-zero answer, or 0.
 uint64_t Walk(uint64_t manager, uint64_t id) {
   const uint64_t anchor = manager + 0xb8;
-  const uint64_t is_your_id = At(kIsYourId);
   for (uint64_t node = Ref<uint64_t>(manager + 0xc0); node != anchor; node = Next(node)) {
     const uint64_t object = Ref<Node>(node).key;
-    const uint64_t method = Ref<uint64_t>(Ref<uint64_t>(object) + 0x90);
     ++g_stats.steps;
-    uint64_t answer;
-    if (method == is_your_id) {
-      answer = Ref<uint64_t>(object + 0x160) == id ? object : 0;
-    } else {
-      ++g_stats.asked;
-      answer = CallAt(method, {object, id}).x0;
-    }
-    if (answer) return answer;
+    if (const uint64_t answer = Ask(object, id)) return answer;
   }
   return 0;
 }
@@ -125,6 +243,19 @@ void Report() {
       "%ld asked through another class's method, %ld different\n",
       Mode() == 2 ? "check" : "source", g_stats.calls, g_stats.cached, g_stats.walked_found, g_stats.walked_missed,
       g_stats.steps, g_stats.asked, g_stats.different);
+  if (IndexOn() && g_index.builds) {
+    Log("[idfind-src] index: %ld builds, %zu ids, %zu other objects, %ld answered from the index, %ld fallbacks to "
+        "the walk%s\n",
+        g_index.builds, g_index.first.size(), g_index.others.size(), g_index.from_index, g_index.fallbacks,
+        g_index.ordered ? "" : " (index off: set not in address order)");
+    static bool census_done = false;
+    if (!census_done && g_stats.calls >= 10000) {
+      census_done = true;
+      for (const auto& kv : g_index.other_methods)
+        Log("[idfind-src]   other class method +%#llx: %ld objects\n", static_cast<unsigned long long>(kv.first),
+            kv.second);
+    }
+  }
 }
 
 void FindHook(Hooked& h) {
@@ -134,7 +265,7 @@ void FindHook(Hooked& h) {
   uint64_t ours = 0;
   const bool cached = Cached(manager, id, &ours);
   if (cached) ++g_stats.cached;
-  else ours = Walk(manager, id);
+  else ours = IndexOn() ? IndexedWalk(manager, id) : Walk(manager, id);
   if (!cached) ++(ours ? g_stats.walked_found : g_stats.walked_missed);
 
   if (Mode() == 1) {

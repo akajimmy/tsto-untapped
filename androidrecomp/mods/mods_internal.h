@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -10,6 +11,10 @@
 #include "mods.h"
 
 namespace mods::detail {
+
+// A statistics counter in a hook called millions of times: a plain load and store, not a lock-prefixed add (2026-12-06:
+// the atomic adds were 2 percent of load 1). Two threads counting at once may lose an increment.
+inline void Bump(std::atomic<long>& n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 
 // ---- the game's menus (CODE-MAP "UI menus") -------------------------------------------------------------------------
 // MenuManager is the global at 0x1ae0128; its menus sit at +0x80 + id * 8; a menu's "showing" flag is +0xa5.
@@ -67,6 +72,13 @@ void TextPoolFrame();
 // check compares with the game's). XmlFrame logs totals after a load.
 void InstallXml();
 void XmlFrame();
+// intern_src.cpp (2026-12-06, load step 5): the string-to-id table 0x13cbf90 answered from a host map
+// (ARC_SRC_INTERN: 0 off, check compares). InternFrame logs totals after a load.
+void InstallIntern();
+void InternFrame();
+// dsa_src.cpp (2026-12-06, load step 7): BN_mod_exp2_mont 0x158ce18 of the signature check before the title, native
+// (ARC_SRC_DSA: 0 off, check compares).
+void InstallDsa();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

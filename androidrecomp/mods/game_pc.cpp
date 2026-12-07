@@ -65,7 +65,9 @@ void Dispatch(Arm64Ctx* c, uint64_t target) {
     arc_call_original(c, target);
     return;
   }
-  slot->calls.fetch_add(1, std::memory_order_relaxed);
+  // A plain load and store, not an atomic add: the count is for the start-up self-check, and a lock-prefixed add
+  // on every call was 2 percent of load 1 (2026-12-06 profile). Two threads may lose an increment between them.
+  slot->calls.store(slot->calls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   Arm64Ctx* const outer = t_current;
   t_current = c;
   game::Hooked h(c, target);

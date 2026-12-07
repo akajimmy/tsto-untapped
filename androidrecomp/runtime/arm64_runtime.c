@@ -345,6 +345,22 @@ static int arc_find_native(uint64_t address) {
   return -1;
 }
 
+/* Pure library calls (local, 2026-12-06, load step 8): string and memory functions that take at most four integer
+   arguments, never block and never call back into the guest. An import call to one of these skips the per-thread
+   call record (it is there to say which call a stuck thread is in, and these cannot be stuck) and is made with four
+   arguments, not twelve read partly from the guest stack. The trail of names (arc_trace_note) is still written. */
+static uint8_t g_native_pure[ARC_MAX_NATIVES];
+static int arc_pure_name(const char* name) {
+  static const char* const kPure[] = {
+      "strncmp", "strcmp", "memcmp", "memmove", "memcpy", "memset", "strlen", "__strlen_chk", "strchr", "strrchr",
+      "strstr", "__memcpy_chk", "__memmove_chk", "__memset_chk", "strcasecmp", "strncasecmp", "memchr", "bcmp", 0};
+  const char* const* p;
+  if (!name) return 0;
+  for (p = kPure; *p; ++p)
+    if (strcmp(name, *p) == 0) return 1;
+  return 0;
+}
+
 void arc_register_native(uint64_t address, const char* name) {
   if (!address) return;
   if (g_native_count >= ARC_MAX_NATIVES) {
@@ -355,6 +371,7 @@ void arc_register_native(uint64_t address, const char* name) {
     if (g_natives[i].address == address) return;
   g_natives[g_native_count].address = address;
   g_natives[g_native_count].name = name;
+  g_native_pure[g_native_count] = (uint8_t)arc_pure_name(name);
   {
     size_t h = arc_addr_hash(address);
     while (g_native_slot[h]) h = (h + 1) & (ARC_NATIVE_HASH - 1);
@@ -990,7 +1007,39 @@ Arm64Ctx* arc_thread_ctx(size_t i, unsigned* number, unsigned* os_id, const char
   return g_threads[i].ctx;
 }
 
+/* Per-thread cache of resolved imports (local, 2026-12-06, load step 8): the target, then the plain-native index + 1
+   (a context native is not cached; it takes the full path). With no call trace and no slow-call timing asked for, a
+   pure call (g_native_pure) goes straight to the function. ARC_FAST_IMPORTS=0: the full path for every call. */
+#define ARC_MISS_CACHE 1024
+typedef struct { uint64_t target; int32_t native; } ArcMissSlot;
+static ARC_THREAD_LOCAL ArcMissSlot t_miss[ARC_MISS_CACHE];
+typedef uint64_t (*ArcNative4)(uint64_t, uint64_t, uint64_t, uint64_t);
+
+static int arc_fast_imports(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char* v = getenv("ARC_FAST_IMPORTS");
+    on = !(v && *v == '0') && !getenv("ARC_TRACE_CALLS") && !getenv("ARC_SLOW_CALL_MS");
+  }
+  return on;
+}
+
 void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
+  if (arc_fast_imports()) {
+    ArcMissSlot* const s = &t_miss[(target >> 3) & (ARC_MISS_CACHE - 1)];
+    if (s->target != target || !target) {
+      const int k = arc_find_ctx(target);
+      const int f = k >= 0 ? -1 : arc_find_native(target);
+      s->target = target;
+      s->native = f >= 0 && g_native_pure[f] ? f + 1 : 0;
+    }
+    if (s->native) {
+      const size_t i = (size_t)(s->native - 1);
+      arc_trace_note(g_natives[i].name);
+      c->x[0] = ((ArcNative4)(uintptr_t)target)(c->x[0], c->x[1], c->x[2], c->x[3]);
+      return;
+    }
+  }
   // Context-taking natives first: they are a strict superset of what the
   // thunk can express, so a name registered both ways wants this one.
   {

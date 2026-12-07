@@ -2046,7 +2046,18 @@ bool StoreBuildSource(Hooked& h) {
   return true;
 }
 
+// ARC_TRACE_STORE_PICTURES=1: logs every picture file a menu asks for. MenuManager's queue 0x129468c(manager, kind,
+// element, file name, group) is where each file picture's name arrives; the group is the menu id (91 the store).
+// Used to learn which file the store shows for each card (the new store's pictures must be the same ones).
+void PictureQueueHook(Hooked& h) {
+  const uint64_t name = h.X(3);
+  Log("[store-pic] kind %d group %d file %s\n", static_cast<int>(h.X(1)), static_cast<int>(h.X(4)),
+      name ? reinterpret_cast<const char*>(name) : "(null)");
+  h.Original();
+}
+
 void InstallStoreSource() {
+  if (Setting("ARC_TRACE_STORE_PICTURES")) Hook(0x129468c, PictureQueueHook);
   g_source = !SettingOff("ARC_SRC_STORE") && !SettingIs("ARC_SRC_STORE", 'g');
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
   g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");

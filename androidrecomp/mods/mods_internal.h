@@ -59,6 +59,10 @@ void PoolReport();
 // idfind_src.cpp: the lookup by id 0x1036c78 (cache tree, else a walk over the set of objects) as host code.
 // ARC_SRC_IDFIND (0 the game's own, check both compared).
 void InstallIdFind();
+// textpool_src.cpp: text pools without re-reading their files for every new key: each text source's zip stream is
+// inflated once and its reads served from that copy (ARC_TEXT_CACHE). TextPoolFrame logs totals after a load.
+void InstallTextPool();
+void TextPoolFrame();
 // Whose reward the next resolve is for (a building or character, 0 = not known), so a reward with a formula can be
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);

@@ -33,3 +33,5 @@
 0xec92b0   # shared requirement pool, jobs (2 direct calls): mods/pool_src.cpp JobsHook
 0xf905c4   # shared requirement pool, quests (1 direct call): mods/pool_src.cpp QuestsHook
 0x1036c78  # lookup of an object by id: cache tree, else a walk over the whole set (131 direct calls): mods/idfind_src.cpp FindHook
+0x142eb4c  # text pool: search of its source files (1 direct call, from the pool lookup 0x142e980): mods/textpool_src.cpp SearchHook
+0x13e4194  # zip stream read (2 direct calls, 0xd89424 and 0xd895dc; otherwise vtable +0x10): mods/textpool_src.cpp ZipReadHook

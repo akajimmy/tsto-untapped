@@ -781,10 +781,15 @@ void arc_guest_backtrace(const Arm64Ctx* c) {
  * whether a function has direct callers). A handful at most: the table is searched linearly, and only when
  * it is not empty. */
 typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
-#define ARC_MAX_OVERRIDES 96
+/* 96 until 2026-12-07: the store source took the count past it, the entries after it were dropped (the title
+ * screen then stayed up, its own hooks among them) and only one line on stderr said so. Now 240 (the hash holds a
+ * 1-based index in a byte), and arc_overrides_dropped() lets the start-up check stop on a full table. */
+#define ARC_MAX_OVERRIDES 240
 static uint64_t g_ovr_addr[ARC_MAX_OVERRIDES];
 static ArcOverrideFn g_ovr_fn[ARC_MAX_OVERRIDES];
 static volatile int g_ovr_n;
+static int g_ovr_dropped;
+int arc_overrides_dropped(void) { return g_ovr_dropped; }
 /* Local, 2026-12-05: one bit per possible override address (65,536 bits on the address's bits 2 to 17). The
  * list had grown to several dozen entries and every indirect call compared its target with each of them:
  * 19 to 35 percent of a town load's long frames (docs\LOAD-ANALYSIS-2026-12-05.md). A call whose bit is clear
@@ -795,7 +800,7 @@ static volatile uint8_t g_ovr_filter[8192];
 /* Local, 2026-12-06: and a hash of the list (1-based indexes, open addressing), so a call to an overridden
  * function finds its entry in one probe instead of comparing with each entry in turn. With over fifty overrides
  * a function hooked for speed (called millions of times in a load) paid for the scan on every call. */
-#define ARC_OVR_SLOTS 256
+#define ARC_OVR_SLOTS 1024
 static volatile uint8_t g_ovr_slot[ARC_OVR_SLOTS];
 #define ARC_OVR_HASH(address) ((size_t)(((address) >> 2) ^ ((address) >> 11)) & (ARC_OVR_SLOTS - 1))
 
@@ -804,7 +809,7 @@ void arc_register_override(uint64_t address, ArcOverrideFn fn) {
   size_t h;
   for (i = 0; i < g_ovr_n; ++i)
     if (g_ovr_addr[i] == address) { g_ovr_fn[i] = fn; return; }
-  if (g_ovr_n >= ARC_MAX_OVERRIDES) { arc_full("override", "?"); return; }
+  if (g_ovr_n >= ARC_MAX_OVERRIDES) { ++g_ovr_dropped; arc_full("override", "?"); return; }
   g_ovr_addr[g_ovr_n] = address;
   g_ovr_fn[g_ovr_n] = fn;
   for (h = ARC_OVR_HASH(address); g_ovr_slot[h]; h = (h + 1) & (ARC_OVR_SLOTS - 1)) {}

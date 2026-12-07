@@ -26,6 +26,7 @@ typedef void (*ArcOverrideFn)(Arm64Ctx* c, uint64_t target);
 void arc_register_override(uint64_t address, ArcOverrideFn fn);
 void arc_call_original(Arm64Ctx* c, uint64_t target);
 int arc_lifted_function(uint64_t target);  // generated\dispatch.c
+int arc_overrides_dropped(void);            // overrides refused because the runtime table was full
 }
 
 namespace {
@@ -203,7 +204,7 @@ bool SaveTextFile(const std::string& path, const std::string& text) {
 namespace pc {
 
 int HookCount() { return g_hook_count; }
-int HookErrors() { return g_hook_errors; }
+int HookErrors() { return g_hook_errors + arc_overrides_dropped(); }
 
 void ReportHooks(FILE* out) {
   int never = 0;

@@ -1222,18 +1222,7 @@ bool g_layout_log = false;    // ARC_SRC_STORE_LOG=1: what the layout made, logg
 // element can start 4 bytes off a multiple of 8 (a pointer inside it is then missed by an 8-byte walk, seen in
 // run store-glue 2026-12-07), and a heap pointer is one whose upper half is 0x100 to 0x7fff, so that two small
 // numbers side by side are not taken for one.
-void LogBuilt(uint64_t menu) {
-  const uint64_t first = Ptr(menu + 0x1f8), block = Ptr(menu + kMenuBlock);
-  if (!first || !block) return;
-  const uint64_t end = Ptr(block + 8);
-  // Test lever ARC_TEST_STORE_BUILT_DUMP=PATH: the words that are hashed, written to PATH-N.bin for build N.
-  static int builds = 0;
-  FILE* dump = nullptr;
-  if (const char* path = Setting("ARC_TEST_STORE_BUILT_DUMP")) {
-    char name[512];
-    std::snprintf(name, sizeof name, "%s-%d.bin", path, ++builds);
-    dump = std::fopen(name, "wb");
-  }
+uint64_t HashBuilt(uint64_t first, uint64_t end, FILE* dump) {
   uint64_t hash = 0xcbf29ce484222325ull;
   const auto mix = [&](uint64_t v, int bytes) {
     if (dump) std::fwrite(&v, bytes, 1, dump);
@@ -1264,6 +1253,22 @@ void LogBuilt(uint64_t menu) {
     mix(Get<uint32_t>(p), 4);
     p += 4;
   }
+  return hash;
+}
+
+void LogBuilt(uint64_t menu) {
+  const uint64_t first = Ptr(menu + 0x1f8), block = Ptr(menu + kMenuBlock);
+  if (!first || !block) return;
+  const uint64_t end = Ptr(block + 8);
+  // Test lever ARC_TEST_STORE_BUILT_DUMP=PATH: the words that are hashed, written to PATH-N.bin for build N.
+  static int builds = 0;
+  FILE* dump = nullptr;
+  if (const char* path = Setting("ARC_TEST_STORE_BUILT_DUMP")) {
+    char name[512];
+    std::snprintf(name, sizeof name, "%s-%d.bin", path, ++builds);
+    dump = std::fopen(name, "wb");
+  }
+  const uint64_t hash = HashBuilt(first, end, dump);
   if (dump) std::fclose(dump);
   const uint64_t cat = Ptr(menu + kMenuCategory);
   Log("[store-src] Built: front %d, block of %llu bytes, hash %016llx\n", FrontPage(cat) ? 1 : 0,
@@ -2567,6 +2572,669 @@ void UnforceDisplay(uint64_t cat, const DisplaySaved& was) {
   Set<uint64_t>(cat + kCatCards + 8, was.cards_end);
 }
 
+// ---- the menu's own methods: what the scrolling list asks the menu for ------------------------------------------------
+// CustomStoreMenus' methods 37 to 54 (vtable 0x1a08098). The list (0x1281854) asks the menu for the element of card
+// `index` to show in pool slot `slot`; the menu builds the right component in the slot's own bytes, gives the buttons
+// on it their ids (slot + a base per kind of button: the press handler 0x8f6494 reads them back) and returns the
+// card's width through `out`. ARC_SRC_STORE_CARDS: default on (with ARC_SRC_STORE); 0 the game's own.
+bool g_cards_source = true;
+
+constexpr uint64_t kMenuSlotEntry = 0x378;   // while a card is built: its slot's entry (the pictures it queues go there)
+constexpr uint64_t kMenuRowY = 0x364;        // three ints: where the three buttons of a grid row sit (0x364, 0x368, 0x36c)
+constexpr uint64_t kCsScale = 0x50;          // float: the width of the card just built (halved or quartered for some)
+constexpr uint64_t kCardSizes = 0x100;       // card: its size records (0x945964 picks one)
+constexpr uint64_t kCardSold = 0x110;        // card: what it sells
+constexpr Single kSaleTimes{0x1adfb90, 0x1b0, 0x105a424};
+// Button id bases. The id of a button is the base plus the pool slot (a grid button: base + 3 * slot).
+constexpr int32_t kIdCard = 0x13a8, kIdInfo = 0x1792, kIdInfoOffered = 0x1b7b, kIdExtra = 0x42fa, kIdSecond = 0x46e3,
+                  kIdPack = 0x4acc, kIdLink = 0x86a2, kIdGrid = 0xa959, kIdPlain = 8;
+
+uint64_t CardOf(uint64_t menu, int32_t index) {  // 0x94e6e4: the page's card number `index`
+  return Call0(0x94e6e4, Regs{Ptr(menu + kMenuContent), static_cast<uint32_t>(index)});
+}
+// A component for a pool slot: built by the menu's method `method` while +0x378 names the slot's entry.
+uint64_t SlotComponent(uint64_t menu, uint64_t method, int32_t index, int32_t slot) {
+  Set<uint64_t>(menu + kMenuSlotEntry,
+                Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
+  const uint64_t e = CallHookedAt(Ptr(Ptr(menu) + method),
+                                  Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index)}).x0;
+  Set<uint64_t>(menu + kMenuSlotEntry, 0);
+  return e;
+}
+void SetId(uint64_t e, int32_t id) { Set<uint64_t>(e + 0x90, static_cast<uint64_t>(static_cast<int64_t>(id))); }
+bool Offered(uint64_t menu, uint64_t a, uint64_t b, int32_t n) {  // the provider's method +0x50
+  const uint64_t p = Ptr(menu + 0x28);
+  return (CallHookedAt(Ptr(Ptr(p) + 0x50), Regs{p, a, b, static_cast<uint32_t>(n)}).x0 & 1) != 0;
+}
+// The buy button: one of two elements of the component carries the id, by whether the provider offers part 9.
+void InfoId(uint64_t menu, int page, int32_t index, int32_t slot, int offered, int usual) {
+  if (Offered(menu, 9, static_cast<uint64_t>(page), index)) SetId(PageElement(menu, page, offered), slot + kIdInfoOffered);
+  else SetId(PageElement(menu, page, usual), slot + kIdInfo);
+}
+void CardWidth(uint64_t menu, uint64_t out, int32_t width, float scale) {
+  Set<int32_t>(out, width);
+  Set<float>(Ptr(menu + kMenuCards) + kCsScale, scale);
+}
+// The card's own background colour (0x94e148 reads "colour" of menus / background in its data; -1 for none).
+void BackColour(uint64_t menu, int page, int32_t index) {
+  const int64_t colour = static_cast<int64_t>(Call0(0x94e148, Regs{CardOf(menu, index)}));
+  if (colour < 0) return;
+  const uint64_t e = PageElement(menu, page, 1);
+  CallHookedAt(Ptr(Ptr(e) + 0x80), Regs{e, static_cast<uint64_t>(colour) & 0xffffffff});
+}
+void FreeGameString(uint64_t s) {
+  const uint64_t p = Ptr(s);
+  if (p != s + 9 && p && static_cast<int64_t>(Ptr(s + 0x10) - p) >= 2) Call(kOperatorDeleteArr, Regs{p});
+}
+
+// 0xc058e8: ask for the pictures of what the card sells (0x7e513c with the page provider and two numbers that go by
+// the card's size class and the page).
+void RequestPictures(uint64_t menu, uint64_t card, int32_t index) {
+  if (!card) return;
+  const uint64_t sold = Ptr(card + kCardSold);
+  if (!sold) return;
+  uint64_t a = 0xc, b = 0;
+  bool usual = true;
+  if (const uint64_t sizes = Ptr(card + kCardSizes)) {
+    if (const uint64_t size = Call0(0x945964, Regs{sizes, 0, 0})) {
+      const int32_t cls = Get<int32_t>(size + 0x20);
+      if (cls == 2) {
+        a = 7, b = 0xc, usual = false;
+      } else if (cls != 0) {
+        a = 0, b = 0, usual = false;
+      }
+    }
+  }
+  if (usual) b = FrontPage(Ptr(menu + kMenuCategory)) ? 5 : 10;
+  if (!Get<uint8_t>(sold + 0xd0)) return;
+  alignas(8) uint8_t small[0x18] = {}, big[0x80] = {};
+  const uint64_t s = Addr(small), g = Addr(big);
+  CallHooked(0xe1c6f0, Regs{s, sold + 0x70});
+  CallHooked(0x8b90cc, Regs{g, sold + 0xd8});
+  if (CallBool(0x7e6398, Regs{g})) CallHooked(0x7e6b28, Regs{g, s});
+  CallHooked(0x7e513c, Regs{g, Ptr(menu + kMenuProvider), a, b, static_cast<uint32_t>(index)});
+  FreeGameString(g + 0x60);
+  FreeGameString(g + 0x48);
+  FreeGameString(g + 0x30);
+  FreeGameString(g + 0x18);
+  CallHooked(0x8b8e80, Regs{g});
+  CallHooked(0xfdfd3c, Regs{s});
+}
+
+// 0xc05a94: the banner over a card, or 0: limited time (component 13) for card state 4, early access (component 14)
+// when 0x94b658 says so (none in state 6), else the plain banner (component 12) for states 1 to 3, a card already
+// in a list (+0x131), or a card with banner text. Centred over the card's width at height y.
+uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int32_t y) {
+  const int32_t state = Get<int32_t>(card + kCardState);
+  uint64_t method = 0xb0;
+  int page = 0xc;
+  if (state == 4) {
+    method = 0xb8, page = 0xd;
+  } else if (CallBool(0x94b658, Regs{card})) {
+    if (state == 6) return 0;
+    method = 0xc0, page = 0xe;
+  } else if (static_cast<uint32_t>(state - 1) > 2 && !Get<uint8_t>(card + kCardTaken)) {
+    if (CallBool(0x94b6f0, Regs{card}) || StrEmpty(card + 0x48)) {
+      if (!CallBool(0x94b6f0, Regs{card})) return 0;
+      if (StrEmpty(card + 0x30)) return 0;
+    }
+  }
+  const uint64_t banner = CallHookedAt(Ptr(Ptr(menu) + method),
+                                       Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index)}).x0;
+  const int32_t w = ElementW(PageElement(menu, page, 4));
+  CallHooked(kSetPosition,
+             Regs{banner}.S(0, static_cast<float>(width - w) * 0.5f).S(1, static_cast<float>(y)).S(2, 0.0f));
+  return banner;
+}
+
+// 0xc04f20: the sale marks on a card with a size record (0xc0503c does the work, shared with other menus). The flag
+// is 1 for no card, a card 0x94b464 passes, or one 0x94b878 fails at the sale times' current time.
+void SaleMarks(uint64_t menu, uint64_t size, uint64_t a, uint64_t b, int32_t index, int32_t slot) {
+  const uint64_t card = CardOf(menu, index);
+  uint64_t flag = 1;
+  if (card && !CallBool(0x94b464, Regs{card})) {
+    flag = 0;
+    if (Call0(0x105d988, Regs{})) {
+      const uint64_t now = Call0(0x113baec, Regs{Ptr(Singleton(kSaleTimes) + 0xd0)});
+      if (!CallBool(0x94b878, Regs{card, now & 0xffffffff})) flag = 1;
+    }
+  }
+  const int32_t w = ElementW(PageElement(menu, 0, 0));
+  CallHookedStack(0xc0503c,
+                  Regs{menu, size, a, b, static_cast<uint32_t>(index), static_cast<uint32_t>(slot), flag, 0}
+                      .S(0, static_cast<float>(w)),
+                  {Ptr(menu + kMenuCards)});
+}
+
+int32_t ListHeight(uint64_t menu) { return ElementH(CallHookedAt(Ptr(Ptr(menu) + 0x170), Regs{menu}).x0); }
+void AddChildOf(uint64_t parent, uint64_t child) { CallHookedAt(Ptr(Ptr(parent) + 0xb0), Regs{parent, child}); }
+
+// 0xc04b44: a row of the front page's category grid: an empty element from the block holding up to three category
+// buttons (component 4) for categories 3 * (first on screen + index) and the next two.
+uint64_t GridRow(uint64_t menu, int32_t index, int32_t slot, uint64_t out) {
+  const uint64_t row = Take(menu, 0x108);
+  CallHooked(0x140429c, Regs{row});
+  Set<uint8_t>(row + 0xcf, 0);
+  const uint64_t store = Ptr(menu + kMenuStore);
+  int32_t first = 0;
+  if (Call0(0x8f9240, Regs{store})) first = Get<int32_t>(Call0(0x8f9240, Regs{store}));
+  const int32_t n = (first + index) * 3;
+  const int32_t count = static_cast<int32_t>(Call0(kCategoryCount, Regs{store}));
+  float x = 0;
+  for (int32_t k = 0; k < 3; ++k) {
+    if (k && n + k >= count) break;
+    Set<uint64_t>(menu + kMenuSlotEntry,
+                  Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
+    const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
+                                                                       static_cast<uint32_t>(n + k)}).x0;
+    if (k == 0) {
+      const int32_t cell = Get<int32_t>(menu + kMenuCellWidth);
+      const int32_t w = ElementW(PageElement(menu, 4, 1));
+      x = static_cast<float>(static_cast<int32_t>(static_cast<float>(cell - w) * 0.5f));
+    }
+    const float y = static_cast<float>(Get<int32_t>(menu + kMenuRowY + 4 * k));
+    if (k) Set<uint64_t>(menu + kMenuSlotEntry, 0);
+    CallHooked(kSetPosition, Regs{button}.S(0, x).S(1, y).S(2, 0.0f));
+    if (!k) Set<uint64_t>(menu + kMenuSlotEntry, 0);
+    AddChildOf(row, button);
+    if (!Offered(menu, 4, 0, n + k)) SetId(PageElement(menu, 4, 9), slot * 3 + kIdGrid + k);
+    if (k == 0) {
+      const int32_t cell = Get<int32_t>(menu + kMenuCellWidth);
+      CardWidth(menu, out, cell, static_cast<float>(cell));
+    }
+  }
+  return row;
+}
+
+// 0xc03e80: a card of the front page.
+uint64_t FrontCard(uint64_t menu, int32_t index, int32_t slot, uint64_t out) {
+  const uint64_t card = CardOf(menu, index);
+  const uint64_t size = Ptr(card + kCardSizes) ? Call0(0x945964, Regs{Ptr(card + kCardSizes), 0, 0}) : 0;
+  RequestPictures(menu, card, index);
+  uint64_t e = 0, a = 0, b = 0;
+  if (Get<uint8_t>(Ptr(menu + kMenuStore) + 0x333)) {
+    e = SlotComponent(menu, 0xe0, index, slot);  // component 18
+    SetId(PageElement(menu, 0x12, 0x23), slot + kIdExtra);
+    InfoId(menu, 0x12, index, slot, 0x2a, 0x31);
+    SetId(PageElement(menu, 0x12, 0x13), slot + kIdSecond);
+    b = PageElement(menu, 0x12, 7);
+    a = PageElement(menu, 0x12, 6);
+    const int32_t w = ElementW(PageElement(menu, 0x12, 1));
+    CardWidth(menu, out, w, static_cast<float>(w));
+  } else if (Get<int32_t>(card + kCardType) == 6) {
+    e = SlotComponent(menu, 0xf0, index, slot);  // component 20
+    SetId(PageElement(menu, 0x14, 0xe), slot + kIdPack);
+    const int32_t w = ElementW(PageElement(menu, 0x14, 1));
+    CardWidth(menu, out, w, static_cast<float>(w));
+    b = PageElement(menu, 0x14, 0xf);
+    a = PageElement(menu, 0x14, 0);
+  } else if (Get<int32_t>(card + kCardType) == 9) {
+    e = SlotComponent(menu, 0x110, index, slot);  // component 24
+    SetId(PageElement(menu, 0x18, 4), slot + kIdLink);
+    const int32_t w = ElementW(PageElement(menu, 0x18, 1));
+    CardWidth(menu, out, w, static_cast<float>(w));
+  } else if (!size || Get<int32_t>(size + 0x20) == 0) {
+    e = SlotComponent(menu, 0x78, index, slot);  // component 5
+    SetId(PageElement(menu, 5, 0x19), slot + kIdCard);
+    InfoId(menu, 5, index, slot, 0x22, 0x29);
+    BackColour(menu, 5, index);
+    b = PageElement(menu, 5, 8);
+    a = PageElement(menu, 5, 7);
+    const int32_t w = ElementW(PageElement(menu, 5, 1));
+    CardWidth(menu, out, w, static_cast<float>(w));
+  } else if (Get<int32_t>(size + 0x20) == 2) {
+    e = SlotComponent(menu, 0x88, index, slot);  // component 7
+    BackColour(menu, 7, index);
+    SetId(PageElement(menu, 7, 0x19), slot + kIdCard);
+    InfoId(menu, 7, index, slot, 0x20, 0x27);
+    b = PageElement(menu, 7, 8);
+    a = PageElement(menu, 7, 7);
+    const int32_t w = ElementW(PageElement(menu, 7, 1));
+    CardWidth(menu, out, w, static_cast<float>(w) * 0.5f);
+  }
+  const int32_t list_h = ListHeight(menu);
+  const int32_t head_h = ElementH(PageElement(menu, 3, 1));
+  const uint64_t banner = Banner(menu, index, card, Get<int32_t>(out), list_h - head_h);
+  if (banner) AddChildOf(e, banner);
+  if (size) SaleMarks(menu, size, a, b, index, slot);
+  return e;
+}
+
+// 0xc05c4c: a card of the kinds 0, 1, 2, 10, 11, 12 on a category page: component 11 for size class 3 (it takes
+// four slots: the scale is a quarter of its width), component 10 otherwise.
+uint64_t ItemCard(uint64_t menu, uint64_t card, int32_t index, int32_t slot, uint64_t out) {
+  uint64_t size = 0, e = 0, a = 0, b = 0;
+  bool plain = true, usual = true;
+  if (const uint64_t sizes = Ptr(card + kCardSizes)) {
+    size = Call0(0x945964, Regs{sizes, 1, Ptr(card + kCardGroupKey) != 0 ? 1u : 0u});
+    if (size) {
+      const int32_t cls = Get<int32_t>(size + 0x20);
+      if (cls == 3) {
+        usual = false;
+        e = SlotComponent(menu, 0xa8, index, slot);  // component 11
+        SetId(PageElement(menu, 0xb, 0x18), slot + kIdCard);
+        InfoId(menu, 0xb, index, slot, 0x1f, 0x26);
+        b = PageElement(menu, 0xb, 6);
+        a = PageElement(menu, 0xb, 5);
+        const int32_t w1 = ElementW(PageElement(menu, 0xb, 1));
+        const int32_t w = ElementW(PageElement(menu, 0xb, 3)) + w1;
+        CardWidth(menu, out, w, static_cast<float>(w) * 0.25f);
+      } else if (cls != 0) {
+        usual = false;
+      } else {
+        plain = false;
+      }
+    }
+  }
+  if (usual) {
+    e = SlotComponent(menu, 0xa0, index, slot);  // component 10
+    BackColour(menu, 10, index);
+    SetId(PageElement(menu, 10, 0x19), slot + kIdCard);
+    InfoId(menu, 10, index, slot, 0x22, 0x29);
+    b = PageElement(menu, 10, 7);
+    a = PageElement(menu, 10, 6);
+    const int32_t w1 = ElementW(PageElement(menu, 10, 1));
+    const int32_t w = ElementW(PageElement(menu, 10, 4)) + w1;
+    CardWidth(menu, out, w, static_cast<float>(w));
+    if (plain) return e;
+  }
+  SaleMarks(menu, size, a, b, index, slot);
+  return e;
+}
+
+// 0xc04558: a card of a category page, by the card's kind.
+uint64_t CategoryCard(uint64_t menu, int32_t index, int32_t slot, uint64_t out) {
+  const uint64_t card = CardOf(menu, index);
+  uint64_t e = 0;
+  const auto two_wide = [&](int page, int second) {
+    const int32_t w1 = ElementW(PageElement(menu, page, 1));
+    const int32_t w = ElementW(PageElement(menu, page, second)) + w1;
+    CardWidth(menu, out, w, static_cast<float>(w));
+  };
+  const auto sale = [&](int page, int el_b, int el_a) {
+    const uint64_t sizes = Ptr(card + kCardSizes);
+    const uint64_t size = sizes ? Call0(0x945964, Regs{sizes, 1, 0}) : 0;
+    if (!size) return;
+    const uint64_t b = PageElement(menu, page, el_b);
+    const uint64_t a = PageElement(menu, page, el_a);
+    SaleMarks(menu, size, a, b, index, slot);
+  };
+  switch (Get<int32_t>(card + kCardType)) {
+    case 0: case 1: case 2: case 10: case 11: case 12:
+      RequestPictures(menu, card, index);
+      e = ItemCard(menu, card, index, slot, out);
+      break;
+    case 3: case 4: case 5:
+      e = SlotComponent(menu, 0xd8, index, slot);  // component 17
+      SetId(PageElement(menu, 0x11, 0x30), slot + kIdInfo);
+      SetId(PageElement(menu, 0x11, 0x12), slot + kIdSecond);
+      SetId(PageElement(menu, 0x11, 0x22), slot + kIdExtra);
+      two_wide(0x11, 3);
+      sale(0x11, 6, 5);
+      break;
+    case 6:
+      e = SlotComponent(menu, 0xe8, index, slot);  // component 19
+      SetId(PageElement(menu, 0x13, 0xb), slot + kIdPack);
+      two_wide(0x13, 2);
+      sale(0x13, 0xc, 0);
+      break;
+    case 7:
+      e = SlotComponent(menu, 0xf8, index, slot);  // component 21
+      SetId(PageElement(menu, 0x15, 0xb), slot + kIdPlain);
+      two_wide(0x15, 2);
+      break;
+    case 8:
+      e = SlotComponent(menu, 0x100, index, slot);  // component 22
+      SetId(PageElement(menu, 0x16, 0xb), slot + kIdPlain);
+      two_wide(0x16, 2);
+      break;
+    case 9:
+      e = SlotComponent(menu, 0x108, index, slot);  // component 23
+      SetId(PageElement(menu, 0x17, 4), slot + kIdLink);
+      two_wide(0x17, 5);
+      break;
+    default:
+      break;
+  }
+  const int32_t list_h = ListHeight(menu);
+  const int32_t h13 = ElementH(PageElement(menu, 0, 0xd));
+  const int32_t h12 = ElementH(PageElement(menu, 0, 0xc));
+  const int32_t h18 = ElementH(PageElement(menu, 0, 0x12));
+  const uint64_t banner = Banner(menu, index, card, Get<int32_t>(out), h13 + list_h + h12 + h18);
+  if (banner) AddChildOf(e, banner);
+  return e;
+}
+
+// 0xc03de4 (method 53): the element for card `index` in pool slot `slot`.
+uint64_t Card(uint64_t menu, int32_t index, int32_t slot, uint64_t out) {
+  if (Ptr(menu + kMenuCards) != Ptr(menu + kMenuCardsMain)) return GridRow(menu, index, slot, out);
+  if (FrontPage(Ptr(menu + kMenuCategory))) return FrontCard(menu, index, slot, out);
+  return CategoryCard(menu, index, slot, out);
+}
+
+// 0xc03adc (method 51) and 0xc03bec (method 52): the blank element the list puts before the first card and after
+// the last one: component 25 / 26 on a category page, component 6 on the front page, nothing (width 1) for the grid.
+uint64_t BlankEnd(uint64_t menu, int32_t index, uint64_t out, bool last) {
+  uint64_t e = 0;
+  int32_t w = 1;
+  if (Ptr(menu + kMenuCards) == Ptr(menu + kMenuCardsMain)) {
+    const Regs regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index)};
+    if (FrontPage(Ptr(menu + kMenuCategory))) {
+      e = CallHookedAt(Ptr(Ptr(menu) + 0x80), regs).x0;
+      w = ElementW(PageElement(menu, 6, 1));
+    } else if (last) {
+      e = CallHookedAt(Ptr(Ptr(menu) + 0x120), regs).x0;
+      w = ElementW(PageElement(menu, 0x1a, 1));
+    } else {
+      e = CallHookedAt(Ptr(Ptr(menu) + 0x118), regs).x0;
+      w = ElementW(PageElement(menu, 0x19, 1));
+      w += ElementW(PageElement(menu, 0x19, 2));
+    }
+  }
+  Set<int32_t>(out, w);
+  return e;
+}
+
+// 0xc037d4 (method 44): a pool slot is given up: its queued pictures are released (0x12947b0) and its entry emptied.
+void ReleaseSlot(uint64_t menu, int32_t slot) {
+  const uint64_t manager = MenuManager();
+  const uint64_t entry = Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18;
+  const uint64_t end = Ptr(entry + 8);
+  for (uint64_t p = Ptr(entry); p != end; p += 8)
+    if (Ptr(p)) CallHooked(0x12947b0, Regs{manager, Ptr(p)});
+  Set<uint64_t>(entry + 8, Ptr(entry));
+}
+
+// 0xc06014 (method 54): a picture for an element: the loader's method +0x10 (a one-pointer object at 0x1ae2d40,
+// vtable from 0x1abd698), and the element noted in the entry of the slot being built, for ReleaseSlot.
+void LoadPicture(uint64_t menu, uint64_t kind, uint64_t element, uint64_t name, uint64_t group) {
+  uint64_t loader = Ptr(At(0x1ae2d40));
+  if (!loader) {
+    loader = Call0(kOperatorNew, Regs{8});
+    Ref<uint64_t>(At(0x1ae2d40)) = loader;
+    Set<uint64_t>(loader, Ptr(At(0x1abd698)) + 0x10);
+  }
+  CallHookedAt(Ptr(Ptr(loader) + 0x10), Regs{loader, kind & 0xffffffff, element, name, group & 0xffffffff});
+  if (const uint64_t entry = Ptr(menu + kMenuSlotEntry)) PushBack<uint64_t>(entry, element);
+}
+
+// ---- 0x8f6494 Press(store, id): a button of the store page was pressed ------------------------------------------------
+// The id says what was pressed: a base per kind of button plus the pool slot (see the id bases above). The source
+// has the presses that belong to cards and categories: a category button of the grid, a press on a card (buy it,
+// or say what it still needs), a card's "i" button (its information bubble), the filter tabs and the three fixed
+// category buttons. Every other id, and a press on a card of kind 10 (a script button) or 12 (a bundle), is left
+// to the game's own handler (Press returns false). Seen in runs store-press-game / store-press-src 2026-12-07:
+// id 0x1792 + slot is the "i" button, id 0x13a8 + slot the card.
+// ARC_SRC_STORE_PRESS: default on (with ARC_SRC_STORE); 0 the game's own for every press.
+bool g_press_source = true;
+
+constexpr Single kPopups{0x1ae0120, 0xd8, 0xbbfaf4};    // the store's popups and dialogs (+0x98 set while one is open)
+constexpr Single kInfoNote{0x1ae0750, 0x48, 0xeda0a0};  // told of every "i" press (0xedad74)
+constexpr uint64_t kGoToCategory = 0x8f92f0;           // (store, category): make it current, the page reloads (+0x32b)
+constexpr uint64_t kCategoryNoted = 0xd67504;          // (category name id): notes the category opened
+constexpr uint64_t kStoreCategories = 0x238;           // the store's list of categories (8 each)
+constexpr uint64_t kStoreFixed = 0x1f8;                // three fixed categories: ids 0xa954, 0xa955, 0xa956
+
+bool IdIn(int32_t lo, int32_t hi, int32_t id, int32_t& n) {  // 0x129581c
+  if (id < lo || id > hi) return false;
+  n = id - lo;
+  return true;
+}
+void Click() { CallHooked(0x72497c); }  // the press sound
+
+bool Press(uint64_t store, int32_t id) {
+  if (Get<uint8_t>(store + 0x32b) || Get<int32_t>(store + 0x31c)) return true;  // a reload is due, or busy
+  if (Ptr(store + 0x18) || (Ptr(store + 0x20) & 1)) return false;  // a handler set on the store takes the press
+  uint64_t open = 1;
+  if (!Ptr(store + 0x28) && !Ptr(Singleton(kPopups) + 0x98)) open = 0;
+  else if (id == kIdCard || id == 1) id = Get<int32_t>(store + 0x324);
+  const uint64_t menu = Ptr(store + kPageMenu);
+  int32_t n = 0;
+
+  if (IdIn(kIdGrid, 0xa9bd, id, n)) {  // a category of the grid: three ids per row
+    static const char kList[] = "categorylist";
+    n = static_cast<int32_t>(Call0(0xc034b4, Regs{menu, static_cast<uint32_t>(n)}));
+    const uint64_t table = Ptr(store + kFirstVisibles);
+    const uint64_t node = TreeFind(table + 8, Ptr(table + 0x18), Call0(0x13d3948, Regs{Addr(kList), 0xc}));
+    if (!node) return false;
+    n += Get<int32_t>(node + 0x28) * 3;
+    const uint64_t cat = Ptr(Ptr(store + kStoreCategories) + static_cast<uint64_t>(static_cast<uint32_t>(n)) * 8);
+    CallHooked(kGoToCategory, Regs{store, cat});
+    CallHooked(kCategoryNoted, Regs{Ptr(cat + kCatName)});
+    Click();
+    return true;
+  }
+
+  const auto card_of = [&]() -> uint64_t {  // the card in pool slot n (0xc0342c: slot -> place in the list)
+    n = static_cast<int32_t>(Call0(0xc0342c, Regs{menu, static_cast<uint32_t>(n)}));
+    return Call0(0x8f2f7c, Regs{store, static_cast<uint32_t>(n)});
+  };
+
+  // A press on the card itself: the routine for what it sells checks what it needs and costs, then starts the
+  // purchase or shows a dialog saying what is missing (0x8f4988 a character, 0x8f4f40 a consumable, 0x8f3864 a
+  // building or kind 11; each takes store, thing, popup open, early access, what is sold, the id pressed).
+  if (IdIn(kIdCard, 0x1790, id, n) || IdIn(kIdLink, 0x8a8a, id, n)) {
+    const uint64_t card = card_of();
+    const int32_t kind = Get<int32_t>(card + kCardType);
+    if (kind == 10 || kind == 12) return false;
+    const uint64_t building = Call0(0x94b1c8, Regs{card}), character = Call0(0x94b270, Regs{card}),
+                   consumable = Call0(0x94b2e0, Regs{card}), other = Call0(0x94b39c, Regs{card});
+    const uint64_t sold = Ptr(card + kCardSold);
+    const uint64_t early = Call0(0x94b6cc, Regs{card}) & 1;
+    const uint64_t pressed = static_cast<uint32_t>(id);
+    if (building) CallHooked(0x8f3864, Regs{store, building + 0x68, open, early, sold, pressed});
+    if (consumable) CallHooked(0x8f4f40, Regs{store, consumable, open, early, sold, pressed});
+    if (character) CallHooked(0x8f4988, Regs{store, character, open, early, sold, pressed});
+    if (other) CallHooked(0x8f3864, Regs{store, other, open, early, sold, pressed});
+    return true;
+  }
+
+  // A card's "i" button: its information bubble, one routine per kind of thing sold. Each fills the popups'
+  // record (+0x78: the thing in a field of its own, +0x30 the card's group, +0x4e premium) and shows it (0xbc1ef0).
+  if (IdIn(kIdInfo, 0x1b7a, id, n) || IdIn(kIdInfoOffered, 0x1f63, id, n)) {
+    const uint64_t card = card_of();
+    const uint64_t anchor = Ptr(card + 0xf8);  // the card's +0xf8, handed on as it is
+    CallHooked(0xedad74, Regs{Singleton(kInfoNote), Ptr(At(0x1abce60))});
+    const int32_t kind = Get<int32_t>(card + kCardType);
+    // (popups, thing, +0xf8 of the card, whether the card is in the first half of the page, premium, its group)
+    const auto info = [&](uint64_t fn, uint64_t thing, bool premium, bool five) {
+      const uint64_t popups = Singleton(kPopups);
+      const uint64_t half = Call0(0xc03360, Regs{menu, static_cast<uint32_t>(n)}) & 1;
+      const uint64_t group = Get<uint8_t>(card + kCardTaken) ? Ptr(card + kCardGroupKey) : 0;
+      if (five) CallHooked(fn, Regs{popups, thing, anchor, half, group});
+      else CallHooked(fn, Regs{popups, thing, anchor, half, premium ? 1u : 0u, group});
+    };
+    if (const uint64_t building = Call0(0x94b1c8, Regs{card})) {
+      info(0xbc22d0, building, kind == 3, false);
+    } else if (const uint64_t character = Call0(0x94b270, Regs{card})) {
+      info(0xbc2390, character, kind == 4, false);
+    } else if (const uint64_t consumable = Call0(0x94b2e0, Regs{card})) {
+      info(0xbc2330, consumable, kind == 5, false);
+    } else if (const uint64_t script = Call0(0x94b448, Regs{card})) {
+      info(0xbc23f0, script, false, true);
+    } else if (const uint64_t other = Call0(0x94b39c, Regs{card})) {
+      info(0xbc244c, other, false, false);
+    }
+    Click();
+    return true;
+  }
+
+  if (IdIn(0xaa23, 0xaa26, id, n) || IdIn(0xaa27, 0xaa2a, id, n)) {  // a filter tab of the page
+    Click();
+    const uint64_t cat = Ptr(store + kCurrent);
+    if (static_cast<uint32_t>(n) == Get<uint32_t>(cat + kCatFilter)) return true;
+    Set<uint32_t>(cat + kCatFilter, static_cast<uint32_t>(n));
+    Set<int32_t>(cat + kCatFocus, -1);
+    SetStart(store, -1, n, 0);
+    CallHooked(kGoToCategory, Regs{store, Ptr(store + kCurrent)});
+    return true;
+  }
+
+  if (id >= 0xa954 && id <= 0xa956) {  // the three fixed category buttons
+    if (const uint64_t cat = Ptr(store + kStoreFixed + 8 * static_cast<uint64_t>(id - 0xa954))) {
+      CallHooked(kCategoryNoted, Regs{Ptr(cat + kCatName)});
+      CallHooked(kGoToCategory, Regs{store, cat});
+    }
+    Click();
+    return true;
+  }
+  return false;
+}
+
+void PressAt(Hooked& h, uint64_t store) {
+  const int32_t id = static_cast<int32_t>(h.X(1));
+  const bool by_source = g_press_source && Press(store, id);
+  if (!by_source) h.Original();
+  if (!g_log) return;
+  Log("[store-src] Press id %d (%s)\n", id, by_source ? "source" : "game");
+  LogStore("Press", store, static_cast<uint64_t>(static_cast<uint32_t>(id)));
+}
+void PressHook(Hooked& h) { PressAt(h, h.X(0)); }
+void PressViewHook(Hooked& h) { PressAt(h, h.X(0) - 8); }  // 0x8fa718: the store seen as its press listener
+
+// Each of these methods exists twice in the game: the menu's own (x0 the menu) and a copy in the table the list
+// calls through (x0 the menu + 0x2d0, or + 0x2d8 for the picture loader). The list uses the second set; both are
+// hooked and run the same source.
+constexpr uint64_t kListView = 0x2d0;
+
+// What the game or the source made for one card, as a line that is the same for both.
+void CardBuilt(Hooked& h, uint64_t menu) {
+  const uint64_t out = h.X(3);
+  const int32_t index = static_cast<int32_t>(h.X(1)), slot = static_cast<int32_t>(h.X(2));
+  const uint64_t block = Ptr(menu + kMenuBlock);
+  const uint64_t from = block ? Ptr(block + 8) : 0;
+  if (g_cards_source) h.SetX(0, Card(menu, index, slot, out));
+  else h.Original();
+  if (!g_log || !block) return;
+  const uint64_t to = Ptr(block + 8), e = h.X(0);
+  const char* what = Ptr(menu + kMenuCards) != Ptr(menu + kMenuCardsMain) ? "grid row"
+                     : FrontPage(Ptr(menu + kMenuCategory)) ? "front card" : "card";
+  Log("[store-src] Card %s: index %d slot %d width %d scale %.2f at %lld, %llu bytes, hash %016llx\n", what, index, slot,
+      Get<int32_t>(out), Get<float>(Ptr(menu + kMenuCards) + kCsScale),
+      e ? static_cast<long long>(e - from) : -1LL, static_cast<unsigned long long>(to - from),
+      static_cast<unsigned long long>(to >= from ? HashBuilt(from, to, nullptr) : 0));
+}
+void CardHook(Hooked& h) { CardBuilt(h, h.X(0)); }
+void CardListHook(Hooked& h) { CardBuilt(h, h.X(0) - kListView); }  // 0xc04e88
+
+void BlankAt(Hooked& h, uint64_t menu, bool last) {
+  if (g_cards_source) h.SetX(0, BlankEnd(menu, static_cast<int32_t>(h.X(1)), h.X(3), last));
+  else h.Original();
+  if (g_log)
+    Log("[store-src] Blank %s: width %d, element %d\n", last ? "last" : "first", Get<int32_t>(h.X(3)), h.X(0) ? 1 : 0);
+}
+void BlankFirstHook(Hooked& h) { BlankAt(h, h.X(0), false); }
+void BlankFirstListHook(Hooked& h) { BlankAt(h, h.X(0) - kListView, false); }  // 0xc03be4
+void BlankLastHook(Hooked& h) { BlankAt(h, h.X(0), true); }
+void BlankLastListHook(Hooked& h) { BlankAt(h, h.X(0) - kListView, true); }  // 0xc03cac
+
+void ReleaseSlotAt(Hooked& h, uint64_t menu) {
+  if (g_log) Log("[store-src] ReleaseSlot %d\n", static_cast<int>(h.X(1)));
+  if (g_cards_source) ReleaseSlot(menu, static_cast<int32_t>(h.X(1)));
+  else h.Original();
+}
+void ReleaseSlotHook(Hooked& h) { ReleaseSlotAt(h, h.X(0)); }
+void ReleaseSlotListHook(Hooked& h) { ReleaseSlotAt(h, h.X(0) - kListView); }  // 0xc0387c
+
+void LoadPictureAt(Hooked& h, uint64_t menu) {
+  if (g_cards_source) LoadPicture(menu, h.X(1), h.X(2), h.X(3), h.X(4));
+  else h.Original();
+}
+void LoadPictureHook(Hooked& h) { LoadPictureAt(h, h.X(0)); }
+void LoadPictureListHook(Hooked& h) { LoadPictureAt(h, h.X(0) - 0x2d8); }  // 0xc06138
+
+// Methods 37 to 43 and 46 to 50: what the list and the store read from the menu. Each entry: the menu's own
+// routine and the list's copy of it.
+struct MenuValue {
+  uint64_t own, list;
+  int what;
+};
+constexpr MenuValue kMenuValues[] = {
+    {0xc062e0, 0xc062f0, 0},   // byte +0x381
+    {0xc062e8, 0xc062f8, 1},   // int +0x374
+    {0xc03560, 0xc03578, 2},   // cards in the list, 0 with no card state
+    {0xc03590, 0xc035ec, 3},   // the first card on screen
+    {0xc03644, 0xc0365c, 4},   // slots on screen, 4 with no card state
+    {0xc03740, 0xc0374c, 5},   // the last card that can be first
+    {0xc03758, 0xc03798, 6},   // whether the card's row mark is set (always on the grid)
+    {0xc03940, 0xc03958, 7},   // the list element
+    {0xc03970, 0xc03988, 8},   // the order ints
+    {0xc039a0, 0xc039b8, 9},   // the cards per slot
+    {0xc039d0, 0xc039e8, 10},  // the slot buffers
+    {0xc03a00, 0xc03a0c, 11},  // bytes per card
+};
+void MenuValueHook(Hooked& h) {
+  if (!g_cards_source) {
+    h.Original();
+    return;
+  }
+  const uint64_t target = h.Target() - Base();
+  uint64_t menu = h.X(0);
+  int what = -1;
+  for (const MenuValue& m : kMenuValues) {
+    if (m.own == target) what = m.what;
+    if (m.list == target) what = m.what, menu -= kListView;
+  }
+  const uint64_t cards = Ptr(menu + kMenuCards), store = Ptr(menu + kMenuStore);
+  uint64_t v = 0;
+  switch (what) {
+    case 0: v = Get<uint8_t>(menu + kMenuFlag381); break;
+    case 1: v = Get<uint32_t>(menu + 0x374); break;
+    case 2: v = cards ? Get<uint32_t>(cards + kCsCount) : 0; break;
+    case 3: {  // the category's own start on a card page, else the grid's; 0 when the store has neither
+      uint64_t at = 0;
+      if (cards == Ptr(menu + kMenuCardsMain) && Call0(0x8f245c, Regs{store})) at = Call0(0x8f245c, Regs{store});
+      else if (Call0(0x8f9240, Regs{store})) at = Call0(0x8f9240, Regs{store});
+      v = at ? Get<uint32_t>(at) : 0;
+      break;
+    }
+    case 4: v = cards ? Get<uint32_t>(cards + kCsPerPage) : 4; break;
+    case 5: v = Get<uint32_t>(cards + kCsLastStart); break;
+    case 6:
+      v = cards == Ptr(menu + kMenuCardsMain)
+              ? (Get<uint8_t>(CardOf(menu, static_cast<int32_t>(h.X(1))) + kCardRowMark) != 0) : 1;
+      break;
+    case 7: v = cards ? Ptr(cards + kCsList) : 0; break;
+    case 8: v = cards ? Ptr(cards + kCsOrder) : 0; break;
+    case 9: v = cards ? Ptr(cards + kCsCards) : 0; break;
+    case 10: v = cards ? Ptr(cards + kCsBuffers) : 0; break;
+    case 11: v = Get<uint32_t>(cards + kCsCardBytes); break;
+    default:
+      h.Original();
+      return;
+  }
+  h.SetX(0, v);
+}
+
+void InstallCardHooks() {
+  // Test lever ARC_TEST_STORE_CARD_HOOKS=MASK: which groups of hooks are put in (1 blanks, 2 release, 4 pictures,
+  // 8 the values); all without it.
+  const long mask = SettingLong("ARC_TEST_STORE_CARD_HOOKS", 15);
+  Hook(0xc03de4, CardHook);
+  Hook(0xc04e88, CardListHook);
+  if (mask & 1) {
+    Hook(0xc03adc, BlankFirstHook);
+    Hook(0xc03be4, BlankFirstListHook);
+    Hook(0xc03bec, BlankLastHook);
+    Hook(0xc03cac, BlankLastListHook);
+  }
+  if (mask & 2) {
+    Hook(0xc037d4, ReleaseSlotHook);
+    Hook(0xc0387c, ReleaseSlotListHook);
+  }
+  if (!g_cards_source) return;
+  if (mask & 4) {
+    Hook(0xc06014, LoadPictureHook);
+    Hook(0xc06138, LoadPictureListHook);
+  }
+  if (mask & 8) {
+    for (const MenuValue& m : kMenuValues) {
+      Hook(m.own, MenuValueHook);
+      Hook(m.list, MenuValueHook);
+    }
+  }
+}
+
 }  // namespace
 
 namespace detail {
@@ -2623,6 +3291,11 @@ void InstallStoreSource() {
   Hook(0xc00400, OpenPageHook);
   Hook(0xc0132c, SizeHook);
   Hook(0x97afb0, ParseItemHook);
+  g_cards_source = g_source && !SettingOff("ARC_SRC_STORE_CARDS");
+  InstallCardHooks();
+  g_press_source = g_source && !SettingOff("ARC_SRC_STORE_PRESS");
+  Hook(0x8f6494, PressHook);
+  Hook(0x8fa718, PressViewHook);
 }
 
 }  // namespace detail

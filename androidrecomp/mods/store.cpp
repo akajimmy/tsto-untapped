@@ -295,7 +295,7 @@ void StoreBuildHook(Hooked& h) {
 // remaking them as file pictures corrupted the heap (runs ssb1 to ssb3). ARC_STORE_SORT_BUTTON=0 turns it off.
 void StoreMenuBuildHook(Hooked& h) {
   const uint64_t menu = h.X(0);
-  h.Original();
+  detail::StoreBuildSource(h);  // the build from source (store_src.cpp), or the game's own with ARC_SRC_STORE=0
   g_sort_button = 0;
   static const bool on = !SettingOff("ARC_STORE_SORT_BUTTON");
   if (!on) return;

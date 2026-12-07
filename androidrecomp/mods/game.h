@@ -98,6 +98,10 @@ inline Result Call(uint64_t offset, const Regs& regs = Regs()) { return CallAt(B
 // source that stands in for a game routine and makes the calls that routine made. Inside a hook only.
 Result CallHooked(uint64_t offset, const Regs& regs = Regs());
 Result CallHookedAt(uint64_t address, const Regs& regs = Regs());  // the same for an absolute address (a method)
+// CallHooked for a function with more than eight integer arguments: the ninth and later go on the stack, 8 bytes each
+// from [sp]. Inside a hook only (ok is false otherwise). The callee's stack is put 0x100 bytes below the hooked call's
+// own stack pointer, which nothing uses while host code runs.
+Result CallHookedStack(uint64_t offset, const Regs& regs, std::initializer_list<uint64_t> stack);
 
 // ---- hooks ----------------------------------------------------------------------------------------------------------
 

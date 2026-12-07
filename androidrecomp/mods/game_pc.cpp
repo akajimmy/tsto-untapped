@@ -118,6 +118,21 @@ Result CallHookedAt(uint64_t address, const Regs& regs) {
   return out;
 }
 
+Result CallHookedStack(uint64_t offset, const Regs& regs, std::initializer_list<uint64_t> stack) {
+  Result out;
+  Arm64Ctx* const c = t_current;
+  if (!c || stack.size() > 24) return out;
+  Arm64Ctx t = *c;
+  pc::FillRegs(&t, regs);
+  t.sp = (c->sp - 0x100) & ~static_cast<uint64_t>(15);
+  uint64_t* slot = reinterpret_cast<uint64_t*>(t.sp);
+  for (uint64_t v : stack) *slot++ = v;
+  Dispatch(&t, g_base + offset);
+  pc::TakeResult(&t, &out);
+  out.ok = true;
+  return out;
+}
+
 void Hooked::Original() { arc_call_original(Ctx(impl_), target_); }
 
 void Hook(uint64_t offset, HookFn fn) {

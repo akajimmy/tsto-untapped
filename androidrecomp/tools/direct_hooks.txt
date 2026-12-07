@@ -8,6 +8,10 @@
 0x11dac8c  # building visibility check by distance (called from 0x11410a8): mods\camera.cpp BuildingCullHook (log)
 0x143d298  # runtime art atlas page creation (called from 0xd7e3d8, one per size class): mods\camera.cpp AtlasPageHook
 0xc00400   # CustomStoreMenus page-open (called from show_category 0x8f1238): readable rewrite in mods\store_src.cpp (pilot)
+0x8efc14   # store open (1 direct jump, from 0x97844c): mods\store_src.cpp OpenHook
+0x8f01b8   # store reload (12 direct calls): mods\store_src.cpp ReloadHook
+0x8f0aac   # store select category (5 direct calls): mods\store_src.cpp SelectHook
+0x8f0d28   # store show category, the tab switch (4 direct calls): mods\store_src.cpp ShowHook
 0x12ac160  # floating text over the town (14 direct calls): mods\landing_src.cpp FloatingShowHook, check mode only
 0x129dc34  # HUD: an element flies to a counter (4 direct calls): mods\landing_src.cpp HudFlyToHook, check mode only
 0x129e088  # HUD: an element flies to a listed counter (4 direct calls): mods\landing_src.cpp HudFlyToListedHook, check mode only

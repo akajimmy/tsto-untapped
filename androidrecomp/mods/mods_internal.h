@@ -85,7 +85,11 @@ void InstallDsa();
 // logged with its owner's name; quiet = a dry run, not logged. Used once, by the next resolve.
 void RewardOwnerNote(uint64_t owner, bool quiet);
 void InstallStore();
-void InstallStoreSource();  // store_src.cpp: readable rewrites of the game's own store code (ARC_SRC_STORE=1)
+// store_src.cpp (2026-12-07): the store's flow from readable source (open, reload, select, show category, page open,
+// size, build). ARC_SRC_STORE: default on, 0 the game's own; ARC_SRC_STORE_LOG=1 logs the state after each.
+void InstallStoreSource();
+// The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
+bool StoreBuildSource(game::Hooked& h);
 void InstallCamera();
 void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).

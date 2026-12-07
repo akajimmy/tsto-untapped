@@ -1146,6 +1146,15 @@ constexpr uint64_t kCardType = 0x90, kCardThing = 0x98, kCardSize = 0x100, kCard
 constexpr Single kRecommendLists{0x1ae4528, 0x300, 0x99399c};
 
 int32_t CardType(uint64_t card) { return Get<int32_t>(card + kCardType); }
+
+// How often each helper met each card type (0 to 12, 13 = anything else): logged so a run shows which branches
+// of the helpers' type switches really ran.
+enum { kHelpCanBuy, kHelpVisible, kHelpFilter1, kHelpFilter2, kHelpPopularity, kHelpCount };
+long g_helper_types[kHelpCount][14] = {};
+void Met(int helper, uint64_t card) {
+  const int32_t type = CardType(card);
+  ++g_helper_types[helper][type >= 0 && type < 13 ? type : 13];
+}
 uint64_t CardThing(uint64_t card) { return Ptr(card + kCardThing); }
 
 // The held thing of a type 3, 4 or 5 card when it is of the wanted sort, else 0 (the game then reads through 0).
@@ -1157,6 +1166,7 @@ uint64_t HeldThingOrNone(uint64_t card, int32_t sort) { return Ptr(CardThing(car
 
 // 0x94b4cc: can the player buy it? The answer is in bit 0.
 uint64_t CanBuy(uint64_t card) {
+  Met(kHelpCanBuy, card);
   const uint64_t thing = CardThing(card);
   switch (CardType(card)) {
     case 1: case 2: case 9: return CallHookedAt(Method(thing, 0x58), Regs{thing}).x0;
@@ -1212,6 +1222,7 @@ bool Visible(uint64_t card) {
     Singleton(kRequirements);
     if (!CallBool(0xf88064, Regs{needs})) return false;
   }
+  Met(kHelpVisible, card);
   const uint64_t thing = CardThing(card);
   switch (CardType(card)) {
     case 0: case 1: case 2: case 9: return (CallHookedAt(Method(thing, 0x60), Regs{thing}).x0 & 1) != 0;
@@ -1225,6 +1236,7 @@ bool Visible(uint64_t card) {
 // 0x94e34c: filter 2. The card's requirement group (0xf8839c of its requirement) is the one the town is on
 // (0x110e0f0() +0xe8); cards without one count as group 0.
 bool PassesFilter2(uint64_t card) {
+  Met(kHelpFilter2, card);
   const uint64_t requirements = Singleton(kRequirements);
   const uint64_t thing = CardThing(card);
   const auto Group = [&](uint64_t requirement) {
@@ -1247,6 +1259,7 @@ bool PassesFilter2(uint64_t card) {
 
 // 0x94e49c: filter 1. The thing's record (per type) has a non-zero int at +8.
 bool PassesFilter1(uint64_t card) {
+  Met(kHelpFilter1, card);
   const uint64_t thing = CardThing(card);
   uint64_t record = 0;
   switch (CardType(card)) {
@@ -1264,6 +1277,7 @@ bool PassesFilter1(uint64_t card) {
 
 // 0x94df3c: how popular the card's thing is (0xf3e8c4), 0 for the types that have none.
 int32_t Popularity(uint64_t card) {
+  Met(kHelpPopularity, card);
   switch (CardType(card)) {
     case 0: case 1: case 2: case 9: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{CardThing(card)}).x0);
     case 3: return static_cast<int32_t>(CallHooked(0xf3e8c4, Regs{HeldThingOrNone(card, 1)}).x0);
@@ -1824,6 +1838,77 @@ void ParseItemHook(Hooked& h) {
   if (g_log) LogItem(item, el, apply, all, result);
 }
 
+// Why a card is "new" (state 2 or 3): the game keeps a list of things first seen in the last 7 days (singleton
+// 0x1ae47f8: a tree at +0x10, root +0x20; a node has right +0, left +8, key id +0x20 and sort +0x24, the time it
+// was added +0x28, two flags +0x30 and +0x31). 0xf3fb30 adds a thing with the time of that moment, and the card
+// makers ask 0xf3f8dc / 0xf3faec. On the front page this logs the list's size, the things added in the last ten
+// minutes (id.sort:age in seconds) and each card's thing and state, so a run with a card in another state shows
+// whether the list differed. The line holds ages, so it is left out when two runs are compared.
+void WalkNewList(uint64_t node, int64_t now, int depth, int& count, std::string& recent) {
+  if (!node || depth > 64 || count > 100000) return;
+  WalkNewList(Ptr(node + 8), now, depth + 1, count, recent);
+  ++count;
+  const int64_t age = now - Get<int64_t>(node + 0x28);
+  if (age < 600) {
+    char one[64];
+    std::snprintf(one, sizeof one, " %u.%d:%lld/%x%x", Get<uint32_t>(node + 0x20), Get<int32_t>(node + 0x24),
+                  static_cast<long long>(age), Get<uint8_t>(node + 0x30), Get<uint8_t>(node + 0x31));
+    recent += one;
+  }
+  WalkNewList(Ptr(node), now, depth + 1, count, recent);
+}
+
+// A thing's place on the list: seconds since it was added and its two flags as one number (age * 100 + flags), or
+// -1 when it is not there.
+int64_t NewListAge(uint64_t node, uint32_t id, int32_t sort, int64_t now, int depth) {
+  if (!node || depth > 64) return -1;
+  if (Get<uint32_t>(node + 0x20) == id && Get<int32_t>(node + 0x24) == sort)
+    return (now - Get<int64_t>(node + 0x28)) * 100 + Get<uint8_t>(node + 0x30) * 10 + Get<uint8_t>(node + 0x31);
+  const int64_t left = NewListAge(Ptr(node + 8), id, sort, now, depth + 1);
+  return left >= 0 ? left : NewListAge(Ptr(node), id, sort, now, depth + 1);
+}
+
+void LogNewList(uint64_t cat) {
+  if (!FrontPage(cat)) return;
+  const uint64_t list = Ptr(At(0x1ae47f8));
+  const uint64_t clock = CallHooked(0xdf9c44, Regs{}).x0;
+  const int64_t now = static_cast<int64_t>(CallHookedAt(Method(clock, 0x108), Regs{clock, 1}).x0);
+  int count = 0;
+  std::string recent, cards;
+  if (list) WalkNewList(Ptr(list + 0x20), now, 0, count, recent);
+  for (uint64_t p = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8); p && p < e; p += 8) {
+    const uint64_t card = Ptr(p);
+    const int32_t type = CardType(card);
+    const uint64_t thing = CardThing(card);
+    char one[96];
+    if (type >= 0 && type <= 2 && thing) {
+      const uint32_t id = Get<uint32_t>(thing + 0x48);
+      const int32_t sort = static_cast<int32_t>(CallHookedAt(Method(thing, 0x48), Regs{thing}).x0);
+      const int64_t age = list ? NewListAge(Ptr(list + 0x20), id, sort, now, 0) : -1;
+      // id.sort=state, then (seconds on the list / the two flags), or (-) when not on it
+      if (age >= 0)
+        std::snprintf(one, sizeof one, " t%d %u.%d=%d(%llds/%02lld)", type, id, sort, Get<int32_t>(card + kCardState),
+                      static_cast<long long>(age / 100), static_cast<long long>(age % 100));
+      else std::snprintf(one, sizeof one, " t%d %u.%d=%d(-)", type, id, sort, Get<int32_t>(card + kCardState));
+    } else std::snprintf(one, sizeof one, " t%d =%d", type, Get<int32_t>(card + kCardState));
+    cards += one;
+  }
+  Log("[store-src] %s NewList: %d things, added in the last 600 s:%s; front page cards:%s\n",
+      g_source ? "src" : "game", count, recent.empty() ? " none" : recent.c_str(), cards.c_str());
+}
+
+void LogHelperTypes() {
+  if (!g_source || !g_helpers_source) return;
+  static const char* const kNames[kHelpCount] = {"canbuy", "visible", "filter1", "filter2", "popularity"};
+  std::string all;
+  for (int h = 0; h < kHelpCount; ++h) {
+    all += std::string(" ") + kNames[h] + ":";
+    for (int t = 0; t < 14; ++t)
+      if (g_helper_types[h][t]) all += " " + std::to_string(t) + "x" + std::to_string(g_helper_types[h][t]);
+  }
+  Log("[store-src] src HelperTypes (type x times, so far):%s\n", all.c_str());
+}
+
 // The display list after the builder, before store.cpp sorts or filters it: each card as its place in the category's
 // own card list (-1: not one of them), so two runs compare without addresses.
 void LogDisplay(uint64_t cat, int32_t per_page) {
@@ -1863,6 +1948,8 @@ void LogDisplay(uint64_t cat, int32_t per_page) {
       first.c_str(), static_cast<unsigned long long>(marks), detail.c_str(), Get<int32_t>(cat + kCatFocus),
       Get<int32_t>(cat + kCatFilter), Get<int32_t>(cat + kCatKind), Get<uint8_t>(cat + kCatSorted),
       Get<uint8_t>(cat + kCatRecFirst), Ptr(cat + kCatOrder) ? 1 : 0);
+  LogNewList(cat);
+  LogHelperTypes();
 }
 
 // TEST ONLY (ARC_TEST_STORE_DISPLAY): category fields set just before the display builder runs and put back after

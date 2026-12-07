@@ -92,6 +92,10 @@ void InstallStoreSource();
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreDisplaySource(game::Hooked& h);
+// store_layout_src.cpp: the store screen's layout 0xb65ca4 from source (ARC_SRC_STORE_LAYOUT=0 the game's own),
+// and a log of what a layout made (the block's hash and one line per element), the same for both.
+void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2);
+void LogStoreLayout(const char* mode, uint64_t menu);
 void InstallCamera();
 void InstallIndicators();
 // indicators_src.cpp: the game's indicator step 0x12a10f4 from readable source (the default; ARC_SRC_INDICATORS=0 the game's own, check both).

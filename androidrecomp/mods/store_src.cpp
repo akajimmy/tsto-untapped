@@ -724,8 +724,13 @@ constexpr int kHelp = 0x23, kGear = 0x26, kCamera = 0x29, kClose = 0x2c;  // mai
 
 // The build itself reads only menu and arg, but leaves x2 as its caller set it for the layout, which reads three
 // (menu, arg, x2: kept in x21 and passed on to the name-list loader 0x1283c78). Passing two crashed the layout.
+bool g_layout_source = true;  // ARC_SRC_STORE_LAYOUT (default on; 0 the game's own layout 0xb65ca4)
+bool g_layout_log = false;    // ARC_SRC_STORE_LOG=1: what the layout made, logged before anything else is added
+
 void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
-  CallHooked(0xb65ca4, Regs{menu, arg, x2});
+  if (g_layout_source) detail::StoreLayoutSource(menu, arg, x2);  // store_layout_src.cpp
+  else CallHooked(0xb65ca4, Regs{menu, arg, x2});
+  if (g_layout_log) detail::LogStoreLayout("src", menu);
   Set<uint64_t>(menu + 0x330, 0);
   FreeCardTable(menu + 0x338);
   FreeCardTable(menu + 0x340);
@@ -1506,6 +1511,8 @@ bool StoreBuildSource(Hooked& h) {
 void InstallStoreSource() {
   g_source = !SettingOff("ARC_SRC_STORE") && !SettingIs("ARC_SRC_STORE", 'g');
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
+  g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");
+  g_layout_log = g_log;
   Log("[store-src] store flow: %s%s\n", g_source ? "from source" : "the game's own",
       g_log ? ", state logged after each call" : "");
   if (!g_source && !g_log) return;

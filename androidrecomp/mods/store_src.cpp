@@ -2961,9 +2961,10 @@ void LoadPicture(uint64_t menu, uint64_t kind, uint64_t element, uint64_t name, 
 // ---- 0x8f6494 Press(store, id): a button of the store page was pressed ------------------------------------------------
 // The id says what was pressed: a base per kind of button plus the pool slot (see the id bases above). The source
 // has the presses that belong to cards and categories: a category button of the grid, a press on a card (buy it,
-// or say what it still needs), a card's "i" button (its information bubble), the filter tabs and the three fixed
-// category buttons. Every other id, and a press on a card of kind 10 (a script button) or 12 (a bundle), is left
-// to the game's own handler (Press returns false). Seen in runs store-press-game / store-press-src 2026-12-07:
+// or say what it still needs; a bundle opens its own screen), a card's "i" button (its information bubble), a
+// currency pack, the plain cards (a character collection, a cutscene), the filter tabs and the three fixed
+// category buttons. Every other id, and a press on a card of kind 10 (a script button), is left to the game's own
+// handler (Press returns false). Seen in runs store-press-game / store-press-src 2026-12-07:
 // id 0x1792 + slot is the "i" button, id 0x13a8 + slot the card.
 // ARC_SRC_STORE_PRESS: default on (with ARC_SRC_STORE); 0 the game's own for every press.
 bool g_press_source = true;
@@ -2974,6 +2975,12 @@ constexpr uint64_t kGoToCategory = 0x8f92f0;           // (store, category): mak
 constexpr uint64_t kCategoryNoted = 0xd67504;          // (category name id): notes the category opened
 constexpr uint64_t kStoreCategories = 0x238;           // the store's list of categories (8 each)
 constexpr uint64_t kStoreFixed = 0x1f8;                // three fixed categories: ids 0xa954, 0xa955, 0xa956
+constexpr Single kBundleScreens{0x1ae35b8, 0x138, 0xf5a91c};  // shows a bundle's own screen (0xf5b8fc)
+constexpr Single kScreenQueue{0x1ae0208, 0x28, 0x1261fa4};    // queued screen requests (0x1262048 adds, 0x1262210 runs)
+constexpr Single kInventory{0x1ae10e8, 0x38, 0xfb8874};       // the player's stored things
+constexpr uint64_t kRunScript = 0xf78110;             // (scripts, script, 0, args vector, 0, 1, 0, 0)
+constexpr uint64_t kCalloc = 0x19be040;                // calloc (import stub)
+constexpr uint64_t kDeleteArray = 0x19bdd50;           // operator delete[] (import stub)
 
 bool IdIn(int32_t lo, int32_t hi, int32_t id, int32_t& n) {  // 0x129581c
   if (id < lo || id > hi) return false;
@@ -3015,17 +3022,220 @@ bool Press(uint64_t store, int32_t id) {
   // building or kind 11; each takes store, thing, popup open, early access, what is sold, the id pressed).
   if (IdIn(kIdCard, 0x1790, id, n) || IdIn(kIdLink, 0x8a8a, id, n)) {
     const uint64_t card = card_of();
-    const int32_t kind = Get<int32_t>(card + kCardType);
-    if (kind == 10 || kind == 12) return false;
+    if (Call0(0x94b448, Regs{card})) return false;  // kind 10, a script button: the game's own handler
     const uint64_t building = Call0(0x94b1c8, Regs{card}), character = Call0(0x94b270, Regs{card}),
                    consumable = Call0(0x94b2e0, Regs{card}), other = Call0(0x94b39c, Regs{card});
     const uint64_t sold = Ptr(card + kCardSold);
+    const uint64_t bundle = Call0(0x94b3b8, Regs{card});  // kind 12: its building and consumable are not bought alone
     const uint64_t early = Call0(0x94b6cc, Regs{card}) & 1;
     const uint64_t pressed = static_cast<uint32_t>(id);
-    if (building) CallHooked(0x8f3864, Regs{store, building + 0x68, open, early, sold, pressed});
-    if (consumable) CallHooked(0x8f4f40, Regs{store, consumable, open, early, sold, pressed});
+    if (building && !bundle) CallHooked(0x8f3864, Regs{store, building + 0x68, open, early, sold, pressed});
+    if (consumable && !bundle) CallHooked(0x8f4f40, Regs{store, consumable, open, early, sold, pressed});
     if (character) CallHooked(0x8f4988, Regs{store, character, open, early, sold, pressed});
     if (other) CallHooked(0x8f3864, Regs{store, other, open, early, sold, pressed});
+    if (bundle) {  // the bundle's own screen: (bundle screens, a key {vtable, the bundle's +0x28}, 0, -1)
+      Click();
+      uint64_t key[2] = {At(0x19ebd38), Ptr(bundle + 0x28)};
+      CallHooked(0xf5b8fc, Regs{Singleton(kBundleScreens), Addr(key), 0, 0xffffffffu});
+    }
+    return true;
+  }
+
+  // A currency pack (kind 6): the purchase is started with the pack's product (+0x38) and two callbacks that
+  // carry the page's first-visible number (the current category's, or the category list's on the grid).
+  if (IdIn(kIdPack, 0x4eb4, id, n)) {
+    const uint64_t shop = Singleton(kRecommend);
+    if (!CallBool(0xd90364, Regs{shop})) return true;
+    const uint64_t pack = Call0(0x94b3f4, Regs{card_of()});
+    const uint64_t table = Ptr(store + kFirstVisibles);
+    uint64_t node = 0;
+    if (Get<uint8_t>(store + 0x328)) {
+      static const char kList[] = "categorylist";
+      node = TreeFind(table + 8, Ptr(table + 0x18), Call0(0x13d3948, Regs{Addr(kList), 0xc}));
+    } else if (const uint64_t cat = Ptr(store + kCurrent)) {
+      node = TreeFind(table + 8, Ptr(table + 0x18), Ptr(cat + kCatName));
+    }
+    const uint32_t first = node ? Get<uint32_t>(node + 0x28) : 0;
+    uint64_t done[3] = {0, 0, 0};  // three owned callbacks; the first is empty
+    for (int i = 1; i < 3; ++i) {
+      done[i] = Call0(kOperatorNew, Regs{0x10});
+      Set<uint64_t>(done[i], At(0x19f8048));
+      Set<uint32_t>(done[i] + 8, first);
+    }
+    CallHooked(0xd90384, Regs{shop, Ptr(pack + 0x38), Addr(&done[0]), Addr(&done[1]), Addr(&done[2])});
+    for (int i = 2; i >= 0; --i)
+      if (done[i]) CallHookedAt(Method(done[i], 8), Regs{done[i]});
+    Click();
+    return true;
+  }
+
+  // The inventory's Use button on a stored building (the holder's thing is of sort 1). In the game's order: can it
+  // be used in this land at all (if not, a message, 0xe9b3e4 / 0xe9b4bc); none left: the thing's own screen;
+  // does the inventory have it; may it be placed now (0x11ca1e0 fills the reason when not: a dialog); then the
+  // land is told what is coming (0x114dcc8) and the placement state is started with a 0x80-byte request.
+  // A stored consumable (sort 2), a sort 6 thing and a script card keep the game's own handler: none is in the
+  // test town, and each uses up an item.
+  if (IdIn(kIdExtra, 0x46e2, id, n)) {
+    const uint64_t card = card_of();
+    const uint64_t land = Ptr(Ptr(Singleton(kSaleTimes) + 0xd0) + 0x50);
+    const uint64_t holder = Call0(0x94b3d4, Regs{card});
+    const uint64_t thing = holder ? Ptr(holder) : 0;
+    const auto sort_of = [](uint64_t t) { return static_cast<int32_t>(CallHookedAt(Method(t, 0x48), Regs{t}).x0); };
+    if (!CallBool(0x94b878, Regs{card, Get<uint32_t>(land + 0x444)})) {
+      CallHooked(0xf7af0c, Regs{Singleton(kScripts)});
+      const bool consumable = thing && sort_of(thing) == 2;
+      CallHooked(consumable ? 0xe9b3e4 : 0xe9b4bc, Regs{land, Call0(0x94b72c, Regs{card})});
+      return true;
+    }
+    if (!holder) return Get<int32_t>(card + kCardType) != 10;  // a script card: the game's handler; else nothing
+    if (thing && sort_of(thing) != 1) return false;
+    const auto done = [] { CallHooked(0x7255fc); return true; };
+    if (!thing) return done();
+    if (!CallBool(0x105a940, Regs{})) return done();
+    if (!(CallHookedAt(Method(thing, 0x68), Regs{thing}).x0 & 1)) return done();
+    if (static_cast<int32_t>(Call0(0xfb85bc, Regs{holder})) == 0) {  // none left
+      Click();
+      const uint64_t screens = Singleton(kBundleScreens);
+      uint64_t key[4] = {};
+      CallHooked(0xfb8778, Regs{holder}.X(8, Addr(key)));
+      CallHooked(0xf5b8fc, Regs{screens, Addr(key), thing, Get<uint32_t>(holder + 0x1c)});
+      return true;
+    }
+    if (!CallBool(0xfb9f38, Regs{Singleton(kInventory), thing})) return done();
+    {
+      TempString why;
+      const uint32_t level = Ptr(Call0(0xfd4140, Regs{thing})) ? Get<uint32_t>(holder + 0x1c) : 0xffffffffu;
+      const bool may = CallHookedStack(0x11ca1e0, Regs{thing + 0x68, why.at(), 1, 1, 0, 1, level, 0}, {0}).x0 & 1;
+      if (!may) {
+        const uint64_t popups = Singleton(kPopups);
+        const uint64_t name = CallHookedAt(Method(thing, 0x28), Regs{thing}).x0;
+        CallHookedStack(0xbbff14, Regs{popups, 8, why.text(), name, 1, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0});
+      } else {
+        CallHooked(0x114dcc8, Regs{Ptr(Singleton(kSaleTimes) + 0xd0), 1, Ptr(thing + 0x1b0)});
+        const auto placing = [](uint64_t states) -> uint64_t {  // the placement state in the state table, or 0
+          const uint64_t guard = At(0x1ae3160);
+          if (!(Get<uint8_t>(guard) & 1) && static_cast<uint32_t>(Call0(kGuardAcquire, Regs{guard})) != 0) {
+            const uint64_t counter = Ptr(At(0x1abcaa8));  // the next state number
+            Set<int32_t>(At(0x1ae3158), Get<int32_t>(counter));
+            Set<int32_t>(counter, Get<int32_t>(counter) + 1);
+            Call(kGuardRelease, Regs{guard});
+          }
+          const int32_t number = Get<int32_t>(At(0x1ae3158));
+          uint64_t best = states + 0x48;
+          for (uint64_t node = Ptr(states + 0x58); node;) {
+            const bool at_least = Get<int32_t>(node + 0x20) >= number;
+            if (at_least) best = node;
+            node = Ptr(node + (at_least ? 8 : 0));
+          }
+          return best != states + 0x48 && Get<int32_t>(best + 0x20) <= number ? best : 0;
+        };
+        uint64_t states = Call0(0x123dbe4, Regs{});
+        uint64_t node = placing(states);
+        const uint64_t state = node ? Ptr(node + 0x28) : 0;
+        uint8_t request[0x80] = {};
+        const uint64_t r = Addr(request);
+        CallHooked(0x13d3874, Regs{r});
+        CallHooked(0x13d3874, Regs{r + 8});
+        Set<uint64_t>(r + 0x10, Get<uint64_t>(At(0x3e5e08)));
+        Set<uint32_t>(r + 0x14, level);
+        Set<int32_t>(r + 0x18, -1);
+        Set<uint64_t>(r + 0x20, At(0x19ebd38));
+        Set<uint64_t>(r + 0x28, ~0ull);
+        Set<uint64_t>(r + 0x30, At(0x19ebd80));
+        Set<int32_t>(r + 0x38, -1);
+        Set<uint64_t>(r + 0x48, thing + 0x68);
+        Set<uint8_t>(r + 0x68, 1);
+        Set<uint8_t>(r + 0x69, static_cast<int32_t>(Call0(0xfb85bc, Regs{holder})) <= Get<int32_t>(holder + 0x18));
+        Set<uint8_t>(r + 0x6b, CallHookedAt(Method(thing, 0x90), Regs{thing}).x0 & 1);
+        Set<uint8_t>(r + 0x6f, 1);
+        Set<int32_t>(r + 0x74, 0x1e);
+        CallHooked(0x8b7180, Regs{state, r});
+        states = Call0(0x123dbe4, Regs{});
+        node = placing(states);
+        if (Get<int32_t>(states + 0x7c) < 1 && node) CallHooked(0x708d78, Regs{states, Ptr(node + 0x28), 0, 0});
+      }
+    }
+    return done();
+  }
+
+  // The inventory's Sell button: what is to be sold is kept at store +0x2e0 and a confirmation is asked for, with
+  // the amount and the name of what a building pays back.
+  if (IdIn(kIdSecond, 0x4acb, id, n)) {
+    const uint64_t holder = Call0(0x94b3d4, Regs{card_of()});
+    if (!holder) return true;
+    Set<uint64_t>(store + 0x2e0, holder);
+    TempString message, unit;
+    uint64_t key = At(0x3c5e75);  // "UI_SellConfirm"
+    uint64_t name = 0;
+    int32_t amount = 0;
+    if (const uint64_t thing = Ptr(holder)) {
+      const int32_t sort = static_cast<int32_t>(CallHookedAt(Method(thing, 0x48), Regs{thing}).x0);
+      if (sort == 1 || sort == 2 || sort == 6) name = CallHookedAt(Method(thing, 0x28), Regs{thing}).x0;
+      if (sort == 1) {
+        const uint64_t price = Call0(0xfd3c6c, Regs{thing});
+        uint64_t text = 0, end = 0;
+        if (Get<int32_t>(price + 0x10) == 0) {  // cash: "RES_Money_singular" or "_plural"
+          amount = Get<int32_t>(price + 0xc);
+          text = Call0(0x71d0bc, Regs{At(0x368326), At(amount == 1 ? 0x3bc0e3 : 0x36832b), At(0x3a550c)});
+        } else {  // another currency: its own singular or plural name
+          const uint64_t currency = Ptr(price);
+          amount = Get<int32_t>(currency + 0x10);
+          struct {
+            uint64_t vtable;
+            uint32_t id;
+          } which = {At(0x19da378), Get<uint32_t>(currency + 8)};
+          const uint64_t list = Ptr(Singleton(kGameData) + 0xb8);
+          if (const uint64_t found = CallHookedAt(Method(list, 0x18), Regs{list, Addr(&which), 1}).x0) {
+            uint64_t text_id = Ptr(found + (amount == 1 ? 0xe0 : 0xe8));
+            text = Call0(kLocalise, Regs{Call0(0x13d38f0, Regs{Addr(&text_id)}), 0});
+          } else {
+            text = At(0x36d240);  // "*MISSING"
+            end = text + 8;
+          }
+        }
+        if (!end) end = text + std::strlen(reinterpret_cast<const char*>(text));
+        CallHooked(kAssign, Regs{unit.at(), text, end});
+        if (Get<int32_t>(thing + 0x278) == 1) key = At(0x35547c);  // "UI_SellLimitedConfirm"
+      }
+    }
+    TempString number;
+    CallHooked(0x70047c, Regs{number.at(), At(0x34bca6), static_cast<uint32_t>(amount)});  // "%d"
+    uint64_t parts[2] = {number.text(), unit.text()};
+    CallHooked(0x1431a48, Regs{Call0(0x71cb3c, Regs{}), message.at(), key, Addr(parts), 2});
+    const uint64_t popups = Singleton(kPopups);
+    const uint64_t body = message.text();
+    uint64_t texts = Call0(0x71cb3c, Regs{});
+    const uint64_t confirm = CallHookedAt(Method(texts, 0x10), Regs{texts, At(0x3dccdd), 0}).x0;  // "GEN_Confirm"
+    texts = Call0(0x71cb3c, Regs{});
+    const uint64_t cancel = CallHookedAt(Method(texts, 0x10), Regs{texts, At(0x388a95), 0}).x0;  // "GEN_Cancel"
+    CallHookedStack(0xbc0d00, Regs{popups, 10, body, name, confirm, cancel, 0, 0}, {0, 0});
+    return true;
+  }
+
+  // The plain cards: a character collection (kind 7) opens its screen through the screen queue, a cutscene
+  // (kind 8) runs its script.
+  if (IdIn(kIdPlain, 0x3f0, id, n)) {
+    const uint64_t card = card_of();
+    const int32_t kind = Get<int32_t>(card + kCardType);
+    if (kind == 7) {
+      const uint64_t collection = Call0(0x94b410, Regs{card});
+      const uint64_t request = Call0(kCalloc, Regs{1, 0x18});  // the queue frees it
+      Set<uint64_t>(request, collection);
+      Set<uint8_t>(request + 0x10, 1);
+      const uint64_t queue = Singleton(kScreenQueue);
+      CallHooked(0x1262048, Regs{queue, 8, request});
+      CallHooked(0x1262210, Regs{queue});
+      Click();
+    } else if (kind == 8) {
+      const uint64_t video = Call0(0x94b42c, Regs{card});
+      const uint64_t scripts = Singleton(kScripts);
+      const uint64_t script = Call0(0x1224614, Regs{video});
+      uint64_t args[3] = {0, 0, 0};
+      CallHooked(0xf76960, Regs{Addr(args), 0});
+      CallHooked(kRunScript, Regs{scripts, script, 0, Addr(args), 0, 1, 0, 0});
+      CallHooked(0xf77088, Regs{Addr(args)});
+      if (args[0]) Call(kDeleteArray, Regs{args[0]});
+    }
     return true;
   }
 
@@ -3081,8 +3291,46 @@ bool Press(uint64_t store, int32_t id) {
   return false;
 }
 
+// Test lever ARC_TEST_STORE_PRESS_AS ("0x1792#2=0xaa24,0x1792#3=0xaa23"): the K-th press of the run whose id is in
+// BASE .. BASE + 0x3e8 reaches the handler (the game's or the source one) as the id after "=". For ids no button of
+// this store sends: the filter tabs 0xaa23 to 0xaa2a have no button in the main page layout.
+// "=>" keeps the pool slot: BASE + slot is sent as the id after "=>" + slot (0x42fa#1=>0x46e3: the first Use button
+// pressed is sent as the Sell button of the same card, which this town's inventory does not show).
+struct PressAs {
+  int32_t base, nth, to, seen;
+  bool keep_slot;
+};
+std::vector<PressAs> g_press_as;
+
+void ReadPressAs() {
+  const char* v = Setting("ARC_TEST_STORE_PRESS_AS");
+  if (!v) return;
+  while (*v) {
+    char* end = nullptr;
+    PressAs p{};
+    p.base = static_cast<int32_t>(std::strtol(v, &end, 0));
+    if (*end != '#') break;
+    p.nth = static_cast<int32_t>(std::strtol(end + 1, &end, 0));
+    if (*end != '=') break;
+    p.keep_slot = end[1] == '>';
+    p.to = static_cast<int32_t>(std::strtol(end + (p.keep_slot ? 2 : 1), &end, 0));
+    g_press_as.push_back(p);
+    if (*end != ',') break;
+    v = end + 1;
+  }
+  Log("[store-src] test: ARC_TEST_STORE_PRESS_AS, %d presses are sent as another id\n", static_cast<int>(g_press_as.size()));
+}
+
 void PressAt(Hooked& h, uint64_t store) {
-  const int32_t id = static_cast<int32_t>(h.X(1));
+  int32_t id = static_cast<int32_t>(h.X(1));
+  int32_t as = -1;
+  for (PressAs& p : g_press_as)  // every entry counts the press, so no break
+    if (id >= p.base && id <= p.base + 0x3e8 && ++p.seen == p.nth) as = p.keep_slot ? p.to + (id - p.base) : p.to;
+  if (as >= 0) {
+    Log("[store-src] test: press id %d is sent as %d\n", id, as);
+    id = as;
+    h.SetX(1, static_cast<uint64_t>(static_cast<uint32_t>(id)));
+  }
   const bool by_source = g_press_source && Press(store, id);
   if (!by_source) h.Original();
   if (!g_log) return;
@@ -3294,6 +3542,7 @@ void InstallStoreSource() {
   g_cards_source = g_source && !SettingOff("ARC_SRC_STORE_CARDS");
   InstallCardHooks();
   g_press_source = g_source && !SettingOff("ARC_SRC_STORE_PRESS");
+  ReadPressAs();
   Hook(0x8f6494, PressHook);
   Hook(0x8fa718, PressViewHook);
 }

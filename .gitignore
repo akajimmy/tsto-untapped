@@ -107,3 +107,8 @@ _launcher.log
 # The game window state, written by the game at close (2026-12-01)
 window.ini
 view.ini
+
+# Generated for the store mockups from the game's own text and art (tools/store_mockup_*.py)
+docs/mockups/store-data.js
+docs/mockups/icons/
+docs/mockups/pictures/

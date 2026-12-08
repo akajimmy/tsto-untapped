@@ -88,6 +88,9 @@ void InstallStore();
 // store_src.cpp (2026-12-07): the store's flow from readable source (open, reload, select, show category, page open,
 // size, build). ARC_SRC_STORE: default on, 0 the game's own; ARC_SRC_STORE_LOG=1 logs the state after each.
 void InstallStoreSource();
+// The grid page (ARC_STORE_GRID=COLSxROWS, the new store layout): cards a row and rows, 0 when it is off.
+int StoreGridCols();
+int StoreGridRows();
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.

@@ -650,6 +650,7 @@ void OpenPage(uint64_t menu, uint64_t store, uint64_t category) {
 // from the largest of several per-element counts the layout left in the menu, the front page (three rows of +0xc0
 // cards) and the other pages differently. +0x358 and +0x35c keep the two numbers.
 int32_t Max(int32_t a, int32_t b) { return a > b ? a : b; }
+uint32_t GridPool();  // cards a grid page pools, 0 when the grid is off (further down, with the grid page)
 
 void Size(uint64_t menu) {
   CallHooked(0xb65c24, Regs{menu});
@@ -680,7 +681,9 @@ void Size(uint64_t menu) {
   b = Max(I(0x118), b);
   const int32_t n = static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b) + 0x1ae0u);
   Set<int32_t>(menu + 0x358, n);
-  const int32_t add = static_cast<int32_t>(static_cast<uint32_t>(n) * 12u + 0xf88u);
+  // The game's page pools 12 cards; the grid page pools one per place on the page and adds a base of its own.
+  const uint32_t pool = GridPool();
+  const int32_t add = static_cast<int32_t>(static_cast<uint32_t>(n) * (pool ? pool : 12u) + 0xf88u + (pool ? 0x800u + pool * 32u : 0u));
   Set<uint64_t>(menu + 8, Ptr(menu + 8) + static_cast<uint64_t>(static_cast<int64_t>(add)));
 }
 
@@ -984,7 +987,128 @@ void CardStarts(uint64_t menu, int32_t per_page, uint8_t flag68) {
 // main-page element 19, the list's touch area made taller by the rows above and below, 12 list rows (0x1423368)
 // and a pool of 12 cards made, the first pictures queued, and the empty notice (method +0xc8) added when the
 // category has no cards. The scroll bar shows when there are more than 4 cards.
+// ---- the grid page: rows of cards (the new store layout, first step) ---------------------------------------------------
+// ARC_STORE_GRID=COLSxROWS (off unless set): a category page shows COLS x ROWS cards in rows, each the game's own card
+// component scaled to its cell, in place of the one sideways row of 4. The scrolling list is still made, so what
+// reads it finds it, but it is hidden and never filled: the cards are built here the way the list's fill routine
+// 0xbedf88 builds one (the menu's block pointed at the pool slot's bytes, the slot released, method 53 asked) and
+// hung from the menu's root. The page starts at a whole row; the wheel moves it a row at a time by re-laying the
+// page (store.cpp StoreShow), and a press finds its card by pool slot = place on the page.
+extern bool g_log;  // ARC_SRC_STORE_LOG=1 (further down)
+int g_grid_cols = 0, g_grid_rows = 0;
+uint64_t g_grid_menu = 0;  // the menu whose page was last built as a grid, 0 when it was built the game's way
+bool GridOn() { return g_grid_cols > 0 && g_grid_rows > 0; }
+uint32_t GridPool() { return GridOn() ? static_cast<uint32_t>(g_grid_cols * g_grid_rows) : 0; }
+int32_t GridLastStart(int32_t count) {
+  const int32_t per_page = g_grid_cols * g_grid_rows;
+  return count > per_page ? (count - per_page + g_grid_cols - 1) / g_grid_cols * g_grid_cols : 0;
+}
+uint64_t Card(uint64_t menu, int32_t index, int32_t slot, uint64_t out);
+void ReleaseSlot(uint64_t menu, int32_t slot);
+void CardPool(uint64_t menu, uint64_t state, int32_t slots, bool with_cards);
+void QueueCardPictures(uint64_t menu);
+
+void GridCards(uint64_t menu, uint64_t arg) {
+  const int32_t cols = g_grid_cols, rows = g_grid_rows, per_page = cols * rows;
+  const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
+  const int32_t area_y = ElementY(area);
+  const int32_t top = ElementH(area) + area_y;
+  NewCardState(menu, kMenuCardsMain, per_page, Get<int32_t>(menu + kMenuCardBytes));
+  CardStarts(menu, per_page, 1);
+  Set<uint64_t>(menu + kMenuCards, Ptr(menu + kMenuCardsMain));
+  const uint64_t st = Ptr(menu + kMenuCardsMain);
+  const int32_t count = Get<int32_t>(st + kCsCount);
+  const int32_t last = GridLastStart(count);
+  Set<int32_t>(st + kCsLastStart, last);
+
+  const uint64_t base = CallHookedAt(Ptr(Ptr(menu) + 0x90), Regs{menu, arg, 0}).x0;
+  const float y = static_cast<float>(top);
+  PlaceAt(base, ElementX(area), y);
+  AddToRoot(menu, base);
+  const uint64_t edge = PageElement(menu, 0, 0xb);
+  Set<uint64_t>(st + kCsBar, PageElement(menu, 8, 1));
+  Set<int32_t>(st + kCsBarX, ElementX(Ptr(st + kCsBar)));
+  Set<int32_t>(st + kCsBarRoom, ElementW(frame) - ElementW(Ptr(st + kCsBar)) - ElementW(edge));
+  Set<uint8_t>(Ptr(st + kCsBar) + 0xcd, 0);
+
+  const int32_t width = ElementW(area);
+  const int32_t height = ElementY(frame) - top;
+  const uint64_t list =
+      CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
+  Set<uint64_t>(list + 0x90, 0);
+  Set<uint64_t>(st + kCsList, list);
+  PlaceAt(list, ElementX(area), y);
+  AddToRoot(menu, list);
+  // No rows are made in it (0x1423368): rows that are never filled faulted in the layout that follows (run grid1).
+  CallHooked(kSetVisible, Regs{list, 0});
+  Set<uint8_t>(list + 0x177, 1);
+  CardPool(menu, st, per_page, true);
+  // The menu's update (0xc00a90, every frame) walks three times the slots on screen in the table of per-slot
+  // countdown records, the game's pool being three pages; so the table gets that many entries (run grid1 and
+  // grid2 faulted there with one page of them).
+  Set<uint64_t>(st + kCsCards, Take(menu, static_cast<uint64_t>(per_page) * 3 * 8));
+
+  // The page starts at a whole row, no later than the last row that fills it; the store's own record is set to it.
+  const uint64_t store = Ptr(menu + kMenuStore);
+  const uint64_t saved = Call0(0x8f245c, Regs{store});
+  int32_t first = saved ? Get<int32_t>(saved) : 0;
+  if (first > last) first = last;
+  if (first < 0) first = 0;
+  first = first / cols * cols;
+  if (saved) Set<int32_t>(saved, first);
+  CallHooked(0x7d6bd8, Regs{Ptr(menu + kMenuProvider)});
+  QueueCardPictures(menu);
+
+  // A base of the page's own behind the cards: the dark panel of the game's page is part of each card.
+  const uint64_t back = CallHooked(0x12807e4, Regs{menu, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd688)))}
+                                                  .S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
+  PlaceAt(back, ElementX(area), y);
+  AddToRoot(menu, back);
+
+  const uint64_t block = Ptr(menu + kMenuBlock);
+  const uint64_t was_free = Ptr(block + 8), was_left = Ptr(block + 0x18);
+  const float cell_w = static_cast<float>(width) / static_cast<float>(cols);
+  const float cell_h = static_cast<float>(height) / static_cast<float>(rows);
+  int32_t built = 0;
+  for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
+    Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
+    Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * slot));
+    ReleaseSlot(menu, slot);
+    alignas(8) int32_t card_w[2] = {0, 0};
+    // Method 53's card number counts from the first card on screen (the list asks for -2 and -1 before it), so
+    // here it is the place on the page; an absolute number faulted once the page started past card 0 (run grid4).
+    const uint64_t e = Card(menu, slot, slot, Addr(card_w));
+    if (!e) continue;
+    float scale = 1.0f / static_cast<float>(rows);
+    if (card_w[0] > 0 && cell_w / static_cast<float>(card_w[0]) < scale) scale = cell_w / static_cast<float>(card_w[0]);
+    CallHooked(0x13fb5b4, Regs{e}.S(0, scale).S(1, scale));
+    CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area)) + cell_w * static_cast<float>(slot % cols))
+                                    .S(1, y + cell_h * static_cast<float>(slot / cols)).S(2, 0.0f));
+    AddToRoot(menu, e);
+    ++built;
+  }
+  Set<uint64_t>(block + 8, was_free);
+  Set<uint64_t>(block + 0x18, was_left);
+
+  Hide(PageElement(menu, 0, 0x1d));  // the two scroll arrows: they scroll the list, which is not shown
+  Hide(PageElement(menu, 0, 0x18));
+  if (CallBool(0x99cc8c, Regs{Ptr(menu + kMenuCategory)})) {
+    const uint64_t empty = CallHookedAt(Ptr(Ptr(menu) + 0xc8), Regs{menu, arg, 0}).x0;
+    PlaceAt(empty, ElementX(area), y);
+    AddToRoot(menu, empty);
+  }
+  g_grid_menu = menu;
+  if (g_log)
+    Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d\n", cols, rows, built, first, count,
+        last, width, height);
+}
+
 void CategoryCards(uint64_t menu, uint64_t arg) {
+  if (GridOn()) {
+    GridCards(menu, arg);
+    return;
+  }
+  g_grid_menu = 0;
   const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
   const int32_t area_y = ElementY(area);
   const int32_t top = ElementH(area) + area_y;
@@ -3013,7 +3137,8 @@ bool Press(uint64_t store, int32_t id) {
   }
 
   const auto card_of = [&]() -> uint64_t {  // the card in pool slot n (0xc0342c: slot -> place in the list)
-    n = static_cast<int32_t>(Call0(0xc0342c, Regs{menu, static_cast<uint32_t>(n)}));
+    // On a grid page the pool slot is the card's place on the page (GridCards); else the list says (0xc0342c).
+    if (g_grid_menu != menu) n = static_cast<int32_t>(Call0(0xc0342c, Regs{menu, static_cast<uint32_t>(n)}));
     return Call0(0x8f2f7c, Regs{store, static_cast<uint32_t>(n)});
   };
 
@@ -3527,6 +3652,9 @@ void PictureQueueHook(Hooked& h) {
   h.Original();
 }
 
+int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
+int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
+
 void InstallStoreSource() {
   if (Setting("ARC_TRACE_STORE_PICTURES")) Hook(0x129468c, PictureQueueHook);
   g_source = !SettingOff("ARC_SRC_STORE") && !SettingIs("ARC_SRC_STORE", 'g');
@@ -3550,6 +3678,14 @@ void InstallStoreSource() {
   Hook(0x97afb0, ParseItemHook);
   g_cards_source = g_source && !SettingOff("ARC_SRC_STORE_CARDS");
   InstallCardHooks();
+  if (const char* grid = Setting("ARC_STORE_GRID")) {  // COLSxROWS; needs the glue, cards and presses from source
+    int c = 0, r = 0;
+    if (std::sscanf(grid, "%dx%d", &c, &r) == 2 && c >= 3 && c <= 12 && r >= 2 && r <= 4 && g_source && g_glue_source &&
+        g_cards_source && !SettingOff("ARC_SRC_STORE_PRESS")) {
+      g_grid_cols = c, g_grid_rows = r;
+      Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
+    }
+  }
   g_press_source = g_source && !SettingOff("ARC_SRC_STORE_PRESS");
   ReadPressAs();
   Hook(0x8f6494, PressHook);

@@ -115,6 +115,15 @@ if ($settings.ContainsKey("StoreLayout") -and $settings.StoreLayout -eq "enhance
 if ($settings.ContainsKey("StoreUISize") -and $settings.StoreUISize -match '^(5\d|[6-9]\d|100)$') {
     $envs.ARC_STORE_UI_SIZE = $settings.StoreUISize
 }
+# StoreSort and StoreFilters (2026-12-08): the new store's sort and filter bar, written by the game when they change
+# (mods\store_src.cpp). StoreSort: store, low, high, newest or name. StoreFilters: a comma list of locked, afford,
+# new, limited, cash, donuts (or none).
+if ($settings.ContainsKey("StoreSort") -and $settings.StoreSort -match '^(store|low|high|newest|name)$') {
+    $envs.ARC_STORE_SORT_BY = $settings.StoreSort
+}
+if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[a-z,]+$') {
+    $envs.ARC_STORE_FILTERS = $settings.StoreFilters
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

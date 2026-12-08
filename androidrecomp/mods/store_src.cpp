@@ -656,7 +656,20 @@ int32_t Max(int32_t a, int32_t b) { return a > b ? a : b; }
 uint32_t GridPool();  // cards a grid page pools, 0 when the grid is off (further down, with the grid page)
 bool GridFeatured(uint64_t menu);  // the front page is laid out as a grid page (Featured)
 
+// The store menu also shows the inventory (categories Inventory, Inventory_Characters, Inventory_Consumables), the
+// character collections (CharacterSets) and the cutscenes (Videos), with other components. The grid page is for the
+// store's own pages only: those are built the game's way. (Nick 2026-12-08: the inventory crate pressed with the new
+// store open crashed his game, a call to address 0 after the grid had laid out the Inventory page; run inv1.)
+bool g_grid_page_off = false;  // set at the start of each page's build (Size)
+const char* CatName(uint64_t cat);
+bool NotAStorePage(uint64_t cat) {
+  const char* n = cat ? CatName(cat) : nullptr;
+  if (!n) return false;
+  return std::strncmp(n, "Inventory", 9) == 0 || std::strcmp(n, "CharacterSets") == 0 || std::strcmp(n, "Videos") == 0;
+}
+
 void Size(uint64_t menu) {
+  g_grid_page_off = NotAStorePage(Ptr(menu + kMenuCategory));
   CallHooked(0xb65c24, Regs{menu});
   auto I = [&](uint64_t off) { return Get<int32_t>(menu + off); };
   const bool featured = GridFeatured(menu);
@@ -1018,7 +1031,7 @@ void CardStarts(uint64_t menu, int32_t per_page, uint8_t flag68) {
 extern bool g_log;  // ARC_SRC_STORE_LOG=1 (further down)
 int g_grid_cols = 0, g_grid_rows = 0;
 uint64_t g_grid_menu = 0;  // the menu whose page was last built as a grid, 0 when it was built the game's way
-bool GridOn() { return g_grid_cols > 0 && g_grid_rows > 0; }
+bool GridOn() { return g_grid_cols > 0 && g_grid_rows > 0 && !g_grid_page_off; }
 // The detail pane (only in the grid page's own frame; ARC_STORE_GRID_PANE=0 for none): the selected card built once
 // more, large, right of the rows, in a pool slot of its own after the page's (slot = cards per page). A press on a
 // card of the rows selects it (the page is laid again from the next frame, store.cpp StoreFrame); the pane's card

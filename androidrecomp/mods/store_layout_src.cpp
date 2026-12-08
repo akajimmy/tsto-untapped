@@ -19,6 +19,7 @@
 //
 // ARC_SRC_STORE_LAYOUT: default on (with ARC_SRC_STORE); 0 the game's own layout.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -287,6 +288,176 @@ void InstallStoreLayoutTest() {
   }
   Hook(0x951d54, PartAnswerHook);
   Log("[store-src] TEST: layout part answers forced: %s\n", v);
+}
+
+// ---- the grid page's own card and detail pane ------------------------------------------------------------------------
+// Not the game's: laid out here by hand for the new store (docs\mockups\store-layout-C.html in tstorecomp), from
+// the same makers the card component (10, inBuild03) uses and with that component's element numbers, so the
+// provider fills them as it fills the game's card. Positions are in pixels of the cell; u and v are the layout's
+// unit (the width and height of main-page element 1, about 6 pixels at 2560x1440).
+//
+// A card of the rows: the name across the top, the picture in the middle, the price in a tab flush with the bottom
+// edge (a locked card: the lock over a greyed picture and what is needed in place of the price), hairlines on the
+// right and bottom, a yellow outline when selected, and one touch area over all of it.
+// The pane: the name larger, the picture larger, the description, the information button, and a wide buy button
+// across the bottom that is the pane's touch area.
+void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
+  uint64_t* page10 = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + 0x1f8 + 8 * 10));
+  const uint64_t unit = Ref<uint64_t>(Ref<uint64_t>(menu + 0x1f8) + 8);
+  const float u = static_cast<float>(Width(unit)), v = static_cast<float>(Height(unit));
+  const float w = in.w, h = in.h;
+  const uint64_t e0 = Container(menu, arg);
+  page10[0] = e0;
+  const auto rect = [&](uint64_t colour, float x, float y, float rw, float rh) {
+    const uint64_t e = Rect(menu, colour, std::round(rw), std::round(rh));
+    AddChild(e0, e);
+    SetSize(e, 1.0f, 1.0f);
+    SetPosition(e, std::round(x), std::round(y), 0.0f);
+    return e;
+  };
+  const float line = std::max(1.0f, std::round(u / 4.0f));
+  const uint64_t kLine = 0x3a3a3aff, kYellow = 0xffd640ff, kGreen = 0x2c9a33ff, kGreenLit = 0x45c24dff;
+
+  // The frame of a card of the rows; the pane has one hairline down its left edge.
+  if (in.pane) {
+    rect(kLine, 0, 0, line, h);
+  } else {
+    if (in.selected) {
+      const float t = std::max(2.0f, std::round(u / 2.0f));
+      rect(0xffd64020, 0, 0, w, h);
+      rect(kYellow, 0, 0, w, t), rect(kYellow, 0, h - t, w, t), rect(kYellow, 0, 0, t, h), rect(kYellow, w - t, 0, t, h);
+    } else {
+      rect(kLine, w - line, 0, line, h), rect(kLine, 0, h - line, w, line);
+    }
+  }
+
+  // The name: a text centred on its position, in a strip across the top.
+  const float name_h = (in.pane ? 17.0f : 13.0f) * v, name_scale = in.pane ? 1.3f : 1.0f;
+  const uint64_t title = TextInWidth(menu, 9, 10, instance, 6, (w - 4.0f * u) / name_scale);
+  page10[9] = title;
+  AddChild(e0, title);
+  if (in.pane) SetSize(title, name_scale, name_scale);
+  SetPosition(title, std::round(w * 0.5f),
+              // (a name of two lines is taller than the strip: it starts at the strip's top and runs on below)
+              std::round((in.pane ? 2.0f * v : 0.5f * v) +
+                         std::max(0.0f, (name_h - static_cast<float>(Height(title)) * name_scale) * 0.5f) +
+                         static_cast<float>(Height(title)) * (name_scale - 1.0f)), 0.0f);  // a scaled text grows upwards (run mock2)
+  out->title = title;
+
+  // The picture, shrunk (rows) or grown (pane) to its box, and the lock over it.
+  const float price_h = in.pane ? 13.0f * v : 9.0f * v;
+  const float box_y = name_h + (in.pane ? 3.0f * v : 0.0f);
+  const float box_h = in.pane ? h * 0.34f : h - name_h - price_h - 8.0f * v;
+  const float box_w = w - 6.0f * u;
+  const uint64_t picture = Text(menu, 7, 10, instance, 18, 0);
+  page10[7] = picture;
+  AddChild(e0, picture);
+  const float pw = static_cast<float>(Width(picture)), ph = static_cast<float>(Height(picture));
+  float ps = in.pane ? 1.8f : 1.0f;
+  if (pw > 0 && box_w / pw < ps) ps = box_w / pw;
+  if (ph > 0 && box_h / ph < ps) ps = box_h / ph;
+  SetSize(picture, ps, ps);
+  SetPosition(picture, std::round((w - pw * ps) * 0.5f), std::round(box_y + (box_h - ph * ps) * 0.5f), 0.0f);
+  if (in.locked) {
+    SetColour(picture, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd878))));  // the game's grey for a locked card's picture
+    const uint64_t lock = Graphic(menu, At(0x3b7888) /* "ICO_GENR_LOCK" */, 0);
+    page10[10] = lock;
+    AddChild(e0, lock);
+    const float ls = in.pane ? 1.5f : 0.9f;
+    SetSize(lock, ls, ls);
+    SetPosition(lock, std::round((w - static_cast<float>(Width(lock)) * ls) * 0.5f),
+                std::round(box_y + (box_h - static_cast<float>(Height(lock)) * ls) * 0.5f), 0.0f);
+  }
+
+  // Where a banner goes: under the picture.
+  out->mark_scale = in.pane ? 0.8f : 0.5f;
+  out->mark_y = box_y + box_h + (in.pane ? 1.0f * v : 0.0f);
+
+  // The description (pane), or what a locked card still needs (both).
+  float text_y = out->mark_y + (in.pane ? 14.0f * v : 0.0f);
+  if (in.locked || (in.pane && in.desc)) {
+    const float ds = in.pane ? 1.0f : 0.8f;
+    const uint64_t desc = TextInWidth(menu, 12, 10, instance, 6, (w - 5.0f * u) / ds);
+    page10[12] = desc;
+    AddChild(e0, desc);
+    if (!in.pane) SetSize(desc, ds, ds);
+    const float dh = static_cast<float>(Height(desc)) * ds;
+    const float room = h - (in.pane ? text_y : h - price_h - 5.0f * v);
+    SetPosition(desc, std::round(w * 0.5f), std::round(in.pane ? text_y : h - price_h - 5.0f * v + (room - dh) * 0.5f), 0.0f);
+  }
+
+  // The price: a green tab with the number and the currency's icon. Rows: flush with the bottom edge, part of the
+  // card's one touch area. Pane: a wide button that is the touch area (a lit copy shows while it is held).
+  const auto price = [&](uint64_t parent, uint64_t colour, int number, int icon, float x, float y, float bw, float bh) {
+    const uint64_t base = Rect(menu, colour, std::round(bw), std::round(bh));
+    AddChild(parent, base);
+    SetSize(base, 1.0f, 1.0f);
+    SetPosition(base, std::round(x), std::round(y), 0.0f);
+    // The provider's price text (0x94f428) recolours the button's two base pieces itself (the three elements before
+    // the icon's: blue for View, pink for donuts) and hides the icon for Free and Buy, so the tab stands for both.
+    page10[icon - 3] = base, page10[icon - 2] = base;
+    const uint64_t coin = Text(menu, static_cast<uint64_t>(icon), 10, instance, 0, 0);
+    page10[icon] = coin;
+    AddChild(parent, coin);
+    const float cs = in.pane ? 1.0f : 0.7f;
+    const float cw = static_cast<float>(Width(coin)) * cs, ch = static_cast<float>(Height(coin)) * cs;
+    SetSize(coin, cs, cs);
+    SetPosition(coin, std::round(x + bw - cw - 0.5f * u), std::round(y + (bh - ch) * 0.5f), 0.0f);
+    const float tw = bw - cw - 1.5f * u, th = 7.0f * v;
+    const uint64_t cost = Button(menu, static_cast<uint64_t>(number), 10, instance, 2, std::round(tw), std::round(th));
+    page10[number] = cost;
+    AddChild(parent, cost);
+    SetPosition(cost, std::round(x + 0.5f * u + tw * 0.5f), std::round(y + (bh - th) * 0.5f + th), 0.0f);  // a button text sits on its position (run mock2)
+  };
+  const auto touch = [&](int32_t id, float x, float y, float tw, float th, uint64_t idle, uint64_t held) {
+    const uint64_t e = TouchArea(menu, arg, static_cast<uint64_t>(static_cast<int64_t>(id)), std::round(tw), std::round(th));
+    Ref<uint64_t>(e + 0x138) = idle;
+    Ref<uint64_t>(e + 0x140) = held;
+    AddChild(e0, e);
+    SetSize(e, 1.0f, 1.0f);
+    SetPosition(e, std::round(x), std::round(y), 0.0f);
+    return e;
+  };
+  const auto holder = [&] {
+    const uint64_t e = Container(menu, arg);
+    SetPosition(e, 0.0f, 0.0f, 0.0f);
+    return e;
+  };
+  if (in.pane) {
+    // The information button, the game's round "i" (elements 35 to 41 of its card), right of the picture's top.
+    const uint64_t idle = holder(), held = holder();
+    const auto round_i = [&](uint64_t parent, uint64_t base_colour, bool dark_i) {
+      const uint64_t base = Graphic(menu, At(0x3d3fca) /* "BUT_GENR_ROUND_SM" */, 0);
+      AddChild(parent, base);
+      SetSize(base, 1.0f, 1.0f);
+      SetPosition(base, std::round(6.75f * u), std::round(12.75f * v), 0.0f);
+      SetColour(base, base_colour);
+      const uint64_t i = Graphic(menu, At(0x3926b8) /* "ICO_GENR_INFOI" */, 0);
+      AddChild(parent, i);
+      SetSize(i, 1.0f, 1.0f);
+      SetPosition(i, std::round(9.75f * u), std::round(13.75f * v), 0.0f);
+      if (dark_i) SetColour(i, 255);
+      return base;
+    };
+    out->info = round_i(idle, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd6b8))), false);
+    round_i(held, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd870))), true);
+    page10[36] = out->info;
+    touch(in.id_info, w - 17.75f * u, box_y - 10.0f * v, 15.75f * u, 22.0f * v, idle, held);
+    if (!in.locked) {
+      const float bw = w - 6.0f * u, bx = 3.0f * u, by = h - price_h - 3.0f * v;
+      const uint64_t up = holder(), down = holder();
+      price(up, kGreen, 18, 17, 0, 0, bw, price_h);
+      price(down, kGreenLit, 24, 23, 0, 0, bw, price_h);
+      page10[25] = touch(in.id_card, bx, by, bw, price_h, up, down);
+    }
+  } else {
+    if (!in.locked) {
+      const float bw = std::round(w * 0.5f);
+      price(e0, kGreen, 18, 17, (w - bw) * 0.5f, h - price_h, bw, price_h);
+    }
+    page10[25] = touch(in.id_card, 0, 0, w, h, holder(), holder());
+  }
+  out->top = e0;
 }
 
 void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2) {

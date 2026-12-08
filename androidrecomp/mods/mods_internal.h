@@ -100,6 +100,25 @@ bool StoreDisplaySource(game::Hooked& h);
 // and a log of what a layout made (the block's hash and one line per element), the same for both.
 void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2);
 void LogStoreLayout(const char* mode, uint64_t menu);
+// The grid page's own card and detail pane (the new store layout), made by hand from the game's element makers.
+// What they show is asked of the page's provider by the card component's element numbers (page 10: 9 the name,
+// 7 the picture, 12 the description or what is still needed, 17 the currency icon, 18 the price), so it is
+// whatever the game's own card would show for that card.
+struct StoreGridCardIn {
+  float w = 0, h = 0;      // the cell, in pixels
+  bool pane = false;       // the detail pane's form, not a card of the rows
+  bool selected = false;   // rows: the outline of the selected card
+  bool locked = false;     // lock icon, greyed picture, what is needed in place of the price
+  bool desc = false;       // pane: the description is shown
+  int32_t id_card = 0;     // the press id of the card (rows: the whole card; pane: the buy button)
+  int32_t id_info = 0;     // pane: the press id of the information button
+};
+struct StoreGridCardOut {
+  uint64_t top = 0, title = 0, info = 0;  // the card's element, its name text, the information button's base
+  float mark_y = 0;                        // where a banner (New!, Limited Time) goes: its top, from the card's
+  float mark_scale = 0;
+};
+void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out);
 // Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.
 void InstallStoreLayoutTest();
 // The store's 26 component builders from source (ARC_SRC_STORE_PARTS=0 the game's own); log = one line per build.

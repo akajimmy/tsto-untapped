@@ -1014,6 +1014,10 @@ int32_t g_grid_sel = -1;      // the selected card's number in that category's l
 bool g_grid_pane_built = false;
 bool g_grid_relay = false;    // the page is to be laid again (a new selection)
 bool GridPaneOn() { return GridOn() && g_grid_panel && g_grid_pane; }
+// The page's own card and pane (ARC_STORE_GRID_MOCK=0: the game's card, scaled): store_layout_src.cpp StoreGridCard
+// lays them out; GridMockCard (further down, with the game's card routines) decides what each shows.
+bool g_grid_mock = true;
+uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float h, bool selected, bool pane);
 uint32_t GridPool() { return GridOn() ? static_cast<uint32_t>(g_grid_cols * g_grid_rows) + (GridPaneOn() ? 1u : 0u) : 0; }
 int32_t GridLastStart(int32_t count) {
   const int32_t per_page = g_grid_cols * g_grid_rows;
@@ -1123,7 +1127,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
   QueueCardPictures(menu);
 
   // A base of the page's own behind the cards: the dark panel of the game's page is part of each card.
-  const uint64_t back = CallHooked(0x12807e4, Regs{menu, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd688)))}
+  // With the page's own cards, which have no base each, it is the near-black of the mockup's panel.
+  const uint64_t back = CallHooked(0x12807e4, Regs{menu, GridPaneOn() && g_grid_mock
+                                                             ? 0x121212ecu : Ref<uint32_t>(Ref<uint64_t>(At(0x1abd688)))}
                                                   .S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
   PlaceAt(back, ElementX(area), y);
   AddToRoot(menu, back);
@@ -1162,6 +1168,56 @@ void GridCards(uint64_t menu, uint64_t arg) {
   const float cell_h = static_cast<float>(height) / static_cast<float>(rows);
   int32_t built = 0;
   float cards_right = static_cast<float>(column_w), pane_scale = 0.0f;  // the rows' right edge, from the area's left
+  const bool mock = GridPaneOn() && g_grid_mock;
+  uint64_t card_bytes_used = 0;
+  if (mock) {
+    // The page's own cards and pane (GridMockCard): every cell the same size, the pane a fixed share of the width.
+    // A card the new form does not cover (a currency pack, an inventory row, a four-panel card) is the game's own
+    // card, shrunk to its cell.
+    const uint64_t cat = Ptr(menu + kMenuCategory);
+    int32_t sel = g_grid_sel_cat == cat ? g_grid_sel : -1;
+    if (sel < first || sel >= first + per_page || sel >= count) sel = first;
+    g_grid_sel = sel, g_grid_sel_cat = cat;
+    const float pane_w = std::round(static_cast<float>(width) * 0.22f);
+    const float mw = std::floor((static_cast<float>(width - column_w) - pane_w) / static_cast<float>(cols));
+    const float mh = std::floor(cell_h);
+    const auto one = [&](int32_t place, int32_t slot, float w, float h, bool pane) -> uint64_t {
+      Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
+      Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * slot));
+      ReleaseSlot(menu, slot);
+      const uint64_t from = Ptr(block + 8);
+      uint64_t e = GridMockCard(menu, place, slot, w, h, !pane && first + place == sel, pane);
+      if (!e) {
+        alignas(8) int32_t card_w[2] = {0, 0};
+        e = Card(menu, place, slot, Addr(card_w));
+        if (e && card_w[0] > 0) {
+          float scale = h * 0.90f / card_h;
+          if (w / static_cast<float>(card_w[0]) < scale) scale = w / static_cast<float>(card_w[0]);
+          CallHooked(0x13fb5b4, Regs{e}.S(0, scale).S(1, scale));
+        }
+      }
+      if (Ptr(block + 8) - from > card_bytes_used) card_bytes_used = Ptr(block + 8) - from;
+      return e;
+    };
+    for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
+      const uint64_t e = one(slot, slot, mw, mh, false);
+      if (!e) continue;
+      CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + column_w) + mw * static_cast<float>(slot % cols))
+                                      .S(1, y + mh * static_cast<float>(slot / cols)).S(2, 0.0f));
+      AddToRoot(menu, e);
+      ++built;
+    }
+    g_grid_pane_built = false;
+    if (built > 0) {
+      const uint64_t e = one(sel - first, per_page, pane_w, static_cast<float>(height), true);
+      if (e) {
+        CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + width) - pane_w).S(1, y).S(2, 0.0f));
+        AddToRoot(menu, e);
+        g_grid_pane_built = true;
+        pane_scale = 1.0f;
+      }
+    }
+  } else {
   for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
     Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
     Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * slot));
@@ -1212,6 +1268,10 @@ void GridCards(uint64_t menu, uint64_t arg) {
       g_grid_pane_built = true;
     }
   }
+  }
+  if (g_log && mock)
+    Log("[store-src] Grid cards: own form, largest %llu bytes of %d a slot\n",
+        static_cast<unsigned long long>(card_bytes_used), Get<int32_t>(st + kCsCardBytes));
   Set<uint64_t>(block + 8, was_free);
   Set<uint64_t>(block + 0x18, was_left);
 
@@ -1306,6 +1366,7 @@ constexpr uint64_t kSetBox = 0x1405028;      // element: (element, 0, 0, width, 
 constexpr uint64_t kCategoryCount = 0x8fd99c;
 
 void FrontCards(uint64_t menu, uint64_t arg) {
+  g_grid_menu = 0;  // the front page is the game's own: its category buttons are not the grid page's column (run mock2)
   const auto component = [&](uint64_t slot) { return CallHookedAt(Ptr(Ptr(menu) + slot), Regs{menu, arg, 0}).x0; };
   const auto add_to = [](uint64_t parent, uint64_t child) {
     CallHookedAt(Ptr(Ptr(parent) + 0xb0), Regs{parent, child});
@@ -2915,7 +2976,7 @@ void RequestPictures(uint64_t menu, uint64_t card, int32_t index) {
 // 0xc05a94: the banner over a card, or 0: limited time (component 13) for card state 4, early access (component 14)
 // when 0x94b658 says so (none in state 6), else the plain banner (component 12) for states 1 to 3, a card already
 // in a list (+0x131), or a card with banner text. Centred over the card's width at height y.
-uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int32_t y) {
+uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int32_t y, int32_t* banner_w = nullptr) {
   const int32_t state = Get<int32_t>(card + kCardState);
   uint64_t method = 0xb0;
   int page = 0xc;
@@ -2933,9 +2994,61 @@ uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int3
   const uint64_t banner = CallHookedAt(Ptr(Ptr(menu) + method),
                                        Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index)}).x0;
   const int32_t w = ElementW(PageElement(menu, page, 4));
+  if (banner_w) *banner_w = w;
   CallHooked(kSetPosition,
              Regs{banner}.S(0, static_cast<float>(width - w) * 0.5f).S(1, static_cast<float>(y)).S(2, 0.0f));
   return banner;
+}
+
+// A card of the grid page in the page's own form (store_layout_src.cpp StoreGridCard), or 0 for a card that form
+// does not cover: only what the game shows with its card component 10 (kinds 0 to 2 and 10 to 12, not the
+// four-panel size class 3). What the game's provider decides when it finishes its own card (0x9529dc case 10 and
+// 0x952228) is decided here the same way: locked (0x94b464, or not for sale in this land now, 0x94b878), whether
+// the description shows, the name's colour (0x94e1cc), and the element the information bubble points at (card
+// +0xf8; set for the pane's button only, the one place the information is asked from). The banner is the game's
+// (Banner), smaller, under the picture. Not carried over: the sale marks (0xc0503c) and the tutorial's pointer.
+void AddChildOf(uint64_t parent, uint64_t child);
+uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float h, bool selected, bool pane) {
+  const uint64_t card = CardOf(menu, index);
+  if (!card) return 0;
+  const int32_t type = Get<int32_t>(card + kCardType);
+  if (type < 0 || (type > 2 && type < 10) || type > 12) return 0;
+  if (const uint64_t sizes = Ptr(card + kCardSizes)) {
+    const uint64_t size = Call0(0x945964, Regs{sizes, 1, Ptr(card + kCardGroupKey) != 0 ? 1u : 0u});
+    if (size && Get<int32_t>(size + 0x20) == 3) return 0;
+  }
+  RequestPictures(menu, card, index);
+  detail::StoreGridCardIn in;
+  in.w = w, in.h = h, in.pane = pane, in.selected = selected;
+  in.locked = CallBool(0x94b464, Regs{card});
+  if (!in.locked && Call0(0x105d988, Regs{})) {
+    const uint64_t now = Call0(0x113baec, Regs{Ptr(Singleton(kSaleTimes) + 0xd0)});
+    in.locked = !CallBool(0x94b878, Regs{card, now & 0xffffffff});
+  }
+  const uint64_t building = Call0(0x94b1c8, Regs{card});
+  bool no_desc = !Call0(0x94e024, Regs{card}) && !Ptr(card + 0x110) && !Get<uint8_t>(card + kCardTaken);
+  if (no_desc && building) {
+    const uint64_t holder = Call0(0x94b3d4, Regs{card});
+    no_desc = (!holder || !Ptr(Call0(0xfd4140, Regs{building}))) && Get<int32_t>(building + 0xa0) == 0;
+  }
+  in.desc = !no_desc && type != 12;
+  in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot;
+  detail::StoreGridCardOut out;
+  Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
+  detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
+  Set<uint64_t>(menu + kMenuSlotEntry, 0);
+  if (!out.top) return 0;
+  if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
+  if (const uint64_t colour = Call0(0x94e1cc, Regs{card}) & 0xffffffff)
+    CallHookedAt(Ptr(Ptr(out.title) + 0x80), Regs{out.title, colour});
+  int32_t banner_w = 0;
+  if (const uint64_t banner = Banner(menu, index, card, 0, 0, &banner_w)) {
+    AddChildOf(out.top, banner);
+    CallHooked(0x13fb5b4, Regs{banner}.S(0, out.mark_scale).S(1, out.mark_scale));
+    CallHooked(kSetPosition, Regs{banner}.S(0, (w - static_cast<float>(banner_w) * out.mark_scale) * 0.5f)
+                                         .S(1, out.mark_y).S(2, 0.0f));
+  }
+  return out.top;
 }
 
 // 0xc04f20: the sale marks on a card with a size record (0xc0503c does the work, shared with other menus). The flag
@@ -3840,6 +3953,7 @@ void InstallStoreSource() {
       g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
       g_grid_column = !SettingOff("ARC_STORE_GRID_COLUMN");
       g_grid_pane = !SettingOff("ARC_STORE_GRID_PANE");
+      g_grid_mock = !SettingOff("ARC_STORE_GRID_MOCK");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
     }
   }

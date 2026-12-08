@@ -95,6 +95,9 @@ int StoreGridCols();
 int StoreGridRows();
 bool StoreGridFeatured();  // the front page is laid out as a grid page (Featured)
 bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
+// store_src.cpp, once a frame: a drag of the rows held at the list's ends; on release, rows to step (+1 later cards,
+// -1 earlier, 0 none; the rows glide back to rest when the drag was short).
+int StoreGridDragStep();
 void StoreGridKeepSize(uint64_t menu, const char* where);
 void StoreGridClosed();  // store_src.cpp: the store is not open (the gliding rows' list is gone)  // store_src.cpp: Store UI Size, the scaled store's root kept centred
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
@@ -163,6 +166,7 @@ float WordsHeight(uint64_t e);  // the laid-out words' height, before any scale 
 constexpr int kBarHideLocked = 1, kBarAfford = 2, kBarNew = 4, kBarLimited = 8, kBarCash = 16, kBarDonuts = 32;
 constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSortName = 4;
 bool StoreBarOn();         // the bar is shown (the grid page with its own cards)
+bool StoreInventoryCat(uint64_t cat);  // an inventory page's category (Inventory, Inventory_Characters, ...)
 double StoreGameVar(const char* name);  // store.cpp: a game script variable (0 when never set or not readable yet)
 int StoreBarFilters();
 int StoreBarSort();

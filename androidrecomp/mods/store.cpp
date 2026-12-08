@@ -262,7 +262,7 @@ void StoreBuildHook(Hooked& h) {
   const bool hide_locked = (env_hide_locked || var_hide_locked) && !env_show_locked;
   const bool no_donuts = (env_no_donuts || var_no_donuts) && !env_show_donuts;
   if (front) sort_mode = 0;
-  const bool bar = detail::StoreBarOn();
+  const bool bar = detail::StoreBarOn() && !(a0 && detail::StoreInventoryCat(a0));  // (no bar on the inventory)
   if (bar && a0 && Readable(a0 + 0x18, 0x60)) BarSortAndFilter(a0, front, trace);
   if (!bar && (sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60)) {
     const uint64_t b = Ptr(a0 + 0x18), e = Ptr(a0 + 0x20);
@@ -562,6 +562,9 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
   bool moved = false;
   if (open) StoreGridKeepSize(sm, "frame start");  // Store UI Size: the scaled store kept centred (store_src.cpp)
   if (open && in.store_notches && !StoreShow(sm, -in.store_notches, &moved)) return false;
+  // A drag of a grid page's rows let go past half a row: a row on, as a notch (store_src.cpp).
+  const int drag_step = open ? StoreGridDragStep() : 0;
+  if (drag_step && !moved && !StoreShow(sm, drag_step, &moved)) return false;
   // A card selected on a grid page (store_src.cpp): the page is laid again where it is, the card in the detail pane.
   if (StoreGridRelayDue() && open && !moved && !StoreShow(sm, 0, &moved)) return false;
   if (open && moved) StoreGridKeepSize(sm, "after scroll");  // a page shown just now: its lay-out put the root back (store_src.cpp)

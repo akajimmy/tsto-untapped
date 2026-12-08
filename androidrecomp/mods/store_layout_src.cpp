@@ -351,7 +351,8 @@ float WordsHeight(uint64_t e) {
 // name at +0x10); its loader 0x12949c4 makes a key from that name (0x13d499c) and asks the texture cache
 // (*0x1afa608) with 0x143d7f0, which answers 0 until the file is loaded. A texture's size is +0x28 and +0x2c
 // (pixels) times +0x18 and +0x1c, as 0x1400b7c sizes an element from it.
-bool TextureSize(uint64_t picture, float* tw, float* th) {
+// file (when not null) gets the queued file's hashed name (entry +0x10, 16 bytes), also while it is not loaded.
+bool TextureSize(uint64_t picture, float* tw, float* th, std::string* file = nullptr) {
   const uint64_t manager = Ref<uint64_t>(At(0x1ae0128));
   if (!manager || !picture) return false;
   const int32_t n = Ref<int32_t>(manager + 0x590);
@@ -360,6 +361,7 @@ bool TextureSize(uint64_t picture, float* tw, float* th) {
   for (int32_t i = n - 1; i >= 0; --i) {
     const uint64_t entry = list + static_cast<uint64_t>(i) * 0x28;
     if (Ref<uint64_t>(entry + 8) != picture) continue;
+    if (file) file->assign(reinterpret_cast<const char*>(entry + 0x10), 16);
     alignas(16) uint8_t key[0x20] = {};
     Call(0x13d499c, Regs{Addr(key), entry + 0x10});
     const uint64_t cache = Ref<uint64_t>(At(0x1afa608));
@@ -475,17 +477,20 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   // texture once the file is loaded (TextureSize); until then the page is laid again (out->unsized). Fitted to its
   // box: rows grow small art up to 1.3 (it is a bitmap) and shrink large art to fit (run tex1: art 116 to 236 wide
   // and 176 to 232 high against a box 331 x 145, so at its own size it ran into the name); the pane up to 1.8.
-  // A picture's size is kept by card name once its file has loaded: the game lets go of a picture's file when no card
-  // shows it, so a row that comes back on a scroll had no size again (run store-grid-size-wheel: Kwik-E-Mart loaded,
-  // scrolled away and back, not loaded). With the size kept, the picture is laid at its fitted scale at once and
-  // draws at that scale when its file arrives (Nick 2026-12-08: "a new road loads in bigger, then shrinks").
+  // A picture's size is kept by its file once loaded: the game lets go of a picture's file when no card shows it, so
+  // a row that comes back on a scroll had no size again (run store-grid-size-wheel: Kwik-E-Mart loaded, scrolled away
+  // and back, not loaded). With the size kept, the picture is laid at its fitted scale at once and draws at that scale
+  // when its file arrives (Nick 2026-12-08: "a new road loads in bigger, then shrinks"). Kept by the file's hashed
+  // name, not the card's: several cards share a name with different art (Nature's Shrub and Tree; Nick 2026-12-08:
+  // "still seeing occasional re-sizing of art (noticed in nature, with shrubs and trees)").
   static std::unordered_map<std::string, std::pair<float, float>> sizes;
   float tw = 0.0f, th = 0.0f;
-  bool known = TextureSize(picture, &tw, &th);
+  std::string file;
+  bool known = TextureSize(picture, &tw, &th, &file);
   bool kept = false;
   if (known) {
-    sizes[in.name] = {tw, th};
-  } else if (const auto it = sizes.find(in.name); it != sizes.end()) {
+    if (!file.empty()) sizes[file] = {tw, th};
+  } else if (const auto it = file.empty() ? sizes.end() : sizes.find(file); it != sizes.end()) {
     tw = it->second.first, th = it->second.second, known = kept = true;
   }
   out->unsized = !known;

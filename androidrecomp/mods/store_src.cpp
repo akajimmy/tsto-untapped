@@ -142,7 +142,16 @@ int32_t Cards(uint64_t cat) {
 }
 
 // 0x99cc6c: the store's front page (byte +0xc8 set, kind 0).
-bool FrontPage(uint64_t cat) { return cat && Get<uint8_t>(cat + kCatFlagC8) && Get<int32_t>(cat + kCatKind) == 0; }
+const char* CatName(uint64_t cat);
+// An inventory page (Inventory, Inventory_Characters, Inventory_Consumables): its first page passes the front-page
+// test too (run store-grid-inv-grid: laid out as Featured, a state switch then called address 0).
+bool InventoryCat(uint64_t cat) {
+  const char* n = cat ? CatName(cat) : nullptr;
+  return n && std::strncmp(n, "Inventory", 9) == 0;
+}
+bool FrontPage(uint64_t cat) {
+  return cat && Get<uint8_t>(cat + kCatFlagC8) && Get<int32_t>(cat + kCatKind) == 0 && !InventoryCat(cat);
+}
 
 // A game string (24 bytes): text at +0; inline when +0 points at +9, length the signed byte at +8; else end at +8.
 uint64_t StrBegin(uint64_t s) { return Ptr(s); }
@@ -673,7 +682,11 @@ const char* CatName(uint64_t cat);
 bool NotAStorePage(uint64_t cat) {
   const char* n = cat ? CatName(cat) : nullptr;
   if (!n) return false;
-  return std::strncmp(n, "Inventory", 9) == 0 || std::strcmp(n, "CharacterSets") == 0 || std::strcmp(n, "Videos") == 0;
+  // The inventory is laid out as grid pages too (2026-12-08, Nick: "take a stab at the 'inventory' side");
+  // ARC_STORE_GRID_INV=0 leaves it the game's own.
+  static const bool inv_grid = !SettingIs("ARC_STORE_GRID_INV", '0');
+  return (!inv_grid && std::strncmp(n, "Inventory", 9) == 0) || std::strcmp(n, "CharacterSets") == 0 ||
+         std::strcmp(n, "Videos") == 0;
 }
 
 void Size(uint64_t menu) {
@@ -1089,6 +1102,19 @@ int g_glide_logged = 0;
 // The glide's clock starts at the list's first draw, not at the lay-out: the frame that lays the page again can take
 // longer than the glide (run glide6: the first draw 1368 ms after the lay-out, the rows already at the end).
 bool g_glide_pending = false;
+int32_t g_glide_last = 0;          // the page's last first card (its last row that fills the page)
+bool g_drag_held = false;          // the rows' list was held by the pointer at the last frame
+// The scrollbar's drag list and thumb (StoreGridDragStep), as last laid: the thumb's x, the track's top, the thumb's
+// travel and place, the page's row and last row, and the list's scroll at rest (-far).
+float g_drag_pos = 0, g_drag_written = 0;  // the rows' drag: where the pointer has taken them, and the scroll last set
+// The store's scale (Store UI Size): the scrolling lists add the pointer's travel in screen pixels to their scroll,
+// which is in the scaled root's units (run store-grid-drag: 300 px of travel moved the rows 250 at 90, the first move
+// of each drag not counted), so the travel is divided by it for the rows to stay under the pointer.
+float g_size_scale = 1.0f;
+uint64_t g_sb_list = 0, g_sb_thumb = 0;
+float g_sb_far = 0, g_sb_x = 0, g_sb_y0 = 0, g_sb_span = 0, g_sb_ty = 0, g_sb_dy = 0;
+int32_t g_sb_row = 0, g_sb_last_row = 0;
+bool g_sb_held = false;
 int g_glide_mid_logged = 0;
 bool GlideCapable() { return g_grid_glide && GridPaneOn() && g_grid_mock; }
 uint32_t GridPool() {
@@ -1199,6 +1225,8 @@ constexpr int32_t kIdBarChip = 0xa9c1;     // + 0 .. 6: Hide locked, Can afford,
 constexpr int32_t kIdBarClear = 0xa9c8;
 constexpr int32_t kIdBarSort = 0xa9c9;     // opens / closes the list of sorts
 constexpr int32_t kIdBarSortItem = 0xa9ca; // + 0 .. 4: the sorts
+constexpr int32_t kIdInvAll = 0xa9cf;      // the inventory column's All row (the inventory's own page)
+uint64_t g_inv_all = 0;                    // that page (category Inventory), from when it was last shown
 bool g_bar = true;
 int g_bar_filters = 0, g_bar_sort = 1;
 bool g_bar_loaded = false, g_bar_open = false, g_bar_reset = false;
@@ -1328,6 +1356,7 @@ void StoreUiSize(uint64_t menu) {
   g_size_y = static_cast<int32_t>(std::round(cy + (static_cast<float>(g_size_home_y) - cy) * s));
   g_size_menu = s < 0.999f ? menu : 0;
   g_size_resets = 0;
+  g_size_scale = s;
   CallHooked(0x13fb5b4, Regs{root}.S(0, s).S(1, s));
   // The position read back is the one set plus the root's home offset (run s3: set 230,174, read 197,211 with home
   // -33,37), so the one set is the wanted one minus the home offset (0,0 at full size).
@@ -1357,8 +1386,8 @@ uint64_t CardOf(uint64_t menu, int32_t index);  // (further down, with the cards
 // per mockup pixel: 12 px bold words; chips are pills (radius 13, 1 px #555 outline, padding 4 by 9; on: #ffd640 with
 // #111 words); 6 px gaps; the bar padded 6 by 10 with a 1 px #3a3a3a line under it; the item count in #9a9a9a, Clear
 // underlined in #7fb7ff, the sort control a #0c0c0c box (radius 4, 1 px #555 outline) with its arrow at the right end.
-// With the sort list open, its rows under the control, over the cards, each its own press. Round ends are drawn as
-// thin upright slices (the game has no rounded rectangle): an outline is two slices' worth per column, top and bottom.
+// With the sort list open, its rows under the control, over the cards, each its own press. The round parts are
+// pictures of the port's own (pill, box below).
 void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, int32_t count, float k) {
   const uint64_t block = Ptr(menu + kMenuBlock);
   const int64_t left0 = static_cast<int64_t>(Ptr(block + 0x18));
@@ -1373,40 +1402,68 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     AddToRoot(menu, r);
     ++rects;
   };
-  const float step = std::max(2.0f, std::round(1.5f * k));  // the slices' width
-  // A rounded box, filled (stroke 0) or outlined (stroke > 0), corner radius r.
-  const auto rounded = [&](uint32_t colour, float x, float ry, float w, float rh, float r, float stroke) {
-    x = std::round(x), ry = std::round(ry), w = std::round(w), rh = std::round(rh);
-    r = std::min(std::round(r), std::floor(std::min(w, rh) * 0.5f));
-    if (stroke <= 0.0f) {
-      rect(colour, x + r, ry, w - 2.0f * r, rh);
+  // The round parts are smooth white pictures packed by tools\mod_scripts.py (mods\art\bar_*.png, drawn by
+  // tools\make_mod_art.py), coloured here (a picture's colour multiplies it) and scaled to size; the straight parts are
+  // rectangles. A file picture draws centred on its position (CODE-MAP "A file picture's size from its texture").
+  // Before (run bar3 to bar8, promoted c242a56) the ends were stacks of flat slices: jagged (Nick), and about 230
+  // rectangles, which ran the menu's block short in his store, so the sort list's background was left out.
+  int pictures = 0;
+  // file's picture w wide (its texture tex_w), its left edge at x and its middle at height mid.
+  const auto piece = [&](const char* file, uint32_t colour, float x, float mid, float w, float tex_w) {
+    if (w <= 0.0f) return;
+    if (static_cast<int64_t>(Ptr(block + 0x18)) < 0x8000) { ++skipped; return; }
+    const uint64_t p = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(file), 0, 0, 0, 0}
+                                                  .S(0, 0.0f).S(1, 0.0f)).x0;
+    if (!p) return;
+    const float s = w / tex_w;
+    CallHooked(0x13fb5b4, Regs{p}.S(0, s).S(1, s));
+    CallHookedAt(Ptr(Ptr(p) + 0x80), Regs{p, colour});
+    // A file picture is drawn from its top-left corner (run store-bar 2026-12-08 13:04: placed by its centre, every
+    // cap and corner sat half its size down and right). Its drawn height: the caps are 32x64, the corners 32x32 and
+    // the arrows 64x32.
+    const float h = std::strstr(file, "_cap_") ? 2.0f * w : (std::strstr(file, "_arrow_") ? 0.5f * w : w);
+    CallHooked(kSetPosition, Regs{p}.S(0, x).S(1, mid - 0.5f * h).S(2, 0.0f));
+    AddToRoot(menu, p);
+    ++pictures;
+  };
+  // A pill (the chips): h high, round ends of radius h / 2; filled, or outlined px thick (the ring pictures are 1/24
+  // of their height thick: px in a 24 px mockup chip).
+  const auto pill = [&](uint32_t colour, bool ring, float x, float py, float w, float ph) {
+    x = std::round(x), py = std::round(py), w = std::round(w), ph = std::round(ph);
+    const float r = ph * 0.5f;
+    piece(ring ? "mod_bar_cap_ring_l.rgb" : "mod_bar_cap_fill_l.rgb", colour, x, py + r, r, 32.0f);
+    piece(ring ? "mod_bar_cap_ring_r.rgb" : "mod_bar_cap_fill_r.rgb", colour, x + w - r, py + r, r, 32.0f);
+    // The middle overlaps each end by a pixel: where r is a half pixel a seam showed between them (run store-bar
+    // 13:06, Hide locked).
+    if (ring) {
+      const float t = std::max(1.0f, std::round(ph / 24.0f));
+      rect(colour, x + r - 1.0f, py, w - 2.0f * r + 2.0f, t);
+      rect(colour, x + r - 1.0f, py + ph - t, w - 2.0f * r + 2.0f, t);
     } else {
-      rect(colour, x + r, ry, w - 2.0f * r, stroke);
-      rect(colour, x + r, ry + rh - stroke, w - 2.0f * r, stroke);
+      rect(colour, x + r - 1.0f, py, w - 2.0f * r + 2.0f, ph);
     }
-    const float ri = r - stroke;
-    for (float dx = 0.0f; dx < r; dx += step) {
-      const float sw = std::min(step, r - dx);
-      const float d = r - (dx + sw * 0.5f);  // from the corner's centre, across
-      const float a = std::round(std::sqrt(std::max(0.0f, r * r - d * d)));  // the outer edge's rise above the centre
-      for (int side = 0; side < 2; ++side) {
-        const float sx = side == 0 ? x + dx : x + w - dx - sw;
-        const float top = ry + r - a, bottom = ry + rh - r + a;  // the slice's outer top and bottom
-        if (stroke <= 0.0f) {
-          rect(colour, sx, top, sw, bottom - top);
-        } else {
-          const float b = d < ri ? std::round(std::sqrt(ri * ri - d * d)) : -1.0f;
-          if (b < 0.0f) {  // outside the inner curve: the whole slice is outline
-            rect(colour, sx, top, sw, bottom - top);
-          } else {
-            // (at least the stroke: a and b rounded alike left gaps in the outline, run bar3)
-            const float seg = std::max(stroke, a - b);
-            rect(colour, sx, top, sw, seg);
-            rect(colour, sx, bottom - seg, sw, seg);
-          }
-        }
-      }
+  };
+  // A box with round corners of radius r (the sort control, its list): filled in one colour, outlined in another
+  // (the ring pictures are a quarter of the radius thick: 1 px at the mockup's radius 4).
+  const auto box = [&](uint32_t fill, uint32_t line_colour, float x, float py, float w, float bh, float r) {
+    x = std::round(x), py = std::round(py), w = std::round(w), bh = std::round(bh), r = std::round(r);
+    const float t = std::max(1.0f, std::round(r / 4.0f));
+    static const char* const kFill[] = {"mod_bar_corner_fill_tl.rgb", "mod_bar_corner_fill_tr.rgb",
+                                        "mod_bar_corner_fill_bl.rgb", "mod_bar_corner_fill_br.rgb"};
+    static const char* const kRing[] = {"mod_bar_corner_ring_tl.rgb", "mod_bar_corner_ring_tr.rgb",
+                                        "mod_bar_corner_ring_bl.rgb", "mod_bar_corner_ring_br.rgb"};
+    for (int c = 0; c < 4; ++c) {
+      const float cx = (c & 1) ? x + w - r : x, cy = (c & 2) ? py + bh - r : py;
+      piece(kFill[c], fill, cx, cy + r * 0.5f, r, 32.0f);
+      piece(kRing[c], line_colour, cx, cy + r * 0.5f, r, 32.0f);
     }
+    rect(fill, x + r, py, w - 2.0f * r, bh);
+    rect(fill, x, py + r, r, bh - 2.0f * r);
+    rect(fill, x + w - r, py + r, r, bh - 2.0f * r);
+    rect(line_colour, x + r, py, w - 2.0f * r, t);
+    rect(line_colour, x + r, py + bh - t, w - 2.0f * r, t);
+    rect(line_colour, x, py + r, t, bh - 2.0f * r);
+    rect(line_colour, x + w - t, py + r, t, bh - 2.0f * r);
   };
   // Words at the mockup's 12 px (a line 1.2 of it): bold in the card name's look (page 10 element 9), else the
   // description's (12). A shrunk text is drawn from where it is put; its measures are before the scale.
@@ -1424,7 +1481,7 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     }
     return p;
   };
-  const auto words = [&](const std::string& s, uint32_t colour, bool bold) -> Words {
+  const auto words = [&](const std::string& s, uint32_t colour, bool bold, float size = 12.0f) -> Words {
     Words t;
     const float lh = line_of(bold);
     t.e = detail::StorePlainText(menu, bold ? 9 : 12, 10, 0, s, 800.0f, 4);
@@ -1433,7 +1490,7 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     // height (8.6 px in the mockup), about 0.7 of the "Ag" line match (run bar3: Hide locked 216 px wide, about 120
     // wanted).
     // The regular look (page 10 element 12) came out a quarter smaller than the bold at the same factor (run bar7).
-    t.s = (lh > 0.0f ? line / lh : 0.85f) * (bold ? 0.7f : 0.85f);
+    t.s = (lh > 0.0f ? line / lh : 0.85f) * (bold ? 0.7f : 0.85f) * (size / 12.0f);
     CallHooked(0x13fb5b4, Regs{t.e}.S(0, t.s).S(1, t.s));
     CallHookedAt(Ptr(Ptr(t.e) + 0x80), Regs{t.e, colour});
     t.w = std::ceil(detail::WordsWidth(t.e) * t.s);
@@ -1463,8 +1520,8 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
   const auto chip = [&](const char* s, bool on, int32_t id) {
     const Words t = words(s, on ? 0x111111ffu : 0xcfcfcfffu, true);
     const float w = t.w + 2.0f * pad;
-    if (on) rounded(0xffd640ffu, x, cy, w, ch, 13.0f * k, 0.0f);
-    else rounded(0x555555ffu, x, cy, w, ch, 13.0f * k, px);
+    if (on) pill(0xffd640ffu, false, x, cy, w, ch);
+    else pill(0x555555ffu, true, x, cy, w, ch);
     place(t, x + pad, cy, ch);
     touch(id, x, cy, w, ch);
     if (g_log) Log("[store-src] Bar chip: %s %s at %.0f,%.0f %.0fx%.0f, id %#x\n", s, on ? "on" : "off", x, cy, w, ch, id);
@@ -1497,6 +1554,15 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     if (g_log) Log("[store-src] Bar clear at %.0f,%.0f %.0fx%.0f\n", x - gap * 0.5f, cy, t.w + gap, ch);
     x += t.w + gap;
   }
+  // Nothing left after the filters: the mockup's .empty (16 px, centred, 120 px down; its hint in the count's look)
+  // in place of the game's "nothing available in this category" (GridCards leaves that out then).
+  if (count == 0 && f) {
+    const Words a = words("Nothing matches these filters.", 0xeeeeeeffu, true, 16.0f);
+    const Words b = words("Clear a filter or pick another category.", 0x9a9a9affu, false);
+    const float mid = (x0 + x1) * 0.5f, ty = y + h + std::round(120.0f * k);
+    place(a, mid - a.w * 0.5f, ty, a.h);
+    place(b, mid - b.w * 0.5f, ty + a.h + std::round(4.0f * k), b.h);
+  }
   // The sort control: the select's box, its words and a small down arrow at its right.
   const float arrow = std::round(4.0f * k);  // the arrow's half width
   const Words st = words(kSortWords[g_bar_sort], 0xeeeeeeffu, true);
@@ -1504,16 +1570,11 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
   const float sh = std::round(line + 6.0f * k + 2.0f * px);
   const float sw = st.w + 2.0f * spad + 2.0f * arrow + spad, sx = std::max(x + gap, x1 - sw - std::round(10.0f * k));
   const float sy = std::round(y + (h - px - sh) * 0.5f);
-  rounded(0x0c0c0cffu, sx, sy, sw, sh, 4.0f * k, 0.0f);
-  rounded(0x555555ffu, sx, sy, sw, sh, 4.0f * k, px);
+  box(0x0c0c0cffu, 0x555555ffu, sx, sy, sw, sh, 4.0f * k);
   place(st, sx + spad, sy, sh);
-  {
-    const float ax = sx + sw - spad - 2.0f * arrow, ay = std::round(sy + sh * 0.5f - arrow * 0.5f);
-    for (float i = 0.0f; i < arrow; i += px) {  // a down-pointing (up when open) triangle, a row at a time
-      const float row = g_bar_open ? arrow - px - i : i;
-      rect(0xeeeeeeffu, ax + i, ay + row, 2.0f * (arrow - i), px);
-    }
-  }
+  // the arrow: a picture 2 x 1 (down, or up while the list is open)
+  piece(g_bar_open ? "mod_bar_arrow_up.rgb" : "mod_bar_arrow_down.rgb", 0xeeeeeeffu, std::round(sx + sw - spad - 2.0f * arrow),
+        sy + sh * 0.5f, 2.0f * arrow, 64.0f);
   touch(kIdBarSort, sx, sy, sw, sh);
   if (g_log)
     Log("[store-src] Bar sort: %s at %.0f,%.0f %.0fx%.0f%s (bar %.0f to %.0f, chips end %.0f)\n", kSortWords[g_bar_sort], sx,
@@ -1523,15 +1584,15 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     Words item[5];
     float lw = sw;
     for (int i = 0; i < 5; ++i) {
-      item[i] = words(kSortWords[i], i == g_bar_sort ? 0xffd640ffu : 0xeeeeeeffu, false);
+      // in the control's own look (Nick: the list's words were larger than the control's, the regular look)
+      item[i] = words(kSortWords[i], i == g_bar_sort ? 0xffd640ffu : 0xeeeeeeffu, true);
       lw = std::max(lw, item[i].w + 2.0f * spad);
     }
-    const float ih = std::round(line + 8.0f * k);
-    const float lx = sx + sw - lw, ly = sy + sh + 2.0f * px, lh = ih * 5.0f + 2.0f * px;
-    rounded(0x0c0c0cffu, lx, ly, lw, lh, 4.0f * k, 0.0f);
-    rounded(0x555555ffu, lx, ly, lw, lh, 4.0f * k, px);
+    const float ih = std::round(line + 8.0f * k), edge = std::round(4.0f * k);  // (rows clear of the round corners)
+    const float lx = sx + sw - lw, ly = sy + sh + 2.0f * px, lh = ih * 5.0f + 2.0f * edge;
+    box(0x0c0c0cffu, 0x555555ffu, lx, ly, lw, lh, 4.0f * k);
     for (int i = 0; i < 5; ++i) {
-      const float iy = ly + px + ih * static_cast<float>(i);
+      const float iy = ly + edge + ih * static_cast<float>(i);
       if (i == g_bar_sort) rect(0x2c2c2cffu, lx + px, iy, lw - 2.0f * px, ih);
       place(item[i], lx + spad, iy, ih);
       touch(kIdBarSortItem + i, lx, iy, lw, ih);
@@ -1539,7 +1600,7 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     }
   }
   if (g_log)
-    Log("[store-src] Bar: %d rects%s, block %lld bytes free before, %lld after\n", rects,
+    Log("[store-src] Bar: %d rects, %d pictures%s, block %lld bytes free before, %lld after\n", rects, pictures,
         skipped ? " (some left out: block short)" : "", static_cast<long long>(left0),
         static_cast<long long>(static_cast<int64_t>(Ptr(block + 0x18))));
 }
@@ -1557,6 +1618,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
   const int32_t last = GridLastStart(count);
   Set<int32_t>(st + kCsLastStart, last);
   g_glide_list = 0;  // (set again below when this page's rows glide)
+  g_glide_last = last;
+  g_sb_list = 0, g_sb_held = false;  // (set again below when the page has a scrollbar)
 
   const uint64_t base = CallHookedAt(Ptr(Ptr(menu) + 0x90), Regs{menu, arg, 0}).x0;
   const float y = static_cast<float>(top);
@@ -1614,13 +1677,24 @@ void GridCards(uint64_t menu, uint64_t arg) {
   // number in the store's list), scaled and stacked. Its press id is the grid's base plus the category's number.
   int32_t column_w = 0, column_n = 0;
   float column_toggle_h = 0.0f;  // the column's toggle row: the bar is as high, level with it
-  const int32_t cats = static_cast<int32_t>(Call0(0x8fd99c, Regs{store}));
+  std::vector<uint64_t> late_touch;  // the column's own touch areas, added to the root last (over the rows' list)
+  // On an inventory page the column is the inventory's three categories (store +0x1f8, +0x200, +0x208, the press
+  // handler's fixed buttons 0xa954 to 0xa956), made as the game's own inventory page makes its tiles: component 6 with
+  // instances -3, -2 and -1 (run store-grid-inventory, the game's page).
+  const bool inv_page = InventoryCat(Ptr(menu + kMenuCategory));
+  const int32_t cats = inv_page ? 3 : static_cast<int32_t>(Call0(0x8fd99c, Regs{store}));
+  const auto column_cat = [&](int32_t i) {
+    return inv_page ? Ptr(store + 0x1f8 + 8 * static_cast<uint64_t>(i)) : Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8);
+  };
+  if (inv_page && g_log)
+    for (int32_t i = 0; i < 3; ++i) Log("[store-src] Grid column: inventory category %d %s\n", i, CatName(column_cat(i)));
   if (g_grid_panel && g_grid_column) {
     // With Featured on, the column starts with a Featured tile (row 0) and the categories follow it.
-    const int32_t lead = g_grid_featured && g_glue_source ? 1 : 0;
+    const int32_t lead = inv_page || (g_grid_featured && g_glue_source) ? 1 : 0;  // (the inventory's: All)
     // Sized so every row fits the column's height (with the toggle row, half a row, over them), between 0.35 and
     // 0.55 of the button's own size.
-    const int32_t wanted = cats + lead;
+    // (The inventory's rows are sized as the store's column is, so the two look alike.)
+    const int32_t wanted = inv_page ? static_cast<int32_t>(Call0(0x8fd99c, Regs{store})) + 1 : cats + lead;
     float cs = wanted > 0 ? static_cast<float>(height) / ((static_cast<float>(wanted) + 0.5f) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
     if (cs > 0.55f) cs = 0.55f;
     if (cs < 0.35f) cs = 0.35f;
@@ -1677,47 +1751,69 @@ void GridCards(uint64_t menu, uint64_t arg) {
     const uint64_t current = Ptr(menu + kMenuCategory);
     int32_t marked = -1;  // a row of the column
     for (int32_t i = 0; i < column_n; ++i)  // the store's category list (+0x238) is the column's order
-      if (Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8) == current) marked = i + lead;
+      if (column_cat(i) == current) marked = i + lead;
     if (lead && FrontPage(current)) marked = 0;
     if (g_log)
       Log("[store-src] Grid column: current category at %d\n[store-src] Grid column: %s, toggle at %.0f,%.0f, rows from %.0f "
           "by %.0f, icons %.0f wide at %.0f, names at %.0f\n", marked, g_grid_wide ? "wide" : "narrow", icons_x, y, rows_y,
           bh, bw, icons_x, names_x);
-    if (lead) {
-      // The Featured row: the game's store icon, bare like the categories' icons (the file picture the store's own
-      // bottom button uses, ICO_STOR_Store_SM.rgb, made by the game's picture maker 0x127f050 as kind 0, a file
-      // picture queued with the menu manager). On a category page it carries the back arrow's id (2020): the game's
-      // own way back to the front page. On Featured itself it takes no press.
+    // A row made of a file picture (bare, as the categories' icons are; the game's picture maker 0x127f050, kind 0, a
+    // file picture queued with the menu manager), its touch area with the given id (none for 0) and, wide, its name.
+    // fw x fh: the file's own size, used while it is not loaded yet (its element measures 0 until then; the sizes are
+    // the .rgb headers in the menu packages).
+    const auto file_row = [&](int32_t row, const char* file, uint32_t id, const std::string& name, float fw, float fh) {
       const float pad = std::round(bh * 0.05f);
-      const float tx = icons_x + pad, ty = std::round(rows_y) + pad;
+      const float tx = icons_x + pad, ty = std::round(rows_y + bh * static_cast<float>(row)) + pad;
       const float tw = std::round(bw - 2.0f * pad), th = std::round(bh - 2.0f * pad);
-      static const char kIcon[] = "ICO_STOR_Store_SM.rgb";
-      const uint64_t icon = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(kIcon), 0, 0, 0, 0}
+      const uint64_t icon = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(file), 0, 0, 0, 0}
                                                       .S(0, 0.0f).S(1, 0.0f)).x0;
       if (icon) {
         float iw = static_cast<float>(ElementW(icon)), ih = static_cast<float>(ElementH(icon));
-        if (g_log) Log("[store-src] Grid column: Featured icon %.0fx%.0f\n", iw, ih);
-        if (iw <= 0 || ih <= 0) iw = ih = 96.0f;  // (not known until the file is loaded)
+        if (g_log) Log("[store-src] Grid column: row %d icon %s %.0fx%.0f\n", row, file, iw, ih);
+        if (iw <= 0 || ih <= 0) iw = fw, ih = fh;  // (not known until the file is loaded)
         const float is = std::min(tw / iw, th / ih) * 0.8f;
         CallHooked(0x13fb5b4, Regs{icon}.S(0, is).S(1, is));
         CallHooked(kSetPosition, Regs{icon}.S(0, tx + (tw - iw * is) * 0.5f).S(1, ty + (th - ih * is) * 0.5f).S(2, 0.0f));
         AddToRoot(menu, icon);
       }
-      if (!FrontPage(current)) {
+      if (id) {
         const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
-        // Wide, the whole row (icon, gap and name) is the way back.
+        // Wide, the whole row (icon, gap and name) takes the press.
         const float rw = g_grid_wide ? std::round(bw + gap + name_w - pad) : tw;
-        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, 2020}.S(0, rw).S(1, th)).x0;
+        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, id}.S(0, rw).S(1, th)).x0;
         Set<uint64_t>(touch + 0x138, empty());
         Set<uint64_t>(touch + 0x140, empty());
         CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
         CallHooked(kSetPosition, Regs{touch}.S(0, tx).S(1, ty).S(2, 0.0f));
-        AddToRoot(menu, touch);
+        // Added to the root after the rows' list, which spans the column's area too: the port's mouse search takes the
+        // list first and finds nothing under it (run store-grid-inv-grid: "left click on no button").
+        late_touch.push_back(touch);
       }
+      if (g_grid_wide) label(name, std::round(rows_y + bh * static_cast<float>(row)), bh, names_x, name_w, false);
+    };
+    if (inv_page) {
+      // The inventory's column (Nick 2026-12-08, the mockup's section 6): All (the inventory's own page, store +0x210,
+      // the crate's icon), then Characters, Buildings and Decorations with the icons inventorylists.xml gives them;
+      // their presses are the game's fixed buttons 0xa954 to 0xa956, All's is the grid's own kIdInvAll.
+      static const char* const kInvIcons[] = {"ICO_STOR_Characters.rgb", "ICO_STOR_Buildings.rgb", "ICO_STOR_Decorations.rgb"};
+      static const float kInvSizes[][2] = {{124, 154}, {158, 118}, {108, 156}};
+      static const std::string kAll = "All";
+      // All is the Inventory page itself, kept from when it was shown (store +0x210 is empty when the crate opens it).
+      if (std::strcmp(CatName(current), "Inventory") == 0) g_inv_all = current;
+      const bool on_all = current == g_inv_all;
+      if (g_log) Log("[store-src] Grid column: inventory page %s, All %s\n", CatName(current), g_inv_all ? "known" : "not known");
+      file_row(0, "ICO_STOR_Inventory_SM.rgb", on_all || !g_inv_all ? 0u : static_cast<uint32_t>(kIdInvAll), kAll, 106, 112);
+      if (on_all) marked = 0;
+      for (int32_t i = 0; i < column_n; ++i)
+        file_row(i + 1, kInvIcons[i], static_cast<uint32_t>(0xa954 + i), title_of(column_cat(i)), kInvSizes[i][0], kInvSizes[i][1]);
+    } else if (lead) {
+      // The Featured row: the game's store icon (the file the store's own bottom button uses). On a category page it
+      // carries the back arrow's id (2020): the game's own way back to the front page. On Featured itself it takes no
+      // press.
       static const std::string kFeaturedName = "Featured";
-      if (g_grid_wide) label(kFeaturedName, std::round(rows_y), bh, names_x, name_w, false);
+      file_row(0, "ICO_STOR_Store_SM.rgb", FrontPage(current) ? 0u : 2020u, kFeaturedName, 104, 96);
     }
-    for (int32_t i = 0; i < column_n; ++i) {
+    for (int32_t i = 0; i < column_n && !inv_page; ++i) {
       Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
       const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
                                                                          static_cast<uint32_t>(i)}).x0;
@@ -1735,7 +1831,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
       if (g_log && i == 0)
         Log("[store-src] Grid column: button %dx%d, laid out as %.0fx%.0f\n", ElementW(button), ElementH(button), bw, bh);
       if (g_grid_wide) {
-        const uint64_t cat = Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8);
+        const uint64_t cat = column_cat(i);
         const std::string name = title_of(cat);
         if (g_log) Log("[store-src] Grid column: row %d %s = %s\n", i + lead, CatName(cat), name.c_str());
         const float ry = std::round(rows_y + bh * static_cast<float>(i + lead));
@@ -1779,7 +1875,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
   float cards_right = static_cast<float>(column_w), pane_scale = 0.0f;  // the rows' right edge, from the area's left
   const bool mock = GridPaneOn() && g_grid_mock;
   // The sort and filter bar takes a strip across the top of the rows (the pane keeps the whole height).
-  const bool bar_on = mock && g_bar;
+  // Not on an inventory page: its cards are stored things, not priced items (the mockup's inventory has no price
+  // filters).
+  const bool bar_on = mock && g_bar && !InventoryCat(Ptr(menu + kMenuCategory));
   if (bar_on) BarLoad();
   // Sized from the mockup at its own scale: its panel is 1200 px wide, its bar 37 high (12 px words, chips 4 px
   // padding and a 1 px outline, the bar 6 px padding and a 1 px line under it).
@@ -1856,7 +1954,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
     // run glide2 faulted when a container was put there), so a BGMenuScrollable is made with the game's maker for
     // one (0x1280894(menu, arg; s0 width, s1 height): the list and its contents container from the menu's block,
     // 0x1f0 + 0x108 bytes), placed at the rows' area after the base, so it is drawn over it.
-    const float vis_w = static_cast<float>(column_w) + mw * static_cast<float>(cols), vis_h = mh * static_cast<float>(rows);
+    // The list starts right of the column (2026-12-08): over it, the port's mouse search took the list first and the
+    // column's own touch areas got no clicks (run store-grid-inv-grid).
+    const float vis_w = mw * static_cast<float>(cols), vis_h = mh * static_cast<float>(rows);
     const uint64_t scroller = glide ? CallHooked(0x1280894, Regs{menu, arg}.S(0, vis_w).S(1, vis_h)).x0 : 0;
     const uint64_t contents = scroller ? Ptr(scroller + 0x138) : 0;
     if (!contents) glide = false;
@@ -1881,7 +1981,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
     } else {
       g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false;
     }
-    const float list_x = static_cast<float>(ElementX(area));
+    const float list_x = static_cast<float>(ElementX(area) + column_w);
     // A card in its place: in the list's contents (the list's frame, one row down for the row above) or on the root.
     const auto hang = [&](uint64_t e, float cx, float cy) {
       if (glide) {
@@ -1920,7 +2020,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
       // in the pool slots after the pane's, without touch areas: they are only on screen while gliding.
       g_grid_no_touch = true;
       int32_t extra = 0;
-      const float x_at = list_x + static_cast<float>(column_w);
+      const float x_at = list_x;
       for (int32_t i = 0; i < 2 * cols; ++i) {
         const int32_t place = i < cols ? i - cols : per_page + (i - cols);
         if (first + place < 0 || first + place >= count) continue;
@@ -1936,7 +2036,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
       // the two extra, its scroll at rest one row down (the row above out of sight), clamped by its method +0x108 to
       // between two rows down and none.
       const uint64_t list = scroller;
-      PlaceAt(list, ElementX(area), ry);
+      PlaceAt(list, ElementX(area) + column_w, ry);
       AddToRoot(menu, list);
       Set<int32_t>(list + 0xb8, static_cast<int32_t>(std::ceil(vis_w)));
       Set<int32_t>(list + 0xbc, static_cast<int32_t>(std::ceil(vis_h)));
@@ -1959,7 +2059,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
       Set<uint8_t>(list + 0xcd, 1);
       CallHooked(kSetVisible, Regs{list, 1});
       g_glide_list = list;
-      g_glide_x0 = static_cast<float>(column_w), g_glide_y0 = 0.0f;
+      g_glide_x0 = 0.0f, g_glide_y0 = 0.0f;
       g_glide_x1 = vis_w, g_glide_y1 = vis_h;
       g_glide_logged = 0;
       if (g_log) {
@@ -2085,20 +2185,52 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const uint64_t thumb = CallHooked(0x12807e4, Regs{menu, 0x6a6a6affu}.S(0, bar_w).S(1, th)).x0;
       CallHooked(kSetPosition, Regs{thumb}.S(0, bx).S(1, std::round(ty)).S(2, 0.0f));
       AddToRoot(menu, thumb);
-      if (g_log) Log("[store-src] Grid scrollbar: row %d of %d, %d on screen\n", first / cols, all_rows, rows);
+      // Dragging the thumb (2026-12-08, Nick: "i should be able to click and drag the scroll bar"): an empty scrolling
+      // list (the game's maker 0x1280894, as the rows' list) over the track, three bars wide so it is easy to hit,
+      // laid far taller than it is so its clamp never stops it. While it is held its scroll is the pointer's travel
+      // since the press; StoreGridDragStep moves the thumb by it and, on release, the page steps to the row the thumb
+      // was left at.
+      const float hit_w = bar_w * 3.0f, far = 100000.0f;
+      const uint64_t sb = CallHooked(0x1280894, Regs{menu, arg}.S(0, hit_w).S(1, rows_h)).x0;
+      if (sb && Ptr(sb + 0x138)) {
+        PlaceAt(sb, static_cast<int32_t>(bx - bar_w), ry);
+        AddToRoot(menu, sb);
+        Set<int32_t>(sb + 0xb8, static_cast<int32_t>(std::ceil(hit_w)));
+        Set<int32_t>(sb + 0xbc, static_cast<int32_t>(std::ceil(rows_h)));
+        Set<float>(sb + 0x100, hit_w), Set<float>(sb + 0x104, rows_h);
+        Set<float>(sb + 0x128, hit_w), Set<float>(sb + 0x12c, rows_h + 2.0f * far);
+        Set<float>(sb + 0x118, 0.0f), Set<float>(sb + 0x11c, -far);
+        Set<uint8_t>(sb + 0x190, 0), Set<uint8_t>(sb + 0x1e4, 0), Set<int32_t>(sb + 0x1d0, 0);
+        Set<uint8_t>(sb + 0x192, 1);
+        Set<uint8_t>(sb + 0xcd, 1);
+        CallHooked(kSetVisible, Regs{sb, 1});
+        g_sb_list = sb, g_sb_thumb = thumb, g_sb_far = far;
+        g_sb_x = bx, g_sb_y0 = ry, g_sb_span = span, g_sb_ty = std::round(ty);
+        g_sb_row = first / cols, g_sb_last_row = last_row;
+      }
+      if (g_log) Log("[store-src] Grid scrollbar: row %d of %d, %d on screen, drag list %s, track x %.0f y %.0f h %.0f, thumb y %.0f h %.0f\n",
+                     first / cols, all_rows, rows, g_sb_list ? "made" : "not made", bx, ry, rows_h, std::round(ty), th);
     }
   }
 
+  for (const uint64_t t : late_touch) AddToRoot(menu, t);
   if (bar_on)
     GridBar(menu, arg, static_cast<float>(ElementX(area) + column_w),
             static_cast<float>(ElementX(area) + width) - std::round(static_cast<float>(width) * 0.22f) - 4.0f, y, bar_h,
             count, bar_k);
   Hide(PageElement(menu, 0, 0x1d));  // the two scroll arrows: they scroll the list, which is not shown
   Hide(PageElement(menu, 0, 0x18));
-  if (CallBool(0x99cc8c, Regs{Ptr(menu + kMenuCategory)})) {
+  // The game's "nothing available in this category": centred in the rows' area (Nick 2026-12-08: it was centred
+  // across the whole page, over the column); with the bar's filters on, GridBar says so in its own words instead.
+  if (CallBool(0x99cc8c, Regs{Ptr(menu + kMenuCategory)}) && !(bar_on && g_bar_filters)) {
     const uint64_t empty = CallHookedAt(Ptr(Ptr(menu) + 0xc8), Regs{menu, arg, 0}).x0;
-    PlaceAt(empty, ElementX(area), ry);
+    const float rows_x0 = static_cast<float>(ElementX(area) + column_w);
+    const float rows_x1 = static_cast<float>(ElementX(area) + width) - (mock ? std::round(static_cast<float>(width) * 0.22f) : 0.0f);
+    const float ew = static_cast<float>(empty ? ElementW(empty) : width), eh = static_cast<float>(empty ? ElementH(empty) : 0);
+    const float ex = std::round((rows_x0 + rows_x1 - ew) * 0.5f), ey = std::round(ry + (rows_h - eh) * 0.4f);
+    PlaceAt(empty, static_cast<int32_t>(ex), ey);
     AddToRoot(menu, empty);
+    if (g_log) Log("[store-src] Grid empty: %.0fx%.0f at %.0f,%.0f (rows %.0f to %.0f)\n", ew, eh, ex, ey, rows_x0, rows_x1);
   }
   g_grid_menu = menu;
   {
@@ -4110,10 +4242,68 @@ std::vector<detail::StoreGridFact> CardFacts(uint64_t card, const std::string& s
 // carried over: the tutorial's pointer.
 void AddChildOf(uint64_t parent, uint64_t child);
 void SaleMarks(uint64_t menu, uint64_t size, uint64_t a, uint64_t b, int32_t index, int32_t slot);
+constexpr int32_t kIdInvUse = 0x42fa;  // + slot: the inventory card's Use button (the press handler's range)
+uint64_t GridStoredCard(uint64_t menu, uint64_t card, int32_t index, int32_t slot, float w, float h, bool selected,
+                        bool pane) {
+  RequestPictures(menu, card, index);
+  const uint64_t holder = Call0(0x94b3d4, Regs{card});
+  const int32_t left = holder ? static_cast<int32_t>(Call0(0xfb85bc, Regs{holder})) : 0;
+  detail::StoreGridCardIn in;
+  in.w = w, in.h = h, in.pane = pane, in.selected = selected;
+  in.name = CardName(card);
+  if (pane && CardHasDescription(card)) in.text = CardDescription(menu, index);
+  // The mockup's .price.own (#3a3f4a) on a card, .buy.place (#2f7fd8) and its word Place in the pane (the game has
+  // no GEN_Place text; its own button says Use, GEN_Use).
+  if (pane) {
+    in.price = "Place";
+    in.price_colour = 0x2f7fd8ffu;
+  } else {
+    in.price = "x " + std::to_string(left);
+    in.price_colour = 0x3a3f4affu;
+  }
+  std::vector<detail::StoreGridFact> facts;
+  if (pane) {
+    detail::StoreGridFact f;
+    f.label = "In inventory";
+    detail::StoreGridAmount a;
+    a.amount = std::to_string(left);
+    f.amounts.push_back(a);
+    facts.push_back(f);
+    in.facts = &facts;
+  }
+  if (g_log)
+    Log("[store-src] Grid stored card %d: \"%s\" kind %d, %d left%s\n", index, in.name.c_str(),
+        Get<int32_t>(card + kCardType), left, pane ? " (pane)" : "");
+  in.id_card = pane ? kIdInvUse + slot : kIdCard + slot;
+  in.id_info = kIdInfo + slot;
+  in.id_buy = kIdInvUse + slot;
+  in.no_touch = g_grid_no_touch;
+  in.hide_unsized = g_grid_hide_unsized;
+  // The characters that come with a stored building (Fat Tony with Alcatraaaz's Mansion), as on the game's own
+  // inventory card and on the store's cards: the game's routine for them (SaleMarks).
+  in.with_picture = [&](uint64_t parent, uint64_t picture) {
+    const uint64_t sizes = Ptr(card + kCardSizes);
+    const uint64_t size = sizes ? Call0(0x945964, Regs{sizes, 1, Ptr(card + kCardGroupKey) != 0 ? 1u : 0u}) : 0;
+    if (!size || Ptr(size) == Ptr(size + 8)) return;
+    SaleMarks(menu, size, parent, picture, index, slot);
+  };
+  detail::StoreGridCardOut out;
+  Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
+  detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
+  Set<uint64_t>(menu + kMenuSlotEntry, 0);
+  if (out.unsized) g_grid_unsized = true;
+  if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
+  return out.top;
+}
 uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float h, bool selected, bool pane) {
   const uint64_t card = CardOf(menu, index);
   if (!card) return 0;
   const int32_t type = Get<int32_t>(card + kCardType);
+  // An inventory card (kinds 3 to 5: a stored building, character or consumable; 0x94b3d4 gives its holder, the thing
+  // at +0 and the count left by 0xfb85bc): the mockup's section 6, a grey "x N" tab in place of the price and, in the
+  // pane, a blue Place button. Its presses are the inventory's own Use button (0x42fa + slot), as the game's card has.
+  const bool stored = type >= 3 && type <= 5 && InventoryCat(Ptr(menu + kMenuCategory));
+  if (stored) return GridStoredCard(menu, card, index, slot, w, h, selected, pane);
   if (type < 0 || (type > 2 && type < 10) || type > 12) return 0;
   if (const uint64_t sizes = Ptr(card + kCardSizes)) {
     const uint64_t size = Call0(0x945964, Regs{sizes, 1, Ptr(card + kCardGroupKey) != 0 ? 1u : 0u});
@@ -4516,6 +4706,14 @@ bool Press(uint64_t store, int32_t id) {
     g_grid_relay = true;
     if (g_log) Log("[store-src] Grid column: %s\n", g_grid_wide ? "wide" : "narrow");
     Click();
+    return true;
+  }
+
+  // The inventory column's All row: the inventory's own page (store +0x210), opened as the column's categories are.
+  if (id == kIdInvAll && g_grid_menu == menu && g_inv_all) {
+    Click();
+    if (g_log) Log("[store-src] Grid column: inventory All\n");
+    CallHooked(kGoToCategory, Regs{store, g_inv_all});
     return true;
   }
 
@@ -5088,6 +5286,7 @@ namespace detail {
 
 // The sort and filter bar's set, for store.cpp's display builder hook (see g_bar).
 bool StoreBarOn() { return g_bar && GridPaneOn() && g_grid_mock; }
+bool StoreInventoryCat(uint64_t cat) { return InventoryCat(cat); }
 int StoreBarFilters() { BarLoad(); return g_bar_filters; }
 int StoreBarSort() { BarLoad(); return g_bar_sort; }
 bool StoreBarTakeReset() {
@@ -5152,12 +5351,100 @@ int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
 void StoreGridKeepSize(uint64_t menu, const char* where) { KeepSize(menu, where); }
-void StoreGridClosed() { g_glide_list = 0, g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false; }  // the store is not open
+void StoreGridClosed() {
+  g_glide_list = 0, g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false;
+  g_sb_list = 0, g_sb_held = false, g_drag_held = false;
+  g_inv_all = 0;
+}  // the store is not open
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
   if (g_grid_await > 0 && --g_grid_await == 0) g_grid_relay = true;
   const bool due = g_grid_relay;
   g_grid_relay = false;
   return due;
+}
+// A drag of the grid's rows (2026-12-08, Nick: the drag went past the top). The rows' list (BGMenuScrollable) moves its
+// scroll +0x11c by the pointer while held (+0x114 set by its touch begin 0x1406840, cleared by its end 0x1406b84) and
+// its clamp 0x1406a64 holds it within one row either side of rest (-row), as the list is laid three rows taller than its
+// rows' area would need. At the first row there is no row above and at the last row none below, so the scroll is held
+// at rest towards that end. On release: past half a row, the page steps a row (the new page starts where the drag left
+// the rows and glides the rest of the way, as a wheel notch would); less, the rows glide back to rest with the list's
+// own glide (+0x1cc start, +0x1d0 length, +0x1d4/+0x1d8 from, +0x1dc/+0x1e0 change, +0x192 x held), which replaces the
+// fling its end started.
+int SbDragStep() {
+  const uint64_t sb = g_sb_list;
+  if (!sb || !g_sb_thumb || g_sb_last_row <= 0 || g_sb_span <= 0.0f || !Readable(sb + 0x100, 0xe8)) {
+    g_sb_held = false;
+    return 0;
+  }
+  const auto row_at = [](float dy) {
+    const float t = std::min(g_sb_span, std::max(0.0f, g_sb_ty - g_sb_y0 + dy));
+    return static_cast<int32_t>(std::lround(t / g_sb_span * static_cast<float>(g_sb_last_row)));
+  };
+  if (Get<uint8_t>(sb + 0x114)) {
+    // The pointer's travel since the press (the list adds the pointer's moves to its scroll); the thumb follows it.
+    g_sb_dy = (Get<float>(sb + 0x11c) + g_sb_far) / std::max(0.5f, g_size_scale);
+    const float ty = g_sb_y0 + std::min(g_sb_span, std::max(0.0f, g_sb_ty - g_sb_y0 + g_sb_dy));
+    CallHooked(kSetPosition, Regs{g_sb_thumb}.S(0, g_sb_x).S(1, std::round(ty)).S(2, 0.0f));
+    if (!g_sb_held && g_log) Log("[store-src] Grid scrollbar: held at row %d\n", g_sb_row);
+    g_sb_held = true;
+    return 0;
+  }
+  if (!g_sb_held) return 0;
+  g_sb_held = false;
+  // Stop the fling its end started, and put it back at rest for the next press.
+  Set<int32_t>(sb + 0x1d0, 0), Set<float>(sb + 0x11c, -g_sb_far);
+  const int32_t row = row_at(g_sb_dy);
+  if (g_log) Log("[store-src] Grid scrollbar: let go %.1f down, row %d -> %d\n", g_sb_dy, g_sb_row, row);
+  g_sb_dy = 0;
+  return row - g_sb_row;
+}
+int StoreGridDragStep() {
+  if (const int s = SbDragStep()) return s;
+  if (g_sb_held) return 0;
+  const uint64_t list = g_glide_list;
+  if (!list || g_glide_first < 0 || g_glide_row <= 0.0f || !Readable(list + 0x100, 0xe8)) {
+    g_drag_held = false;
+    return 0;
+  }
+  const bool held = Get<uint8_t>(list + 0x114) != 0;
+  const float rest = -g_glide_row;
+  float at = Get<float>(list + 0x11c);
+  if (held) {
+    if (!g_drag_held) {
+      g_drag_pos = at, g_drag_written = at;
+      if (g_log) Log("[store-src] Grid drag: held at %.1f (first %d, last %d)\n", at, g_glide_first, g_glide_last);
+    } else {
+      g_drag_pos += (at - g_drag_written) / std::max(0.5f, g_size_scale);
+    }
+    const bool top = g_glide_first <= 0, bottom = g_glide_first >= g_glide_last;
+    const float hi = top ? rest : rest + g_glide_row, lo = bottom ? rest : rest - g_glide_row;
+    g_drag_pos = std::min(hi, std::max(lo, g_drag_pos));
+    Set<float>(list + 0x11c, g_drag_pos);
+    g_drag_written = g_drag_pos;
+    g_drag_held = true;
+    return 0;
+  }
+  if (!g_drag_held) return 0;
+  g_drag_held = false;
+  at = g_drag_written;  // where the drag left them (the list's end may have started a fling since)
+  const float d = at - rest;  // from rest; less is the rows moved up (later cards in view)
+  // A third of a row is enough to step: the list does not count the first move of a drag.
+  int step = 0;
+  if (d < -g_glide_row / 3.0f && g_glide_first < g_glide_last) step = 1;
+  else if (d > g_glide_row / 3.0f && g_glide_first > 0) step = -1;
+  const int32_t now = GlideClock();
+  if (step != 0) {
+    // The lay that follows puts the rows at GlideOffset() + step rows from its rest, the place they were dropped.
+    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = true, g_glide_t0 = now;
+  } else if (std::fabs(d) >= 0.5f) {
+    Set<int32_t>(list + 0x1cc, now), Set<int32_t>(list + 0x1d0, std::max(1, g_glide_ms));
+    Set<float>(list + 0x1d4, 0.0f), Set<float>(list + 0x1d8, at);
+    Set<float>(list + 0x1dc, 0.0f), Set<float>(list + 0x1e0, -d);
+    Set<uint8_t>(list + 0x192, 1), Set<uint8_t>(list + 0x193, 0);
+    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = false, g_glide_t0 = now;
+  }
+  if (g_log) Log("[store-src] Grid drag: released at %.1f from rest, step %d\n", d, step);
+  return step;
 }
 
 void InstallStoreSource() {

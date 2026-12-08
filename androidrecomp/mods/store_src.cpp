@@ -1271,7 +1271,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
       }
       if (!FrontPage(current)) {
         const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
-        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, 2020}.S(0, tw).S(1, th)).x0;
+        // Wide, the whole row (icon, gap and name) is the way back.
+        const float rw = g_grid_wide ? std::round(bw + gap + name_w - pad) : tw;
+        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, 2020}.S(0, rw).S(1, th)).x0;
         Set<uint64_t>(touch + 0x138, empty());
         Set<uint64_t>(touch + 0x140, empty());
         CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
@@ -1304,13 +1306,15 @@ void GridCards(uint64_t menu, uint64_t arg) {
         if (g_log) Log("[store-src] Grid column: row %d %s = %s\n", i + lead, CatName(cat), name.c_str());
         const float ry = std::round(rows_y + bh * static_cast<float>(i + lead));
         label(name, ry, bh, names_x, name_w, false);
-        // The name is pressed as the button is (its id: the grid's base plus the category's number).
+        // The rest of the row (the gap right of the icon and the name) is pressed as the button is (Nick 2026-12-08:
+        // each name a clickable row); its id is the grid's base plus the category's number.
         const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
-        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(0xa959 + i)}.S(0, name_w).S(1, bh)).x0;
+        const uint64_t touch =
+            CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(0xa959 + i)}.S(0, gap + name_w).S(1, bh)).x0;
         Set<uint64_t>(touch + 0x138, empty());
         Set<uint64_t>(touch + 0x140, empty());
         CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
-        CallHooked(kSetPosition, Regs{touch}.S(0, names_x).S(1, ry).S(2, 0.0f));
+        CallHooked(kSetPosition, Regs{touch}.S(0, icons_x + bw).S(1, ry).S(2, 0.0f));
         AddToRoot(menu, touch);
       }
     }

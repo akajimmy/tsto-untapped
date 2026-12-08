@@ -3521,8 +3521,10 @@ std::vector<std::string> CardFacts(uint64_t card, const std::string& skip) {
 // 0x952228) is decided here the same way: locked (0x94b464, or not for sale in this land now, 0x94b878), whether
 // the description shows, the name's colour (0x94e1cc), and the element the information bubble points at (card
 // +0xf8; set for the pane's button only, the one place the information is asked from). The banner is the game's
-// (Banner), smaller, under the picture. Not carried over: the sale marks (0xc0503c) and the tutorial's pointer.
+// (Banner), smaller, under the picture, and the characters that come with the item (SaleMarks, 0xc0503c). Not
+// carried over: the tutorial's pointer.
 void AddChildOf(uint64_t parent, uint64_t child);
+void SaleMarks(uint64_t menu, uint64_t size, uint64_t a, uint64_t b, int32_t index, int32_t slot);
 uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float h, bool selected, bool pane) {
   const uint64_t card = CardOf(menu, index);
   if (!card) return 0;
@@ -3567,6 +3569,20 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
     Log("[store-src] Grid card %d: \"%s\" price \"%s\" colour %08x coin %d locked %d\n", index, in.name.c_str(),
         in.price.c_str(), in.price_colour, in.coin ? 1 : 0, in.locked ? 1 : 0);
   in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot;
+  // The characters that come with the item (Moe with Moe's Tavern, Miss Springfield with Sleep Eazy Motel): the
+  // game's own routine for its cards (SaleMarks, 0xc0503c), from the same size record its card uses. It reads the
+  // building picture's position and scale and adds each character's picture to the picture's parent beside it, at
+  // the record's offsets times that scale (so the pair keeps the vanilla card's arrangement at the grid's size),
+  // greyed on a locked card. Before the lock, which goes over them.
+  in.with_picture = [&](uint64_t parent, uint64_t picture) {
+    const uint64_t sizes = Ptr(card + kCardSizes);
+    const uint64_t size = sizes ? Call0(0x945964, Regs{sizes, 1, Ptr(card + kCardGroupKey) != 0 ? 1u : 0u}) : 0;
+    if (!size || Ptr(size) == Ptr(size + 8)) return;
+    SaleMarks(menu, size, parent, picture, index, slot);
+    if (g_log)
+      Log("[store-src] Grid characters: \"%s\" %d in the record, anchor %s\n", in.name.c_str(),
+          static_cast<int>((Ptr(size + 8) - Ptr(size)) / 8), Ptr(size + 0x18) ? "yes" : "no");
+  };
   detail::StoreGridCardOut out;
   Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
   detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
@@ -3605,6 +3621,7 @@ void SaleMarks(uint64_t menu, uint64_t size, uint64_t a, uint64_t b, int32_t ind
     }
   }
   const int32_t w = ElementW(PageElement(menu, 0, 0));
+  if (g_log) Log("[store-src] Sale marks: card %d flag %d width %d\n", index, static_cast<int>(flag), w);
   CallHookedStack(0xc0503c,
                   Regs{menu, size, a, b, static_cast<uint32_t>(index), static_cast<uint32_t>(slot), flag, 0}
                       .S(0, static_cast<float>(w)),
@@ -4471,6 +4488,16 @@ void PictureQueueHook(Hooked& h) {
       name ? reinterpret_cast<const char*>(name) : "(null)");
   h.Original();
 }
+// With it, the store provider's picture method 0x951404(provider, element index, page, instance, ...): which element
+// of which page asked for which file (the queue line follows it).
+void PictureNameHook(Hooked& h) {
+  const uint64_t index = h.X(1), page = h.X(2), instance = h.X(3);
+  h.Original();
+  const uint64_t r = h.X(0);
+  const char* s = r ? reinterpret_cast<const char*>(r) : nullptr;
+  Log("[store-pic] provider page %d element %d instance %d -> %s\n", static_cast<int>(page), static_cast<int>(index),
+      static_cast<int>(instance), s && *s ? s : "(none)");
+}
 
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
@@ -4483,7 +4510,7 @@ bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to me
 }
 
 void InstallStoreSource() {
-  if (Setting("ARC_TRACE_STORE_PICTURES")) Hook(0x129468c, PictureQueueHook);
+  if (Setting("ARC_TRACE_STORE_PICTURES")) Hook(0x129468c, PictureQueueHook), Hook(0x951404, PictureNameHook);
   g_source = !SettingOff("ARC_SRC_STORE") && !SettingIs("ARC_SRC_STORE", 'g');
   g_log = SettingIs("ARC_SRC_STORE_LOG", '1');
   g_layout_source = !SettingOff("ARC_SRC_STORE_LAYOUT");

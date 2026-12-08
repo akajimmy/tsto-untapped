@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <string>
 #include <cstdint>
 #include <vector>
@@ -120,6 +121,9 @@ struct StoreGridCardIn {
   const std::vector<std::string>* facts = nullptr;  // pane: the lines of the information bubble, one row each
   int32_t id_card = 0;     // the press id of the card (rows: the whole card; pane: the buy button)
   int32_t id_info = 0;     // pane: the press id of the information button
+  // Called once the picture is fitted and placed, before the lock goes over it: adds what goes with the picture
+  // (the characters that come with a building) to the picture's parent, so the lock is drawn over them too.
+  std::function<void(uint64_t parent, uint64_t picture)> with_picture;
 };
 struct StoreGridCardOut {
   uint64_t top = 0, title = 0, info = 0;  // the card's element, its name text, the information button's base

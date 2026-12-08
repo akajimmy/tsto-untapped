@@ -458,6 +458,8 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   const float box_y = name_h + (in.pane ? 3.0f * v : 0.0f);
   const float box_h = in.pane ? h * 0.34f : h - name_h - price_h - 8.0f * v;
   const float box_w = w - 6.0f * u;
+  // The building's picture (element 7). A character that comes with it is added by the caller (in.with_picture: the
+  // game's 0xc0503c, placed from this picture's position and scale) once the picture is placed.
   const uint64_t picture = Text(menu, 7, 10, instance, 18, 0);
   page10[7] = picture;
   AddChild(e0, picture);
@@ -478,6 +480,7 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
         known ? "loaded" : "not loaded", tw, th, box_w, box_h, ps);
   SetSize(picture, ps, ps);
   SetPosition(picture, std::round(w * 0.5f), std::round(box_y + box_h * 0.5f), 0.0f);
+  if (in.with_picture) in.with_picture(e0, picture);
   if (in.locked) {
     SetColour(picture, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd878))));  // the game's grey for a locked card's picture
     const uint64_t lock = Graphic(menu, At(0x3b7888) /* "ICO_GENR_LOCK" */, 0);

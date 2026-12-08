@@ -1110,6 +1110,21 @@ void GridPanel(uint64_t menu) {
   // The corner pieces on the right (5, 10) and at the bottom (10, 11) are placed from that edge of the screen, so a
   // move along that axis goes the other way (run frame1 logged 5 at x 1436 and 10, 11 at y 671 after moves of +511
   // and +309 from 1948 and 980): their moves are turned round, or three corners are missing (Nick: "corners").
+  // The currency bar's pieces are moved by what they did, not by a list of which are anchored where: a piece whose
+  // position went the opposite way of the move is moved back twice as far (Nick 2026-12-08: the bar's corners and
+  // borders were wrong, its top-right and bottom corners missing by one corner's size in run store-grid-art).
+  const auto follow = [&](int index, int32_t dx, int32_t dy) {
+    const uint64_t e = PageElement(menu, 0, index);
+    if (!e) return;
+    const int32_t x0 = ElementX(e), y0 = ElementY(e);
+    CallHooked(kMoveBy, Regs{e}.S(0, static_cast<float>(dx)).S(1, static_cast<float>(dy)).S(2, 0.0f));
+    const int32_t mx = ElementX(e) - x0, my = ElementY(e) - y0;
+    const int32_t fx = (dx && mx == -dx) ? -2 * dx : 0, fy = (dy && my == -dy) ? -2 * dy : 0;
+    if (fx || fy) CallHooked(kMoveBy, Regs{e}.S(0, static_cast<float>(fx)).S(1, static_cast<float>(fy)).S(2, 0.0f));
+    if (g_log)
+      Log("[store-src] Grid currency piece %d: %d,%d -> %d,%d, %dx%d%s%s\n", index, x0, y0, ElementX(e), ElementY(e),
+          ElementW(e), ElementH(e), fx ? ", across turned" : "", fy ? ", down turned" : "");
+  };
   move(4, dl, dt), move(5, -dr, dt), move(8, (dl + dr) / 2, dt);
   for (int i : {6, 7, 19}) move(i, dl, dt), widen(i);
   move(10, -dr, -db), move(11, dl, -db);
@@ -1117,12 +1132,13 @@ void GridPanel(uint64_t menu) {
   for (int i : {12, 13, 18}) move(i, dl, db), widen(i);
   for (int i : {32, 29}) move(i, dl, dt);
   for (int i : {24, 35, 38, 41, 44}) move(i, dr, dt);
-  for (int i : {46, 48, 49, 50, 52, 53, 54, 55, 64}) move(i, dl, dt);
+  for (int i : {46, 48, 49, 50, 52, 53, 54, 55, 64}) follow(i, dl, dt);
   move(122, dr, dt);
   if (g_log)
     Log("[store-src] Grid panel: screen %.0fx%.0f, edges moved left %d right %d top %d bottom %d\n", sw, sh, dl, dr, dt, db);
   if (g_log)
-    for (int i : {4, 5, 6, 7, 19, 11, 10, 12, 13, 14, 15, 16, 17, 18})
+    for (int i : {4, 5, 6, 7, 19, 11, 10, 12, 13, 14, 15, 16, 17, 18, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
+                  57, 58, 59, 60, 61, 62, 63, 64, 65, 66})
       if (const uint64_t e = PageElement(menu, 0, i))
         Log("[store-src] Grid panel: piece %d at %d,%d, %dx%d, span %d\n", i, ElementX(e), ElementY(e), ElementW(e), ElementH(e), Span(e));
 }

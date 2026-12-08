@@ -370,6 +370,20 @@ def mod_mainhud(text):
     return text[:end] + block + text[end:]
 
 
+def bar_piece_files():
+    """The store sort and filter bar's round parts (tools\\make_mod_art.py bar_pieces: white, coloured by the port),
+    as mod_bar_*.rgb. The port loads them by name (mods\\store_src.cpp GridBar)."""
+    names = [f"bar_cap_{k}_{s}" for k in ("fill", "ring") for s in ("l", "r")] + \
+        [f"bar_corner_{k}_{w}" for k in ("fill", "ring") for w in ("tl", "tr", "bl", "br")] + \
+        ["bar_arrow_down", "bar_arrow_up"]
+    out = {}
+    for n in names:
+        p = os.path.join(ART, n + ".png")
+        assert os.path.exists(p), "run tools\\make_mod_art.py first"
+        out["mod_" + n + ".rgb"] = png_to_rgb(p, premultiply=True)
+    return out
+
+
 def png_to_rgb(path, premultiply=False):
     """The game's .rgb image: 00 00 00 20, width and height as little-endian u16, then RGBA 4444 pixels as
     little-endian u16, red in the top bits (decoded from ico_mhud_irshand.rgb, 2026-12-01). The game's icons are
@@ -598,7 +612,9 @@ def mod_one(script_dir, menu, out_root, store_settings):
     if events != rd("specialevents.xml"):
         changed["specialevents.xml"] = events.encode("utf-8")
     if not store_settings:
-        write_package(scripts[0], out_root, changed, {"mod_zoombar.rgb": png_to_rgb(art)})
+        added = {"mod_zoombar.rgb": png_to_rgb(art)}
+        added.update(bar_piece_files())
+        write_package(scripts[0], out_root, changed, added)
         return 0
     changed["miscscripts.xml"] = mod_miscscripts(rd("miscscripts.xml")).encode("utf-8")
     base = "storemenu_perm_settings.xml"
@@ -615,6 +631,7 @@ def mod_one(script_dir, menu, out_root, store_settings):
     sf = os.path.join(ART, "store_button_sortfilter.png")
     assert os.path.exists(sf), "run tools\\mock_sort_filter_icons.py first"
     added["mod_ico_sortfilter.rgb"] = png_to_rgb(sf, premultiply=True)
+    added.update(bar_piece_files())
     write_package(scripts[0], out_root, changed, added)
     stale = os.path.join(out_root, os.path.relpath(menu[0], ASSETS))
     for f in ("0", "1"):

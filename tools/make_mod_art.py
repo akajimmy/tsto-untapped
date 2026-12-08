@@ -67,11 +67,76 @@ def zoombar():
     return im.resize((m4(UNITS_W * SCALE), m4(UNITS_H * SCALE)), Image.LANCZOS)
 
 
+# The store's sort and filter bar (2026-12-08, Nick: the chips' outlines "look low res and jagged" when built from
+# flat rectangles, "and do the same for the constructed parts of the dropdown sorting control"): the round parts as
+# smooth white pictures, which the port colours (a picture's colour multiplies it, as the game greys a locked card's
+# art) and scales to the bar's size. The straight parts stay rectangles. White with alpha; sizes multiples of 4.
+#   bar_cap_fill_l / _r     a chip's round end, filled: half a disc, 32 x 64 (for a chip 64 high)
+#   bar_cap_ring_l / _r     the same end as an outline 1/24 of the chip's height thick (1 px in a 24 px chip)
+#   bar_corner_fill_tl ...  a box corner (the sort control and its list), filled: a quarter disc, 32 x 32
+#   bar_corner_ring_tl ...  the same as an outline a quarter of the radius thick (1 px at radius 4)
+#   bar_arrow_down / _up    the sort control's arrow, 64 x 32
+BAR_SS = 8
+CLEAR = (255, 255, 255, 0)
+WHITE = (255, 255, 255, 255)
+
+
+def bar_pieces():
+    def make(w, h, draw):
+        im = Image.new("RGBA", (w * BAR_SS, h * BAR_SS), CLEAR)
+        draw(ImageDraw.Draw(im), BAR_SS)
+        return im.resize((w, h), Image.LANCZOS)
+
+    def cap(ring, left):
+        def draw(d, s):
+            H = 64 * s
+            cx = H / 2 if left else 0  # the disc's centre on the cap's inner edge
+            box = [cx - H / 2, 0, cx + H / 2, H]
+            d.ellipse(box, fill=WHITE)
+            if ring:
+                t = H / 24
+                d.ellipse([box[0] + t, t, box[2] - t, H - t], fill=CLEAR)
+        return make(32, 64, draw)
+
+    def corner(ring, where):
+        def draw(d, s):
+            R = 32 * s
+            cx = R if where[1] == "l" else 0
+            cy = R if where[0] == "t" else 0
+            box = [cx - R, cy - R, cx + R, cy + R]
+            d.ellipse(box, fill=WHITE)
+            if ring:
+                t = R / 4
+                d.ellipse([box[0] + t, box[1] + t, box[2] - t, box[3] - t], fill=CLEAR)
+        return make(32, 32, draw)
+
+    def arrow(down):
+        def draw(d, s):
+            W, H = 64 * s, 32 * s
+            d.polygon([(0, 0), (W, 0), (W / 2, H)] if down else [(0, H), (W, H), (W / 2, 0)], fill=WHITE)
+        return make(64, 32, draw)
+
+    out = {}
+    for ring in (False, True):
+        kind = "ring" if ring else "fill"
+        for left in (True, False):
+            out[f"bar_cap_{kind}_{'l' if left else 'r'}"] = cap(ring, left)
+        for where in ("tl", "tr", "bl", "br"):
+            out[f"bar_corner_{kind}_{where}"] = corner(ring, where)
+    out["bar_arrow_down"] = arrow(True)
+    out["bar_arrow_up"] = arrow(False)
+    return out
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, "zoombar.png")
     zoombar().save(path)
     print(f"wrote {path}")
+    for name, im in bar_pieces().items():
+        p = os.path.join(OUT, name + ".png")
+        im.save(p)
+        print(f"wrote {p}")
 
 
 if __name__ == "__main__":

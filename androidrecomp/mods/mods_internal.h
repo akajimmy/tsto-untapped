@@ -126,6 +126,7 @@ struct StoreGridCardOut {
   float mark_y = 0;                        // where a banner (New!, Limited Time) goes: its top, from the card's
   float mark_scale = 0;
   int facts = 0;                           // pane: how many facts rows were shown
+  bool unsized = false;                    // its picture's file is not loaded yet (no size: lay the page again)
 };
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out);
 // A text column with the given words in the look of a page's element (store_layout_src.cpp PlainText); its width

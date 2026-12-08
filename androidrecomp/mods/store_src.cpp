@@ -1042,6 +1042,13 @@ uint64_t g_grid_sel_cat = 0;  // the category the selection belongs to
 int32_t g_grid_sel = -1;      // the selected card's number in that category's list
 bool g_grid_pane_built = false;
 bool g_grid_relay = false;    // the page is to be laid again (a new selection)
+// Pictures whose files are not loaded yet have no size (store_layout_src.cpp TextureSize): the page is laid again
+// kGridAwaitFrames frames on, at most kGridAwaitTries times for one category (a file that never loads must not keep
+// re-laying it). (Tried 2026-12-07 with the element's own size, which never came: runs art4, art5.)
+bool g_grid_unsized = false;
+int g_grid_await = 0, g_grid_await_tries = 0;
+uint64_t g_grid_await_cat = 0;
+constexpr int kGridAwaitFrames = 6, kGridAwaitTries = 8;
 std::vector<std::pair<float, int32_t>> g_grid_strips;  // Featured's group strips (top, group) for this build
 float g_grid_strip_h = 0, g_grid_strip_w = 0;
 bool GridPaneOn() { return GridOn() && g_grid_panel && g_grid_pane; }
@@ -1352,6 +1359,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
   float cards_right = static_cast<float>(column_w), pane_scale = 0.0f;  // the rows' right edge, from the area's left
   const bool mock = GridPaneOn() && g_grid_mock;
   uint64_t card_bytes_used = 0;
+  g_grid_unsized = false;  // set by GridMockCard for a picture whose file is not loaded yet
   if (mock) {
     // The page's own cards and pane (GridMockCard): every cell the same size, the pane a fixed share of the width.
     // A card the new form does not cover (a currency pack, an inventory row, a four-panel card) is the game's own
@@ -1556,6 +1564,20 @@ void GridCards(uint64_t menu, uint64_t arg) {
     AddToRoot(menu, empty);
   }
   g_grid_menu = menu;
+  {
+    // Pictures still loading: lay the page again a few frames on (a new category starts its tries again).
+    const uint64_t cat = Ptr(menu + kMenuCategory);
+    if (cat != g_grid_await_cat) g_grid_await_cat = cat, g_grid_await_tries = 0;
+    if (g_grid_unsized && g_grid_await_tries < kGridAwaitTries) {
+      ++g_grid_await_tries;
+      g_grid_await = kGridAwaitFrames;
+    } else if (!g_grid_unsized) {
+      g_grid_await_tries = 0;
+    }
+    if (g_log && g_grid_unsized)
+      Log("[store-src] Grid pictures: some not loaded, laid again in %d frames (try %d)\n", kGridAwaitFrames,
+          g_grid_await_tries);
+  }
   if (g_log)
     Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d, column %d of %d categories, pane %s%d "
         "at %.2f\n", cols, rows, built, first, count, last, width, height, column_n, cats,
@@ -3549,6 +3571,7 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
   detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
   Set<uint64_t>(menu + kMenuSlotEntry, 0);
+  if (out.unsized) g_grid_unsized = true;
   if (!out.top) return 0;
   if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
   if (const uint64_t colour = out.title ? Call0(card::kNameColour, Regs{card}) & 0xffffffff : 0)
@@ -4453,6 +4476,7 @@ int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
+  if (g_grid_await > 0 && --g_grid_await == 0) g_grid_relay = true;
   const bool due = g_grid_relay;
   g_grid_relay = false;
   return due;

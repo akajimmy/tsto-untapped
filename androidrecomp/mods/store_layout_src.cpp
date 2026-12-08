@@ -343,6 +343,35 @@ float WordsHeight(uint64_t e) {
   return h > 0.0f && h < 4096.0f ? h : 0.0f;
 }
 
+// The pixel size of a file picture's texture, when its file is loaded (false while it is not). A file picture's
+// element reports 0 x 0 (runs art4, art5); the game draws it at its texture's size. MenuManager (*0x1ae0128) keeps
+// the queued file pictures at +0x560 (0x28 bytes each, count +0x590: kind, group, element at +8, the file's hashed
+// name at +0x10); its loader 0x12949c4 makes a key from that name (0x13d499c) and asks the texture cache
+// (*0x1afa608) with 0x143d7f0, which answers 0 until the file is loaded. A texture's size is +0x28 and +0x2c
+// (pixels) times +0x18 and +0x1c, as 0x1400b7c sizes an element from it.
+bool TextureSize(uint64_t picture, float* tw, float* th) {
+  const uint64_t manager = Ref<uint64_t>(At(0x1ae0128));
+  if (!manager || !picture) return false;
+  const int32_t n = Ref<int32_t>(manager + 0x590);
+  const uint64_t list = Ref<uint64_t>(manager + 0x560);
+  if (!list || n <= 0) return false;
+  for (int32_t i = n - 1; i >= 0; --i) {
+    const uint64_t entry = list + static_cast<uint64_t>(i) * 0x28;
+    if (Ref<uint64_t>(entry + 8) != picture) continue;
+    alignas(16) uint8_t key[0x20] = {};
+    Call(0x13d499c, Regs{Addr(key), entry + 0x10});
+    const uint64_t cache = Ref<uint64_t>(At(0x1afa608));
+    const uint64_t tex = cache ? Call(0x143d7f0, Regs{cache, Addr(key)}).x0 : 0;
+    if (!tex) return false;
+    const float w = static_cast<float>(Ref<int32_t>(tex + 0x28)) * Ref<float>(tex + 0x18);
+    const float h = static_cast<float>(Ref<int32_t>(tex + 0x2c)) * Ref<float>(tex + 0x1c);
+    if (!(w > 0.0f && h > 0.0f && w < 8192.0f && h < 8192.0f)) return false;
+    *tw = w, *th = h;
+    return true;
+  }
+  return false;
+}
+
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
   uint64_t* page10 = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + 0x1f8 + 8 * 10));
   const uint64_t unit = Ref<uint64_t>(Ref<uint64_t>(menu + 0x1f8) + 8);
@@ -432,12 +461,23 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   const uint64_t picture = Text(menu, 7, 10, instance, 18, 0);
   page10[7] = picture;
   AddChild(e0, picture);
-  const float pw = static_cast<float>(Width(picture)), ph = static_cast<float>(Height(picture));
+  // The picture is drawn centred on its position at its texture's size times its scale. Its size comes from the
+  // texture once the file is loaded (TextureSize); until then the page is laid again (out->unsized). Fitted to its
+  // box: rows grow small art up to 1.3 (it is a bitmap) and shrink large art to fit (run tex1: art 116 to 236 wide
+  // and 176 to 232 high against a box 331 x 145, so at its own size it ran into the name); the pane up to 1.8.
+  float tw = 0.0f, th = 0.0f;
+  const bool known = TextureSize(picture, &tw, &th);
+  out->unsized = !known;
   float ps = in.pane ? 1.8f : 1.0f;
-  if (pw > 0 && box_w / pw < ps) ps = box_w / pw;
-  if (ph > 0 && box_h / ph < ps) ps = box_h / ph;
+  if (known) {
+    if (!in.pane) ps = 1.3f;
+    ps = std::min({ps, box_w / tw, box_h / th});
+  }
+  if (g_parts_log)
+    Log("[store-src] Grid texture: \"%s\" %s %.0fx%.0f, box %.0fx%.0f, scale %.2f\n", in.name.c_str(),
+        known ? "loaded" : "not loaded", tw, th, box_w, box_h, ps);
   SetSize(picture, ps, ps);
-  SetPosition(picture, std::round((w - pw * ps) * 0.5f), std::round(box_y + (box_h - ph * ps) * 0.5f), 0.0f);
+  SetPosition(picture, std::round(w * 0.5f), std::round(box_y + box_h * 0.5f), 0.0f);
   if (in.locked) {
     SetColour(picture, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd878))));  // the game's grey for a locked card's picture
     const uint64_t lock = Graphic(menu, At(0x3b7888) /* "ICO_GENR_LOCK" */, 0);

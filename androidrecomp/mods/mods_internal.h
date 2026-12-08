@@ -95,7 +95,7 @@ int StoreGridCols();
 int StoreGridRows();
 bool StoreGridFeatured();  // the front page is laid out as a grid page (Featured)
 bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
-void StoreGridKeepSize(uint64_t menu);  // store_src.cpp: Store UI Size, the scaled store's root kept centred
+void StoreGridKeepSize(uint64_t menu, const char* where);  // store_src.cpp: Store UI Size, the scaled store's root kept centred
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.

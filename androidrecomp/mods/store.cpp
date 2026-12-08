@@ -481,10 +481,11 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
     g_sort_button = 0;     // no button is ours
   }
   bool moved = false;
-  if (open) StoreGridKeepSize(sm);  // Store UI Size: the scaled store kept centred (store_src.cpp)
+  if (open) StoreGridKeepSize(sm, "frame start");  // Store UI Size: the scaled store kept centred (store_src.cpp)
   if (open && in.store_notches && !StoreShow(sm, -in.store_notches, &moved)) return false;
   // A card selected on a grid page (store_src.cpp): the page is laid again where it is, the card in the detail pane.
   if (StoreGridRelayDue() && open && !moved && !StoreShow(sm, 0, &moved)) return false;
+  if (open && moved) StoreGridKeepSize(sm, "after scroll");  // a page shown just now: its lay-out put the root back (store_src.cpp)
   return true;
 }
 

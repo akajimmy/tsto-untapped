@@ -590,6 +590,8 @@ void Open(uint64_t store) {
 // category's ids, makes a new page content and provider, and shows the store menu, which runs its sizing (0xc0132c)
 // and build (0xc0146c).
 
+void KeepSize(uint64_t menu, const char* where);  // Store UI Size (further down, with the grid panel)
+
 void DeleteOwned(uint64_t field) {
   const uint64_t obj = Ptr(field);
   if (!obj) return;
@@ -646,6 +648,11 @@ void OpenPage(uint64_t menu, uint64_t store, uint64_t category) {
   Ref<uint64_t>(menu + kMenuProvider) = provider;
 
   CallHooked(kMenuManagerShowMenu, Regs{MenuManager(), kStoreMenuId, provider, 0, 0, 0});
+  // ShowMenu lays the menu out (MenuManager_LayoutMenu 0x1293354), and after the build that puts the root back at its
+  // full-size place (SetPosition at 0x1293560). The Store UI Size position is set again here, before the frame is
+  // drawn; kept only from the next StoreFrame, a scroll drew one frame at the top left (Nick 2026-12-08: "scrolling
+  // causes the whole store to visible redraw ... up left and then relocate it").
+  KeepSize(menu, "page shown");
 }
 
 // ---- 0xc0132c Size(menu): store menu method 7 -------------------------------------------------------------------------
@@ -1177,7 +1184,7 @@ void StoreUiSize(uint64_t menu) {
   if (g_log)
     Log("[store-src] Store UI size %.0f%%: root was at %d,%d, now %d,%d\n", s * 100.0f, x0, y0, ElementX(root), ElementY(root));
 }
-void KeepSize(uint64_t menu) {
+void KeepSize(uint64_t menu, const char* where) {
   if (!g_size_menu || menu != g_size_menu) return;
   const uint64_t root = Ptr(menu + kMenuRoot);
   if (!root) return;
@@ -1186,7 +1193,8 @@ void KeepSize(uint64_t menu) {
   CallHooked(kSetPosition, Regs{root}.S(0, static_cast<float>(g_size_x - g_size_home_x))
                                .S(1, static_cast<float>(g_size_y - g_size_home_y)).S(2, 0.0f));
   if (g_log && ++g_size_resets <= 5)
-    Log("[store-src] Store UI size: root found at %d,%d, put back to %d,%d (%d)\n", x, y, g_size_x, g_size_y, g_size_resets);
+    Log("[store-src] Store UI size: root found at %d,%d, put back to %d,%d (%d, %s)\n", x, y, g_size_x, g_size_y,
+        g_size_resets, where);
 }
 
 uint64_t CardOf(uint64_t menu, int32_t index);  // (further down, with the cards)
@@ -4628,7 +4636,7 @@ void PictureNameHook(Hooked& h) {
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
-void StoreGridKeepSize(uint64_t menu) { KeepSize(menu); }
+void StoreGridKeepSize(uint64_t menu, const char* where) { KeepSize(menu, where); }
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
   if (g_grid_await > 0 && --g_grid_await == 0) g_grid_relay = true;
   const bool due = g_grid_relay;

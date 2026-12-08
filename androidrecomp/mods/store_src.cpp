@@ -3032,6 +3032,58 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
     no_desc = (!holder || !Ptr(Call0(0xfd4140, Regs{building}))) && Get<int32_t>(building + 0xa0) == 0;
   }
   in.desc = !no_desc && type != 12;
+  // The pane's facts: the lines the information bubble lists for what the card sells. The bubble's data object
+  // (BuildInfoResHandler, 0xbc6418 the count and 0xbc5fa8 the text) asks one pair of routines per sort of thing:
+  // (thing, premium) -> how many lines, and (thing, game string, line, ...) -> the line.
+  std::vector<std::string> facts;
+  if (pane) {
+    // The description the pane shows above the facts, as the provider gives it for element 12 of the card
+    // (StoreMenuResProvider's text method 0x950180 hands that element to 0x94efc8(provider, place, &length, out)).
+    // The store provider is behind the menu's one (menu +0x28, IconPositionResProvider, which passes on to +8).
+    std::string description;
+    if (in.desc) {
+      if (const uint64_t store_provider = Ptr(Ptr(menu + 0x28) + 8)) {
+        alignas(8) uint8_t s[0x18] = {};
+        Set<uint64_t>(Addr(s), Addr(s) + 9);
+        alignas(4) int32_t length = 0;
+        const uint64_t chars = Call0(0x94efc8, Regs{store_provider, static_cast<uint32_t>(index), Addr(&length), Addr(s)});
+        if (chars && length > 0) description.assign(reinterpret_cast<const char*>(chars), static_cast<size_t>(length));
+        FreeGameString(Addr(s));
+      }
+    }
+    const auto take = [&](uint64_t count, const auto& text) {
+      for (uint32_t i = 0; i < static_cast<uint32_t>(count) && i < 12; ++i) {
+        alignas(8) uint8_t s[0x18] = {};
+        Set<uint64_t>(Addr(s), Addr(s) + 9);
+        text(Addr(s), i);
+        const uint64_t from = StrBegin(Addr(s)), to = StrEnd(Addr(s));
+        if (to > from) {
+          std::string line(reinterpret_cast<const char*>(from), static_cast<size_t>(to - from));
+          // A line that repeats the description shown above it is left out: a mystery box's bubble line is its
+          // description (run facts1).
+          if (line != description) facts.push_back(line);
+        }
+        FreeGameString(Addr(s));
+      }
+    };
+    if (building) {
+      take(Call0(0x11cd0d4, Regs{building, 0, 0}),
+           [&](uint64_t s, uint32_t i) { CallHooked(0x11cd604, Regs{building, s, i, 1, 0}); });
+    } else if (const uint64_t character = Call0(0x94b270, Regs{card})) {
+      take(Call0(0x11cd380, Regs{character, 0}),
+           [&](uint64_t s, uint32_t i) { CallHooked(0x11cdf6c, Regs{character, s, i, 0}); });
+    } else if (const uint64_t consumable = Call0(0x94b2e0, Regs{card})) {
+      take(Call0(0x11cd474, Regs{consumable, 0}),
+           [&](uint64_t s, uint32_t i) { CallHooked(0x11cddfc, Regs{consumable, s, i, 0}); });
+    } else if (const uint64_t script = Call0(0x94b448, Regs{card})) {
+      take(Call0(0x11cd53c, Regs{script}), [&](uint64_t s, uint32_t) { CallHooked(0x11ce1dc, Regs{script, s}); });
+    } else if (const uint64_t other = Call0(0x94b39c, Regs{card})) {
+      take(Call0(0x11cd548, Regs{other}), [&](uint64_t s, uint32_t i) { CallHooked(0x11ce274, Regs{other, s, i}); });
+    }
+    in.facts = &facts;
+    if (g_log)
+      for (const std::string& f : facts) Log("[store-src] Grid pane fact: %s\n", f.c_str());
+  }
   in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot;
   detail::StoreGridCardOut out;
   Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);

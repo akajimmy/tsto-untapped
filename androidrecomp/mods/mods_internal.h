@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <string>
 #include <cstdint>
 #include <vector>
 
@@ -110,6 +111,7 @@ struct StoreGridCardIn {
   bool selected = false;   // rows: the outline of the selected card
   bool locked = false;     // lock icon, greyed picture, what is needed in place of the price
   bool desc = false;       // pane: the description is shown
+  const std::vector<std::string>* facts = nullptr;  // pane: the lines of the information bubble, one row each
   int32_t id_card = 0;     // the press id of the card (rows: the whole card; pane: the buy button)
   int32_t id_info = 0;     // pane: the press id of the information button
 };
@@ -117,6 +119,7 @@ struct StoreGridCardOut {
   uint64_t top = 0, title = 0, info = 0;  // the card's element, its name text, the information button's base
   float mark_y = 0;                        // where a banner (New!, Limited Time) goes: its top, from the card's
   float mark_scale = 0;
+  int facts = 0;                           // pane: how many facts rows were shown
 };
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out);
 // Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.

@@ -384,6 +384,28 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     const float dh = static_cast<float>(Height(desc)) * ds;
     const float room = h - (in.pane ? text_y : h - price_h - 5.0f * v);
     SetPosition(desc, std::round(w * 0.5f), std::round(in.pane ? text_y : h - price_h - 5.0f * v + (room - dh) * 0.5f), 0.0f);
+    if (in.pane) text_y += dh + 2.0f * v;
+  }
+
+  // The pane's facts: the lines of the information bubble, one row each under a hairline, as far as there is room
+  // above the buy button. A row is the description's kind of text element given the line as its text (a text
+  // element's method +0xb0: characters and their count, as the store's countdowns are set).
+  if (in.pane && in.facts) {
+    const float stop = h - price_h - 5.0f * v;
+    int shown = 0;
+    for (const std::string& fact : *in.facts) {
+      if (fact.empty()) continue;
+      const uint64_t row = TextInWidth(menu, 12, 10, instance, 6, w - 6.0f * u);
+      Method(row, 0xb0, Regs{row, Addr(fact.c_str()), static_cast<uint64_t>(fact.size())});
+      const float rh = static_cast<float>(Height(row));
+      if (text_y + rh + 2.0f * v > stop) break;  // (the element stays in the block, not shown)
+      rect(kLine, 3.0f * u, text_y, w - 6.0f * u, line);
+      AddChild(e0, row);
+      SetPosition(row, std::round(w * 0.5f), std::round(text_y + 1.0f * v), 0.0f);
+      text_y += rh + 2.0f * v;
+      ++shown;
+    }
+    out->facts = shown;
   }
 
   // The price: a green tab with the number and the currency's icon. Rows: flush with the bottom edge, part of the

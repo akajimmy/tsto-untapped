@@ -29,5 +29,9 @@ void SettingsPanelClick(int x, int y);
 // changes size. False (and nothing done) when the panel is closed, the row is not shown or switched off, or the
 // word is not one of the list's.
 bool SettingsPanelRow(const char* key, const char* choice);
+// A mod's own choice kept for next time (2026-12-08, the new store's sort and filters): the live value of env is set
+// at once and the settings.ini line key = value written (replaced or added), as the panel writes its rows. False when
+// there is no settings.ini (tests run without one, so they never write the player's file).
+bool SaveSetting(const char* key, const char* env, const char* value);
 
 }  // namespace arc

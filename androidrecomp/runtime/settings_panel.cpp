@@ -796,6 +796,15 @@ void SettingsPanelToggle() {
 
 bool SettingsPanelTakeFontChange() { return g_font_change.exchange(false); }
 
+bool SaveSetting(const char* key, const char* env, const char* value) {
+  if (!key || !env || !value) return false;
+  SetLive(env, value);
+  const bool saved = SaveKeys({{key, value}});
+  fprintf(stderr, "[settings] %s = %s (%s)\n", key, value, saved ? "saved" : "settings.ini not written");
+  fflush(stderr);
+  return saved;
+}
+
 void SettingsPanelClick(int x, int y) {
   if (g_open) Activate(HitTest(x, y));
 }
@@ -1051,6 +1060,10 @@ void SettingsPanelDraw(int, int) {}
 bool SettingsPanelTakeFontChange() { return false; }
 void SettingsPanelClick(int, int) {}
 bool SettingsPanelRow(const char*, const char*) { return false; }
+bool SaveSetting(const char*, const char* env, const char* value) {
+  if (env && value) SetLive(env, value);
+  return false;
+}
 
 #endif
 

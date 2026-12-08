@@ -173,6 +173,8 @@ float SettingFloat(const char* name, float fallback) {
   return v ? static_cast<float>(atof(v)) : fallback;
 }
 
+bool SaveSetting(const char* key, const char* name, const char* value) { return arc::SaveSetting(key, name, value); }
+
 long SettingLong(const char* name, long fallback) {
   const char* v = arc::LiveSetting(name);
   return v ? atol(v) : fallback;

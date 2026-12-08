@@ -154,6 +154,21 @@ uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t i
                         float width, uint64_t align = 6);
 int32_t StoreElementWidth(uint64_t e);
 int32_t StoreElementHeight(uint64_t e);
+// The text's words' own width (store_layout_src.cpp; the width method gives the width the column was given).
+float WordsWidth(uint64_t e);
+float WordsHeight(uint64_t e);  // the laid-out words' height, before any scale (0 when not readable)
+// The new store's sort and filter bar (store_src.cpp draws it and takes its presses; store.cpp's display builder
+// hook applies it). Filters are bits, kept as one set for the whole store and saved in settings.ini (StoreFilters,
+// StoreSort) by the F1 panel's writer.
+constexpr int kBarHideLocked = 1, kBarAfford = 2, kBarNew = 4, kBarLimited = 8, kBarCash = 16, kBarDonuts = 32;
+constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSortName = 4;
+bool StoreBarOn();         // the bar is shown (the grid page with its own cards)
+double StoreGameVar(const char* name);  // store.cpp: a game script variable (0 when never set or not readable yet)
+int StoreBarFilters();
+int StoreBarSort();
+bool StoreBarTakeReset();  // a chip was pressed since the last build: the list starts at its first card (once)
+std::string StoreCardName(uint64_t card);
+bool StoreCardLocked(uint64_t card);
 // A quest's or job's "Go to" opened a category at a card (store.cpp's display builder hook, explicit target): the
 // grid page selects that card, so the detail pane shows it (store_src.cpp). index = place in the display list.
 void StoreGridSelect(uint64_t cat, int32_t index);

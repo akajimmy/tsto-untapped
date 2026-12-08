@@ -145,6 +145,9 @@ inline bool SettingIs(const char* name, char c) {
 }
 float SettingFloat(const char* name, float fallback);
 long SettingLong(const char* name, long fallback);
+// Keep a choice for next time: name (the setting, read back with Setting) takes value at once, and the player's
+// settings file gets the line key = value. False when it could not be written (no settings file, as in tests).
+bool SaveSetting(const char* key, const char* name, const char* value);
 
 // One line (or part of one) in the game's log, printf-style.
 void Log(const char* fmt, ...)

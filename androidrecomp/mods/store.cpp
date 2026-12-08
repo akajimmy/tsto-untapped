@@ -120,6 +120,77 @@ double GameVar(const char* name, double fallback) {
   return Call(0xe2e820, {ev, Addr(&s), 0}).d0;
 }
 
+// The new store's sort and filter bar (2026-12-08, Nick: mockup C's bar; "can buy is really just not locked + have
+// currency"). Applied to a category's display list (+0x18 / +0x20) as it is built, in place of the MuMu sort and
+// filters above, when the bar is shown (store_src.cpp StoreBarOn). The list is shortened in place, as those are.
+//   filters (detail::kBar*): Hide locked drops what the card shows as locked (store_src CardLocked); Can afford keeps
+//   what is not locked and costs no more than the player holds (the player 0x110e0f0(): donuts +0xc0, cash +0xc4;
+//   cost getter 0x94c6f8: donuts +8, cash +0xc, as SortKey reads it); New keeps card state 2 or 3, Limited time 1 or 4
+//   (both on: either); Cash keeps cards with no donut price, Donuts those with one.
+//   sorts: store order; price low to high and high to low (SortKey's cheap and expensive keys: locked cards after
+//   the rest, by level then quest); newest first (new, then limited time, then the rest, each in store order); name.
+//   The front page (Featured) is filtered, never sorted.
+void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
+  const uint64_t b = Ptr(cat + 0x18), e = Ptr(cat + 0x20);
+  const size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
+  if (n == 0) return;
+  const int filters = detail::StoreBarFilters();
+  const int sort = front ? detail::kSortStore : detail::StoreBarSort();
+  const uint64_t player = (filters & detail::kBarAfford) ? Call(0x110e0f0, Regs{}).x0 : 0;
+  const int64_t donuts_held = player ? Get<int32_t>(player + 0xc0) : 0, cash_held = player ? Get<int32_t>(player + 0xc4) : 0;
+  struct Item { uint64_t key; std::string name; uint64_t card; };
+  std::vector<Item> kept;
+  kept.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    const uint64_t card = Ptr(b + i * 8);
+    if (!card) continue;
+    const int type = Get<int32_t>(card + 0x90);
+    int64_t donut_price = 0, cash_price = 0;
+    if (type >= 0 && type <= 0xb)
+      if (const uint64_t cost = Call(0x94c6f8, Regs{card}).x0) {
+        donut_price = Get<int32_t>(cost + 8), cash_price = Get<int32_t>(cost + 0xc);
+      }
+    const bool donut = donut_price > 0;
+    const int32_t state = Get<int32_t>(card + 0x118);
+    const bool is_new = state == 2 || state == 3, limited = state == 1 || state == 4;
+    bool locked = false;
+    if (filters & (detail::kBarHideLocked | detail::kBarAfford)) locked = detail::StoreCardLocked(card);
+    if ((filters & detail::kBarHideLocked) && locked) continue;
+    if (filters & detail::kBarAfford) {
+      if (locked) continue;
+      if (donut ? donut_price > donuts_held : cash_price > cash_held) continue;
+    }
+    if (filters & (detail::kBarNew | detail::kBarLimited)) {
+      const bool want = ((filters & detail::kBarNew) && is_new) || ((filters & detail::kBarLimited) && limited);
+      if (!want) continue;
+    }
+    if ((filters & detail::kBarCash) && donut) continue;
+    if ((filters & detail::kBarDonuts) && !donut) continue;
+    Item it{i, std::string(), card};
+    if (sort == detail::kSortLow) it.key = SortKey(card, 2);
+    else if (sort == detail::kSortHigh) it.key = SortKey(card, 1);
+    else if (sort == detail::kSortNewest) it.key = (static_cast<uint64_t>(is_new ? 0 : limited ? 1 : 2) << 48) | i;
+    else if (sort == detail::kSortName) {
+      it.name = detail::StoreCardName(card);
+      for (char& c : it.name) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    }
+    kept.push_back(std::move(it));
+  }
+  if (sort == detail::kSortName)
+    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) { return x.name < y.name; });
+  else if (sort != detail::kSortStore)
+    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) { return x.key < y.key; });
+  for (size_t i = 0; i < kept.size(); ++i) Ref<uint64_t>(b + i * 8) = kept[i].card;
+  Ref<uint64_t>(cat + 0x20) = b + kept.size() * 8;
+  static int last_filters = -1, last_sort = -1;
+  static size_t last_n = 0, last_kept = 0;
+  if (filters != last_filters || sort != last_sort || n != last_n || kept.size() != last_kept || trace) {
+    Log("[store] bar%s: filters %#x, sort %d, %zu of %zu cards kept%s\n", front ? " (front page)" : "", filters, sort,
+        kept.size(), n, (filters & detail::kBarAfford) ? (player ? ", player money read" : ", no player") : "");
+    last_filters = filters, last_sort = sort, last_n = n, last_kept = kept.size();
+  }
+}
+
 // The store's display-list builder (0x99d1b8, made overridable by tools\direct_hooks.txt; jumped to from 0x8fd698 in
 // show_category). ARC_TRACE_STORE_BUILD=1 logs each call: its first arguments and the current category's card count
 // before and after (the store object is global 0x1ae47e0, its category +0x1a8, the category's display list +0x18 /
@@ -191,7 +262,9 @@ void StoreBuildHook(Hooked& h) {
   const bool hide_locked = (env_hide_locked || var_hide_locked) && !env_show_locked;
   const bool no_donuts = (env_no_donuts || var_no_donuts) && !env_show_donuts;
   if (front) sort_mode = 0;
-  if ((sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60)) {
+  const bool bar = detail::StoreBarOn();
+  if (bar && a0 && Readable(a0 + 0x18, 0x60)) BarSortAndFilter(a0, front, trace);
+  if (!bar && (sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60)) {
     const uint64_t b = Ptr(a0 + 0x18), e = Ptr(a0 + 0x20);
     size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
     const size_t built = n;
@@ -243,6 +316,9 @@ void StoreBuildHook(Hooked& h) {
     if (want >= 0) {
       focus = want;
       why = "host card";
+    } else if (bar && detail::StoreBarTakeReset()) {  // a chip of the sort and filter bar: the list from its start
+      focus = 0;
+      why = "filter bar";
     } else if (explicit_target) {
       why = "explicit target";
       if (target_card) {
@@ -439,6 +515,8 @@ uint64_t StoreElement(uint64_t menu, int idx) {
 bool StoreReshow(uint64_t store_menu, bool* reshown) { return StoreShow(store_menu, 0, reshown); }
 
 namespace detail {
+
+double StoreGameVar(const char* name) { return GameVar(name, 0); }
 
 void InstallStore() {
   Hook(0x99d1b8, StoreBuildHook);

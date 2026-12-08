@@ -110,6 +110,11 @@ if ($settings.ContainsKey("StoreLayout") -and $settings.StoreLayout -eq "enhance
     if ($settings.ContainsKey("StoreCardsPerRow") -and $settings.StoreCardsPerRow -match '^[3-8]$') { $perRow = [int]$settings.StoreCardsPerRow }
     $envs.ARC_STORE_GRID = "${perRow}x3"
 }
+# StoreUISize (2026-12-08): the new store's whole screen as a percent of full size, 50 to 100 (ARC_STORE_UI_SIZE;
+# the F1 panel offers 100, 90, 80 and 70).
+if ($settings.ContainsKey("StoreUISize") -and $settings.StoreUISize -match '^(5\d|[6-9]\d|100)$') {
+    $envs.ARC_STORE_UI_SIZE = $settings.StoreUISize
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

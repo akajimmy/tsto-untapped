@@ -3353,6 +3353,15 @@ void CardBuilt(Hooked& h, uint64_t menu) {
   const uint64_t from = block ? Ptr(block + 8) : 0;
   if (g_cards_source) h.SetX(0, Card(menu, index, slot, out));
   else h.Original();
+  // Test only (ARC_TEST_STORE_CARD_SCALE): scales a category card's top element, to see whether what hangs from an
+  // element is drawn at its scale.
+  static const float test_scale = [] {
+    const char* v = Setting("ARC_TEST_STORE_CARD_SCALE");
+    return v ? static_cast<float>(std::atof(v)) : 0.0f;
+  }();
+  if (test_scale > 0.0f && h.X(0) && Ptr(menu + kMenuCards) == Ptr(menu + kMenuCardsMain) &&
+      !FrontPage(Ptr(menu + kMenuCategory)))
+    Call(0x13fb5b4, Regs{h.X(0)}.S(0, test_scale).S(1, test_scale));
   if (!g_log || !block) return;
   const uint64_t to = Ptr(block + 8), e = h.X(0);
   const char* what = Ptr(menu + kMenuCards) != Ptr(menu + kMenuCardsMain) ? "grid row"

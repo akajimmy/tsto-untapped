@@ -239,6 +239,7 @@ void StoreBuildHook(Hooked& h) {
     int32_t& focus = Ref<int32_t>(a0 + 0x98);
     const int was = focus;
     const char* why = "rebuild";
+    bool target_found = false;
     if (want >= 0) {
       focus = want;
       why = "host card";
@@ -247,7 +248,7 @@ void StoreBuildHook(Hooked& h) {
       if (target_card) {
         const uint64_t lb = Ptr(a0 + 0x18), le = Ptr(a0 + 0x20);
         for (uint64_t at = lb, i = 0; lb && at < le; at += 8, ++i)
-          if (Ptr(at) == target_card) { focus = static_cast<int32_t>(i); break; }
+          if (Ptr(at) == target_card) { focus = static_cast<int32_t>(i), target_found = true; break; }
       }
     } else if (open_left && a0 != g_store_last_cat.load()) {
       focus = 0;
@@ -257,6 +258,7 @@ void StoreBuildHook(Hooked& h) {
     const long count = (lb && le >= lb) ? static_cast<long>((le - lb) / 8) : 0;
     if (focus >= count) focus = count > 0 ? static_cast<int32_t>(count - 1) : 0;
     if (focus < -1) focus = 0;
+    if (target_found) detail::StoreGridSelect(a0, focus);  // the new store's pane shows the target at once
     if (trace)
       Log("[store] builder focus: category %#llx %s, was %d, now %d of %ld (request type %d, request names this "
           "category: %s)\n",

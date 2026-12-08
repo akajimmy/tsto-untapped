@@ -702,7 +702,7 @@ void Size(uint64_t menu) {
     // (and the Featured tile: a rect, a file picture of 0x158 bytes, a touch area of 0x178 and two containers;
     // the toggle row: a rect, a text of 0x140, a touch area and two containers; wide, a name text of 0x140 and a
     // touch area with two containers a row)
-    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40 + 0x600) + 0x1000);
+    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40 + 0x600) + 0x1800);  // (+0x800: Featured's group strips)
   }
   Set<uint64_t>(menu + 8, Ptr(menu + 8) + static_cast<uint64_t>(static_cast<int64_t>(add)));
 }
@@ -738,6 +738,7 @@ uint64_t Element(uint64_t menu, int index) {
 int32_t ElementX(uint64_t e) { return static_cast<int32_t>(CallHookedAt(Ptr(Ptr(e) + 0x48), Regs{e}).x0); }
 int32_t ElementY(uint64_t e) { return static_cast<int32_t>(CallHookedAt(Ptr(Ptr(e) + 0x50), Regs{e}).x0); }
 void Hide(uint64_t e) {
+  if (!e) return;
   CallHooked(kSetVisible, Regs{e, 0});
   Set<uint8_t>(e + 0xcd, 0);
 }
@@ -1028,6 +1029,8 @@ uint64_t g_grid_sel_cat = 0;  // the category the selection belongs to
 int32_t g_grid_sel = -1;      // the selected card's number in that category's list
 bool g_grid_pane_built = false;
 bool g_grid_relay = false;    // the page is to be laid again (a new selection)
+std::vector<std::pair<float, int32_t>> g_grid_strips;  // Featured's group strips (top, group) for this build
+float g_grid_strip_h = 0, g_grid_strip_w = 0;
 bool GridPaneOn() { return GridOn() && g_grid_panel && g_grid_pane; }
 // The page's own card and pane (ARC_STORE_GRID_MOCK=0: the game's card, scaled): store_layout_src.cpp StoreGridCard
 // lays them out; GridMockCard (further down, with the game's card routines) decides what each shows.
@@ -1097,6 +1100,7 @@ void GridPanel(uint64_t menu) {
     Log("[store-src] Grid panel: screen %.0fx%.0f, edges moved left %d right %d top %d bottom %d\n", sw, sh, dl, dr, dt, db);
 }
 
+uint64_t CardOf(uint64_t menu, int32_t index);  // (further down, with the cards)
 void GridCards(uint64_t menu, uint64_t arg) {
   const int32_t cols = g_grid_cols, rows = g_grid_rows, per_page = cols * rows;
   const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
@@ -1333,7 +1337,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
     if (sel < first || sel >= first + per_page || sel >= count) sel = first;
     g_grid_sel = sel, g_grid_sel_cat = cat;
     const float pane_w = std::round(static_cast<float>(width) * 0.22f);
-    const float mw = std::floor((static_cast<float>(width - column_w) - pane_w) / static_cast<float>(cols));
+    // (room kept right of the rows for the scrollbar when the cards do not all fit on one page)
+    const float bar_room = (count + cols - 1) / cols > rows ? std::max(6.0f, std::round(static_cast<float>(ElementW(unit)) * 1.5f)) + 4.0f : 0.0f;
+    const float mw = std::floor((static_cast<float>(width - column_w) - pane_w - bar_room) / static_cast<float>(cols));
     const float mh = std::floor(cell_h);
     const auto one = [&](int32_t place, int32_t slot, float w, float h, bool pane) -> uint64_t {
       Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
@@ -1353,14 +1359,58 @@ void GridCards(uint64_t menu, uint64_t arg) {
       if (Ptr(block + 8) - from > card_bytes_used) card_bytes_used = Ptr(block + 8) - from;
       return e;
     };
+    // Featured: the cards in groups (the mockup's .sect rows), each group from a new row under a strip with its
+    // name: Limited time (card state 1, or 4), New (state 2), Recommended (the rest). The front page's display
+    // list already runs in that order. The rows share what the strips leave; when the groups need more rows than
+    // the page has, the plain rows are kept.
+    const int32_t on_page = std::min(per_page, count - first);
+    std::vector<int32_t> group(static_cast<size_t>(std::max(on_page, 0)), -1);
+    int32_t used_rows = 0, strips = 0;
+    if (GridFeatured(menu)) {
+      int32_t col = 0, last_group = -1;
+      for (int32_t slot = 0; slot < on_page; ++slot) {
+        const uint64_t card = CardOf(menu, slot);
+        const int32_t state = card ? Get<int32_t>(card + card::kState) : 0;
+        const int32_t g = state == 1 || state == 4 ? 0 : state == 2 ? 1 : 2;
+        group[static_cast<size_t>(slot)] = g;
+        if (g != last_group) ++strips, col = 0, ++used_rows, last_group = g;
+        else if (++col == cols) col = 0, ++used_rows;
+      }
+    }
+    const float strip_h = std::round(9.0f * static_cast<float>(ElementH(unit)));
+    const bool sections = strips > 0 && used_rows <= rows;
+    const float row_h = sections ? std::floor(std::min(mh, (static_cast<float>(height) - strip_h * static_cast<float>(strips)) /
+                                                               static_cast<float>(std::max(used_rows, 1)))) : mh;
+    struct Strip { float y; int32_t group; };
+    std::vector<Strip> strip_at;
+    float row_y = y;
+    int32_t col = 0, last_group = -1;
     for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
-      const uint64_t e = one(slot, slot, mw, mh, false);
+      float cx, cy;
+      if (sections) {
+        const int32_t g = group[static_cast<size_t>(slot)];
+        if (g != last_group) {
+          if (last_group >= 0) row_y += row_h;
+          strip_at.push_back({row_y, g});
+          row_y += strip_h, col = 0, last_group = g;
+        } else if (col == cols) {
+          row_y += row_h, col = 0;
+        }
+        cx = static_cast<float>(ElementX(area) + column_w) + mw * static_cast<float>(col++), cy = row_y;
+      } else {
+        cx = static_cast<float>(ElementX(area) + column_w) + mw * static_cast<float>(slot % cols);
+        cy = y + mh * static_cast<float>(slot / cols);
+      }
+      const uint64_t e = one(slot, slot, mw, sections ? row_h : mh, false);
       if (!e) continue;
-      CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + column_w) + mw * static_cast<float>(slot % cols))
-                                      .S(1, y + mh * static_cast<float>(slot / cols)).S(2, 0.0f));
+      CallHooked(kSetPosition, Regs{e}.S(0, cx).S(1, cy).S(2, 0.0f));
       AddToRoot(menu, e);
       ++built;
     }
+    g_grid_strips.clear();
+    for (const Strip& s : strip_at) g_grid_strips.push_back({s.y, s.group});
+    g_grid_strip_h = strip_h;
+    g_grid_strip_w = mw * static_cast<float>(cols);
     g_grid_pane_built = false;
     if (built > 0) {
       const uint64_t e = one(sel - first, per_page, pane_w, static_cast<float>(height), true);
@@ -1428,6 +1478,51 @@ void GridCards(uint64_t menu, uint64_t arg) {
         static_cast<unsigned long long>(card_bytes_used), Get<int32_t>(st + kCsCardBytes));
   Set<uint64_t>(block + 8, was_free);
   Set<uint64_t>(block + 0x18, was_left);
+
+  // Featured's group strips (from the menu's block, after the cards' slots are given back): a faint band, a
+  // hairline under it and the group's name in yellow at its left (the mockup's .sect).
+  if (mock) {
+    static const std::string kGroups[] = {"Limited time", "New", "Recommended"};
+    const float sx = static_cast<float>(ElementX(area) + column_w);
+    for (const auto& s : g_grid_strips) {
+      const uint64_t band = CallHooked(0x12807e4, Regs{menu, 0xffffff0au}.S(0, std::round(g_grid_strip_w)).S(1, g_grid_strip_h)).x0;
+      CallHooked(kSetPosition, Regs{band}.S(0, sx).S(1, std::round(s.first)).S(2, 0.0f));
+      AddToRoot(menu, band);
+      const uint64_t rule = CallHooked(0x12807e4, Regs{menu, 0x3a3a3affu}.S(0, std::round(g_grid_strip_w)).S(1, 2.0f)).x0;
+      CallHooked(kSetPosition, Regs{rule}.S(0, sx).S(1, std::round(s.first + g_grid_strip_h - 2.0f)).S(2, 0.0f));
+      AddToRoot(menu, rule);
+      const std::string& name = kGroups[std::min(std::max(s.second, 0), 2)];
+      if (const uint64_t t = detail::StorePlainText(menu, 12, 10, 0, name, g_grid_strip_w * 0.5f, 4)) {
+        CallHookedAt(Ptr(Ptr(t) + 0x80), Regs{t, 0xffd640ffu});
+        const float th = static_cast<float>(detail::StoreElementHeight(t));
+        CallHooked(kSetPosition, Regs{t}.S(0, std::round(sx + 2.0f * static_cast<float>(ElementW(unit))))
+                                     .S(1, std::round(s.first + (g_grid_strip_h - th) * 0.5f)).S(2, 0.0f));
+        AddToRoot(menu, t);
+      }
+      if (g_log) Log("[store-src] Grid section: %s at %.0f\n", name.c_str(), s.first);
+    }
+    g_grid_strips.clear();
+    // The scrollbar (the mockup's .grid scrollbar): a dark track down the right edge of the rows and a grey thumb
+    // whose length is the share of the rows on screen and whose place is the first row's, when the cards do not
+    // all fit on one page.
+    const int32_t all_rows = (count + cols - 1) / cols;
+    if (all_rows > rows) {
+      const float bar_w = std::max(6.0f, std::round(static_cast<float>(ElementW(unit)) * 1.5f));
+      const float pane_w = std::round(static_cast<float>(width) * 0.22f);
+      const float bx = static_cast<float>(ElementX(area) + width) - pane_w - bar_w - 2.0f;
+      const float th = std::max(bar_w * 3.0f, std::round(static_cast<float>(height) * static_cast<float>(rows) / static_cast<float>(all_rows)));
+      const float span = static_cast<float>(height) - th;
+      const int32_t last_row = all_rows - rows;
+      const float ty = y + (last_row > 0 ? span * static_cast<float>(first / cols) / static_cast<float>(last_row) : 0.0f);
+      const uint64_t track = CallHooked(0x12807e4, Regs{menu, 0x1c1c1cffu}.S(0, bar_w).S(1, static_cast<float>(height))).x0;
+      CallHooked(kSetPosition, Regs{track}.S(0, bx).S(1, y).S(2, 0.0f));
+      AddToRoot(menu, track);
+      const uint64_t thumb = CallHooked(0x12807e4, Regs{menu, 0x6a6a6affu}.S(0, bar_w).S(1, th)).x0;
+      CallHooked(kSetPosition, Regs{thumb}.S(0, bx).S(1, std::round(ty)).S(2, 0.0f));
+      AddToRoot(menu, thumb);
+      if (g_log) Log("[store-src] Grid scrollbar: row %d of %d, %d on screen\n", first / cols, all_rows, rows);
+    }
+  }
 
   Hide(PageElement(menu, 0, 0x1d));  // the two scroll arrows: they scroll the list, which is not shown
   Hide(PageElement(menu, 0, 0x18));
@@ -3400,6 +3495,20 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   if (in.locked || (pane && CardHasDescription(card))) in.text = CardDescription(menu, index);
   const CardPriceInfo price = CardPrice(card);
   in.price = price.text, in.coin = price.coin;
+  // As the mockup: an amount in groups of three (14,500), and the pane's button says Buy before it (the game's
+  // own word, GEN_Buy) when the card is bought with a currency.
+  if (!in.price.empty() && in.price.find_first_not_of("0123456789") == std::string::npos && in.price.size() > 3) {
+    std::string grouped;
+    for (size_t i = 0; i < in.price.size(); ++i) {
+      if (i && (in.price.size() - i) % 3 == 0) grouped += ',';
+      grouped += in.price[i];
+    }
+    in.price = grouped;
+  }
+  if (pane && price.coin && !in.locked && !in.price.empty()) {
+    const std::string buy = GameText(At(0x3d7e44));  // "GEN_Buy"
+    if (!buy.empty()) in.price = buy + " " + in.price;
+  }
   in.price_colour = price.colour == card::kNoColour ? 0 : price.colour;
   std::vector<std::string> facts;
   if (pane) {
@@ -4276,6 +4385,15 @@ void InstallCardHooks() {
 
 namespace detail {
 
+// A "Go to" target (Nick 2026-12-07: "it should select that building so the details pane shows it right away"): the
+// page opens with its first row at the target (the focus), and GridCards keeps a selection that is on the page.
+void StoreGridSelect(uint64_t cat, int32_t index) {
+  if (!cat || index < 0) return;
+  g_grid_sel_cat = cat;
+  g_grid_sel = index;  // (no re-lay asked: the page is laid right after this list is built)
+  if (g_log) Log("[store-src] Grid select: card %d (go to)\n", index);
+}
+
 // For store.cpp's hook on 0x99d1b8: the display list from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreDisplaySource(Hooked& h) {
   const uint64_t cat = h.X(0), shown = h.X(1);
@@ -4310,7 +4428,7 @@ void PictureQueueHook(Hooked& h) {
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
-bool StoreGridRelayDue() {  // a new selection on a grid page: asked once
+bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
   const bool due = g_grid_relay;
   g_grid_relay = false;
   return due;

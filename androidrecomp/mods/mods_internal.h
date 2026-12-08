@@ -135,6 +135,9 @@ uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t i
                         float width, uint64_t align = 6);
 int32_t StoreElementWidth(uint64_t e);
 int32_t StoreElementHeight(uint64_t e);
+// A quest's or job's "Go to" opened a category at a card (store.cpp's display builder hook, explicit target): the
+// grid page selects that card, so the detail pane shows it (store_src.cpp). index = place in the display list.
+void StoreGridSelect(uint64_t cat, int32_t index);
 // Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.
 void InstallStoreLayoutTest();
 // The store's 26 component builders from source (ARC_SRC_STORE_PARTS=0 the game's own); log = one line per build.

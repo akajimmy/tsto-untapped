@@ -334,6 +334,14 @@ float WordsWidth(uint64_t e) {
   const float w = block ? Ref<float>(block + 0x98) : 0.0f;
   return w > 0.0f && w < 4096.0f ? w : static_cast<float>(Width(e));
 }
+// The words' laid-out height (+0x9c of the same block), or 0 when there is none to read. (The height method gave a
+// height that did not follow a set-text: names were cut to nothing or cut when they fitted, run art2.)
+float WordsHeight(uint64_t e) {
+  const uint64_t lay = e ? Ref<uint64_t>(e + 0x118) : 0;
+  const uint64_t block = lay ? Ref<uint64_t>(lay + 8) : 0;
+  const float h = block ? Ref<float>(block + 0x9c) : 0.0f;
+  return h > 0.0f && h < 4096.0f ? h : 0.0f;
+}
 
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
   uint64_t* page10 = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + 0x1f8 + 8 * 10));
@@ -365,19 +373,54 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     }
   }
 
-  // The name: a text centred on its position, in a strip across the top.
-  // (rows a little smaller than the game's card name, as the mockup's 12 to the pane's 17)
-  const float name_h = (in.pane ? 17.0f : 13.0f) * v, name_scale = in.pane ? 1.3f : 0.85f;
-  const uint64_t title = PlainText(menu, 9, 10, instance, in.name, (w - 4.0f * u) / name_scale);
+  // The name: a text centred on its position, in a strip across the top with room for two lines (2026-12-08: a
+  // two-line name ran up into the title bar and the New! tag, most in the cartoon font, run comic1). The strip is
+  // two lines high on every card so the pictures line up; a longer name is cut a word at a time with "...". The
+  // text's set-text method (+0xb0: characters, count) lays it out again; one line's height is measured on a short
+  // probe. (rows a little smaller than the game's card name, as the mockup's 12 to the pane's 17)
+  // (A row card's strip starts under the New! tag in its corner, about 5.3 units high: a two-line name from 2 units
+  // ran into the tag, run names2.)
+  const float name_scale = in.pane ? 1.3f : 0.85f, name_top = (in.pane ? 2.0f : 6.0f) * v;
+  float name_h = (in.pane ? 17.0f : 13.0f) * v;
+  std::string shown = in.name;
+  const uint64_t title = PlainText(menu, 9, 10, instance, shown, (w - 4.0f * u) / name_scale);
   if (title) {
     page10[9] = title;
     AddChild(e0, title);
     SetSize(title, name_scale, name_scale);
+    const auto set_text = [&](const std::string& s) { Method(title, 0xb0, Regs{title, Addr(s.c_str()), s.size()}); };
+    // Two lines are measured as two lines: one line's height (33.5 in run names1) is less than the line pitch, and
+    // 2.4 of it cut every two-line name to one.
+    static const std::string kProbe = "Ag", kProbe2 = "Ag\nAg";
+    set_text(kProbe);
+    const float line_h = WordsHeight(title);
+    set_text(kProbe2);
+    const float two_h = WordsHeight(title);
+    set_text(shown);
+    const float full = WordsHeight(title);
+    const float most = two_h > line_h * 1.5f ? two_h + 0.25f * line_h : 0.0f;  // (0: the line break not honoured)
+    if (g_parts_log) Log("[store-src] Grid name: probe line %.1f, two lines %.1f\n", line_h, two_h);
+    if (most > 0.0f && full > 0.0f) {
+      while (WordsHeight(title) > most && shown.size() > 4) {
+        std::string cut = shown;
+        if (cut.size() > 3 && cut.compare(cut.size() - 3, 3, "...") == 0) cut.resize(cut.size() - 3);
+        const size_t space = cut.find_last_of(' ');
+        cut.resize(space != std::string::npos && space > 0 ? space : cut.size() - 1);
+        while (!cut.empty() && (cut.back() == ' ' || cut.back() == ',' || cut.back() == '-')) cut.pop_back();
+        shown = cut + "...";
+        set_text(shown);
+      }
+      name_h = std::max(name_h, two_h * name_scale + name_top + 1.0f * v);
+    }
+    const float th = WordsHeight(title) > 0.0f ? WordsHeight(title) : static_cast<float>(Height(title));
+    if (g_parts_log)
+      Log("[store-src] Grid name: \"%s\" line %.1f height %.1f shown \"%s\" strip %.0f\n", in.name.c_str(), line_h, th,
+          shown.c_str(), name_h);
+    // A text grown past its size moves down by the growth (run mock2, the pane); a row's shrunk name is drawn from
+    // where it is put (run names2: the shrink correction lifted a two-line name 13 pixels into the card's top).
     SetPosition(title, std::round(w * 0.5f),
-                // (a name of two lines is taller than the strip: it starts at the strip's top and runs on below)
-                std::round((in.pane ? 2.0f * v : 0.5f * v) +
-                           std::max(0.0f, (name_h - static_cast<float>(Height(title)) * name_scale) * 0.5f) +
-                           static_cast<float>(Height(title)) * (name_scale - 1.0f)), 0.0f);  // a scaled text grows upwards (run mock2)
+                std::round(name_top + std::max(0.0f, (name_h - name_top - th * name_scale) * 0.5f) +
+                           th * std::max(0.0f, name_scale - 1.0f)), 0.0f);
   }
   out->title = title;
 

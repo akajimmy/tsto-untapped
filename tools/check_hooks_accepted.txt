@@ -1,2 +1,5 @@
 # Hooks that check_hooks.py flags and that are accepted as they are. Image offset, hex, then why.
 0x9dc3fc   # Quit Game YES: the dialog calls it through a pointer; 0x9d2a1c (YES of the Quit Game dialog on an error screen) jumps to it directly and has its own override since 2026-12-05; 0x9d2bac is a one-instruction function nothing refers to
+0x8f6494   # Store press handler: the one direct call is the two-instruction listener copy 0x8fa718 (x0 - 8, then a jump), which has its own hook (PressViewHook) running the same source
+0xc03adc   # Store list, blank the first card: the one direct call is the list's copy 0xc03be4 (x0 - 0x2d0, then a jump), which has its own hook (BlankFirstListHook) running the same source
+0xc06014   # Store list, load a card's picture: the one direct call is the list's copy 0xc06138 (x0 - 0x2d8, then a jump), which has its own hook (LoadPictureListHook) running the same source

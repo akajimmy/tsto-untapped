@@ -684,6 +684,11 @@ void Size(uint64_t menu) {
   // The game's page pools 12 cards; the grid page pools one per place on the page and adds a base of its own.
   const uint32_t pool = GridPool();
   const int32_t add = static_cast<int32_t>(static_cast<uint32_t>(n) * (pool ? pool : 12u) + 0xf88u + (pool ? 0x800u + pool * 32u : 0u));
+  // and a category button (component 4, its bytes at +0xc0) for each of the store's categories, for the column.
+  if (pool) {
+    const uint64_t cats = Call0(0x8fd99c, Regs{Ptr(menu + kMenuStore)}) & 0xff;
+    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40));
+  }
   Set<uint64_t>(menu + 8, Ptr(menu + 8) + static_cast<uint64_t>(static_cast<int64_t>(add)));
 }
 
@@ -1017,6 +1022,7 @@ void QueueCardPictures(uint64_t menu);
 // pieces 46, 48 to 50, 52 to 55 and 64) above the title bar on the left and Get Help (container 122) on the right.
 // ARC_STORE_GRID_PANEL=0 keeps the game's frame.
 bool g_grid_panel = true;
+bool g_grid_column = true;  // ARC_STORE_GRID_COLUMN=0: no category column
 void GridPanel(uint64_t menu) {
   const float sw = Get<float>(menu + 0x94), sh = Get<float>(menu + 0x98);
   const int32_t left = ElementX(PageElement(menu, 0, 4)), right = ElementX(PageElement(menu, 0, 5));
@@ -1111,9 +1117,37 @@ void GridCards(uint64_t menu, uint64_t arg) {
   PlaceAt(back, ElementX(area), y);
   AddToRoot(menu, back);
 
+  // The category column down the left edge (only in the grid page's own frame): the game's category button, the
+  // component the front page's category grid is made of (4, the menu's method +0x70, asked with the category's
+  // number in the store's list), scaled and stacked. Its press id is the grid's base plus the category's number.
+  int32_t column_w = 0, column_n = 0;
+  const int32_t cats = static_cast<int32_t>(Call0(0x8fd99c, Regs{store}));
+  if (g_grid_panel && g_grid_column) {
+    // Sized so every category fits the column's height, between 0.35 and 0.55 of the button's own size.
+    float cs = cats > 0 ? static_cast<float>(height) / (static_cast<float>(cats) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
+    if (cs > 0.55f) cs = 0.55f;
+    if (cs < 0.35f) cs = 0.35f;
+    const float bw = 24.25f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
+    const int32_t fit = static_cast<int32_t>(static_cast<float>(height) / bh + 0.01f);
+    column_n = cats < fit ? cats : fit;
+    for (int32_t i = 0; i < column_n; ++i) {
+      Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
+      const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
+                                                                         static_cast<uint32_t>(i)}).x0;
+      if (!button) continue;
+      const uint64_t provider = Ptr(menu + 0x28);
+      const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(i)}).x0 & 1) != 0;
+      if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
+      CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
+      CallHooked(kSetPosition, Regs{button}.S(0, static_cast<float>(ElementX(area))).S(1, y + bh * static_cast<float>(i)).S(2, 0.0f));
+      AddToRoot(menu, button);
+    }
+    column_w = static_cast<int32_t>(bw) + 6;
+  }
+
   const uint64_t block = Ptr(menu + kMenuBlock);
   const uint64_t was_free = Ptr(block + 8), was_left = Ptr(block + 0x18);
-  const float cell_w = static_cast<float>(width) / static_cast<float>(cols);
+  const float cell_w = static_cast<float>(width - column_w) / static_cast<float>(cols);
   const float cell_h = static_cast<float>(height) / static_cast<float>(rows);
   int32_t built = 0;
   for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
@@ -1131,7 +1165,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
     if (card_w[0] > 0 && cell_w / static_cast<float>(card_w[0]) < scale) scale = cell_w / static_cast<float>(card_w[0]);
     const float step = g_grid_panel && card_w[0] > 0 ? static_cast<float>(card_w[0]) * scale : cell_w;
     CallHooked(0x13fb5b4, Regs{e}.S(0, scale).S(1, scale));
-    CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area)) + step * static_cast<float>(slot % cols))
+    CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + column_w) + step * static_cast<float>(slot % cols))
                                     .S(1, y + cell_h * static_cast<float>(slot / cols)).S(2, 0.0f));
     AddToRoot(menu, e);
     ++built;
@@ -1148,8 +1182,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
   }
   g_grid_menu = menu;
   if (g_log)
-    Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d\n", cols, rows, built, first, count,
-        last, width, height);
+    Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d, column %d of %d categories\n", cols,
+        rows, built, first, count, last, width, height, column_n, cats);
 }
 
 void CategoryCards(uint64_t menu, uint64_t arg) {
@@ -3174,11 +3208,13 @@ bool Press(uint64_t store, int32_t id) {
 
   if (IdIn(kIdGrid, 0xa9bd, id, n)) {  // a category of the grid: three ids per row
     static const char kList[] = "categorylist";
-    n = static_cast<int32_t>(Call0(0xc034b4, Regs{menu, static_cast<uint32_t>(n)}));
-    const uint64_t table = Ptr(store + kFirstVisibles);
-    const uint64_t node = TreeFind(table + 8, Ptr(table + 0x18), Call0(0x13d3948, Regs{Addr(kList), 0xc}));
-    if (!node) return false;
-    n += Get<int32_t>(node + 0x28) * 3;
+    if (g_grid_menu != menu) {  // a button of a grid page's category column carries the category's number itself
+      n = static_cast<int32_t>(Call0(0xc034b4, Regs{menu, static_cast<uint32_t>(n)}));
+      const uint64_t table = Ptr(store + kFirstVisibles);
+      const uint64_t node = TreeFind(table + 8, Ptr(table + 0x18), Call0(0x13d3948, Regs{Addr(kList), 0xc}));
+      if (!node) return false;
+      n += Get<int32_t>(node + 0x28) * 3;
+    }
     const uint64_t cat = Ptr(Ptr(store + kStoreCategories) + static_cast<uint64_t>(static_cast<uint32_t>(n)) * 8);
     CallHooked(kGoToCategory, Regs{store, cat});
     CallHooked(kCategoryNoted, Regs{Ptr(cat + kCatName)});
@@ -3734,6 +3770,7 @@ void InstallStoreSource() {
         g_cards_source && !SettingOff("ARC_SRC_STORE_PRESS")) {
       g_grid_cols = c, g_grid_rows = r;
       g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
+      g_grid_column = !SettingOff("ARC_STORE_GRID_COLUMN");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
     }
   }

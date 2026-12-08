@@ -102,15 +102,20 @@ bool StoreDisplaySource(game::Hooked& h);
 void StoreLayoutSource(uint64_t menu, uint64_t arg, uint64_t x2);
 void LogStoreLayout(const char* mode, uint64_t menu);
 // The grid page's own card and detail pane (the new store layout), made by hand from the game's element makers.
-// What they show is asked of the page's provider by the card component's element numbers (page 10: 9 the name,
-// 7 the picture, 12 the description or what is still needed, 17 the currency icon, 18 the price), so it is
-// whatever the game's own card would show for that card.
+// The words come in here, from the card functions in store_src.cpp (CardName, CardPrice, CardDescription,
+// CardFacts); the text elements only borrow the look (font) of the card component's element numbers (page 10:
+// 9 the name, 12 the description, 18 the price). The pictures are the provider's (7 the picture, 17 the currency
+// icon), made by the game's maker as for its own card so they load the same way.
 struct StoreGridCardIn {
   float w = 0, h = 0;      // the cell, in pixels
   bool pane = false;       // the detail pane's form, not a card of the rows
   bool selected = false;   // rows: the outline of the selected card
   bool locked = false;     // lock icon, greyed picture, what is needed in place of the price
-  bool desc = false;       // pane: the description is shown
+  std::string name;        // across the top
+  std::string text;        // pane: the description; locked (both forms): what is still needed; "" for none
+  std::string price;       // the price tab's words ("" for none)
+  uint32_t price_colour = 0;  // the tab's colour when not the usual green (blue View, pink donuts), 0 for green
+  bool coin = false;       // the currency icon shows beside the price
   const std::vector<std::string>* facts = nullptr;  // pane: the lines of the information bubble, one row each
   int32_t id_card = 0;     // the press id of the card (rows: the whole card; pane: the buy button)
   int32_t id_info = 0;     // pane: the press id of the information button

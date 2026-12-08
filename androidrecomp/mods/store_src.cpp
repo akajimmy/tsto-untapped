@@ -30,6 +30,7 @@
 
 #include "game.h"
 #include "mods_internal.h"
+#include "store_card.h"
 
 namespace mods {
 
@@ -1901,10 +1902,9 @@ constexpr uint64_t kCatRecommender = 0xa8;   // what 0x996e98 reads to make the 
 constexpr uint64_t kCatRecFirst = 0xcb;      // byte: the recommended list goes first
 constexpr uint64_t kCatSorted = 0xcc;        // byte: cards are split into the lists (else all go to unlocked)
 constexpr uint64_t kCatFocusFirst = 0xcd;    // byte: start on the first card
-constexpr uint64_t kCardGroupKey = 0x80;     // card: set when it has a group of its own
-constexpr uint64_t kCardState = 0x118;       // card: 1 4 limited time, 2 new, 3 new unviewed, 5 6 early access
-constexpr uint64_t kCardTaken = 0x131;       // byte: the card is already in a list (cleared here, set by 0x996e98)
-constexpr uint64_t kCardRowMark = 0x132;     // byte: cleared on the cards before a full-page card
+// The card's fields (store_card.h). kCardTaken is cleared here and set by 0x996e98.
+constexpr uint64_t kCardGroupKey = card::kGroupKey, kCardState = card::kState, kCardTaken = card::kTaken,
+                   kCardRowMark = card::kRowMark;
 
 // A vector of 8-byte entries laid out as the game's (begin, end, capacity end) and grown the way its inlined
 // push_back does (twice the size, the first block one entry, the game's allocator), so the game can fill, read and
@@ -2005,7 +2005,8 @@ int32_t MostPopularMax() {
 // asked yet), +0x131 taken by a list.
 bool g_helpers_source = true;
 
-constexpr uint64_t kCardType = 0x90, kCardThing = 0x98, kCardSize = 0x100, kCardNeeds = 0x108, kCardBuyable = 0x130;
+constexpr uint64_t kCardType = card::kType, kCardThing = card::kThing, kCardSize = card::kSizes,
+                   kCardNeeds = card::kNeeds, kCardBuyable = card::kBuyable;
 constexpr Single kRecommendLists{0x1ae4528, 0x300, 0x99399c};
 
 int32_t CardType(uint64_t card) { return Get<int32_t>(card + kCardType); }
@@ -2894,8 +2895,7 @@ bool g_cards_source = true;
 constexpr uint64_t kMenuSlotEntry = 0x378;   // while a card is built: its slot's entry (the pictures it queues go there)
 constexpr uint64_t kMenuRowY = 0x364;        // three ints: where the three buttons of a grid row sit (0x364, 0x368, 0x36c)
 constexpr uint64_t kCsScale = 0x50;          // float: the width of the card just built (halved or quartered for some)
-constexpr uint64_t kCardSizes = 0x100;       // card: its size records (0x945964 picks one)
-constexpr uint64_t kCardSold = 0x110;        // card: what it sells
+constexpr uint64_t kCardSizes = card::kSizes, kCardSold = card::kSold;
 constexpr Single kSaleTimes{0x1adfb90, 0x1b0, 0x105a424};
 // Button id bases. The id of a button is the base plus the pool slot (a grid button: base + 3 * slot).
 constexpr int32_t kIdCard = 0x13a8, kIdInfo = 0x1792, kIdInfoOffered = 0x1b7b, kIdExtra = 0x42fa, kIdSecond = 0x46e3,
@@ -3000,6 +3000,160 @@ uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int3
   return banner;
 }
 
+// ---- what a card shows -----------------------------------------------------------------------------------------------
+// Plain functions for the words and states of a store card, written from the routines the game's provider runs for
+// its card component (page 10): StoreMenuResProvider text 0x950180 and sprite 0x951404, finish 0x9529dc / 0x952228.
+// The new store's cards and pane use these; the game's own cards still go through the provider. The routines they
+// read are named in store_card.h.
+
+std::string StringOf(uint64_t s) {
+  const uint64_t from = StrBegin(s), to = StrEnd(s);
+  return to > from ? std::string(reinterpret_cast<const char*>(from), static_cast<size_t>(to - from)) : std::string();
+}
+// A line of the game's text table by key (the table's method +0x10), "" when it has none.
+std::string GameText(uint64_t key) {
+  const uint64_t texts = Call0(0x71cb3c, Regs{});
+  const uint64_t chars = texts ? CallHookedAt(Method(texts, 0x10), Regs{texts, key, 0}).x0 : 0;
+  return chars ? std::string(reinterpret_cast<const char*>(chars)) : std::string();
+}
+
+// The name (text element 9 of the card: 0x94c23c returns the characters, ended by a zero; the string it is handed
+// is only its working space, left empty for a name it has as it is: run cards1).
+std::string CardName(uint64_t card) {
+  TempString s;
+  const uint64_t chars = Call0(card::kName, Regs{card, s.at()});
+  return chars ? std::string(reinterpret_cast<const char*>(chars)) : std::string();
+}
+
+// Locked as the provider's finish decides it: the card cannot be bought (0x94b464), or the town has sale times and
+// the card is not for sale in this land at the current one (0x94b878).
+bool CardLocked(uint64_t card) {
+  if (CallBool(card::kLocked, Regs{card})) return true;
+  if (!Call0(0x105d988, Regs{})) return false;
+  const uint64_t now = Call0(0x113baec, Regs{Ptr(Singleton(kSaleTimes) + 0xd0)});
+  return !CallBool(card::kOnSaleAt, Regs{card, now & 0xffffffff});
+}
+
+// Whether the card has a description to show (the finish hides element 12 otherwise): a description id (0x94e024),
+// something it sells, a card already in a list, or a building that is held or has levels. A bundle (type 12) never.
+bool CardHasDescription(uint64_t card) {
+  if (Get<int32_t>(card + card::kType) == 12) return false;
+  if (Call0(card::kSaysSomething, Regs{card}) || Ptr(card + card::kSold) || Get<uint8_t>(card + card::kTaken)) return true;
+  const uint64_t building = Call0(card::kBuilding, Regs{card});
+  if (!building) return true;
+  const uint64_t holder = Call0(card::kHolder, Regs{card});
+  return (holder && Ptr(Call0(0xfd4140, Regs{building}))) || Get<int32_t>(building + 0xa0) != 0;
+}
+
+// The description, or for a locked card what it still needs (text element 12: 0x94efc8, which finds the card from
+// the store by its place on the page). The store provider is behind the menu's (menu +0x28 IconPositionResProvider,
+// which passes on to +8).
+std::string CardDescription(uint64_t menu, int32_t index) {
+  const uint64_t provider = Ptr(Ptr(menu + 0x28) + 8);
+  if (!provider) return std::string();
+  TempString s;
+  alignas(4) int32_t length = 0;
+  const uint64_t chars = Call0(card::kDescription, Regs{provider, static_cast<uint32_t>(index), Addr(&length), s.at()});
+  return chars && length > 0 ? std::string(reinterpret_cast<const char*>(chars), static_cast<size_t>(length)) : std::string();
+}
+
+// The price as the card shows it (text element 18 on page 10, the routine inlined in 0x950180 and also at 0x94f428):
+// the words, the colour the tab takes (card::kNoColour for the usual), and whether the currency icon shows.
+struct CardPriceInfo {
+  std::string text;
+  uint32_t colour = card::kNoColour;
+  bool coin = false;
+};
+CardPriceInfo CardPrice(uint64_t card) {
+  CardPriceInfo p;
+  const auto amount = [](uint32_t n) { return std::to_string(n); };  // "%u"
+  const uint64_t needs = Call0(card::kNeedsCost, Regs{card});
+  if (!StrEmpty(card + card::kPriceText)) {
+    p.text = StringOf(card + card::kPriceText);  // written out in full ("%s")
+  } else if (CallBool(card::kLocked, Regs{card}) && needs &&
+             (Get<uint32_t>(needs + 0xc) || Get<uint32_t>(needs + 8))) {
+    // Locked: what it needs, money (+0xc) or donuts (+8, pink).
+    p.coin = true;
+    if (const uint32_t money = Get<uint32_t>(needs + 0xc)) {
+      p.text = amount(money);
+    } else {
+      p.text = amount(Get<uint32_t>(needs + 8));
+      p.colour = card::kDonutPink;
+    }
+  } else if (const uint64_t consumable = Call0(card::kConsumable, Regs{card});
+             consumable && Get<uint8_t>(consumable + 0x1bb)) {
+    p.text = GameText(At(0x3d3b3c));  // "UI_View"
+    p.colour = Ref<uint32_t>(Ref<uint64_t>(At(0x1abd6b8)));
+  } else if (const uint64_t holder = Call0(card::kHolder, Regs{card})) {
+    if (Call0(card::kHolderCount, Regs{holder}) & 0xffffffff) {
+      p.text = GameText(At(0x3cacb2));  // "GEN_Use"
+    } else {
+      p.text = GameText(At(0x3d3b3c));  // "UI_View"
+      p.colour = card::kViewBlue;
+    }
+  } else if (Get<int32_t>(card + card::kType) == 12) {
+    p.text = GameText(At(0x3d3b3c));  // "UI_View"
+  } else if (const uint64_t cost = Call0(card::kCost, Regs{card}); cost && CallBool(card::kCostShown, Regs{cost})) {
+    p.coin = true;
+    if (const uint32_t money = Get<uint32_t>(cost + 0xc)) {
+      p.text = amount(money);
+    } else if (const uint32_t donuts = Get<uint32_t>(cost + 8)) {
+      p.text = amount(donuts);
+      p.colour = card::kDonutPink;
+    } else if (Get<int32_t>(cost + 0x10)) {
+      // Another currency: the first of the cost's list, its amount ("%d") and the currency record's colour.
+      const uint64_t first = Ptr(cost);
+      p.text = std::to_string(Get<int32_t>(first + 0x10));
+      const uint64_t currencies = Ptr(Singleton(kGameData) + 0xb8);
+      uint64_t key[2] = {At(0x19da378), Get<uint32_t>(first + 8)};
+      if (const uint64_t record = CallHookedAt(Method(currencies, 0x18), Regs{currencies, Addr(key), 1}).x0)
+        p.colour = Get<uint32_t>(record + 0x1a4);
+    } else {
+      p.coin = false;
+    }
+  } else {
+    // Nothing to pay: "GEN_Buy" for a consumable that is bought, else "UI_Free"; no icon.
+    p.text = GameText(consumable && Get<int32_t>(consumable + 0x1b0) == 1 ? At(0x3d7e44) : At(0x37b485));
+  }
+  // The coin follows the provider's sprite for element 17 (0x951070): none for a viewed-only consumable.
+  if (p.coin)
+    if (const uint64_t c = Call0(card::kConsumable, Regs{card}); c && Get<uint8_t>(c + 0x1bb)) p.coin = false;
+  const uint32_t own = static_cast<uint32_t>(Call0(card::kPriceColour, Regs{card}));
+  if (own != card::kNoColour) p.colour = own;
+  return p;
+}
+
+// The lines the information bubble lists for what the card sells. The bubble's data object (BuildInfoResHandler,
+// 0xbc6418 the count and 0xbc5fa8 the text) asks one pair of routines per sort of thing: (thing, premium) -> how
+// many lines, and (thing, game string, line, ...) -> the line. A line equal to `skip` (the description shown above
+// it) is left out: a mystery box's bubble line is its description (run facts1).
+std::vector<std::string> CardFacts(uint64_t card, const std::string& skip) {
+  std::vector<std::string> facts;
+  const auto take = [&](uint64_t count, const auto& text) {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(count) && i < 12; ++i) {
+      TempString s;
+      text(s.at(), i);
+      std::string line = StringOf(s.at());
+      if (!line.empty() && line != skip) facts.push_back(std::move(line));
+    }
+  };
+  if (const uint64_t building = Call0(card::kBuilding, Regs{card})) {
+    take(Call0(0x11cd0d4, Regs{building, 0, 0}),
+         [&](uint64_t s, uint32_t i) { CallHooked(0x11cd604, Regs{building, s, i, 1, 0}); });
+  } else if (const uint64_t character = Call0(card::kCharacter, Regs{card})) {
+    take(Call0(0x11cd380, Regs{character, 0}),
+         [&](uint64_t s, uint32_t i) { CallHooked(0x11cdf6c, Regs{character, s, i, 0}); });
+  } else if (const uint64_t consumable = Call0(card::kConsumable, Regs{card})) {
+    take(Call0(0x11cd474, Regs{consumable, 0}),
+         [&](uint64_t s, uint32_t i) { CallHooked(0x11cddfc, Regs{consumable, s, i, 0}); });
+  } else if (const uint64_t script = Call0(card::kScript, Regs{card})) {
+    take(Call0(0x11cd53c, Regs{script}), [&](uint64_t s, uint32_t) { CallHooked(0x11ce1dc, Regs{script, s}); });
+  } else if (const uint64_t other = Call0(card::kOther, Regs{card})) {
+    take(Call0(0x11cd548, Regs{other}), [&](uint64_t s, uint32_t i) { CallHooked(0x11ce274, Regs{other, s, i}); });
+  }
+  return facts;
+}
+
 // A card of the grid page in the page's own form (store_layout_src.cpp StoreGridCard), or 0 for a card that form
 // does not cover: only what the game shows with its card component 10 (kinds 0 to 2 and 10 to 12, not the
 // four-panel size class 3). What the game's provider decides when it finishes its own card (0x9529dc case 10 and
@@ -3020,70 +3174,23 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   RequestPictures(menu, card, index);
   detail::StoreGridCardIn in;
   in.w = w, in.h = h, in.pane = pane, in.selected = selected;
-  in.locked = CallBool(0x94b464, Regs{card});
-  if (!in.locked && Call0(0x105d988, Regs{})) {
-    const uint64_t now = Call0(0x113baec, Regs{Ptr(Singleton(kSaleTimes) + 0xd0)});
-    in.locked = !CallBool(0x94b878, Regs{card, now & 0xffffffff});
-  }
-  const uint64_t building = Call0(0x94b1c8, Regs{card});
-  bool no_desc = !Call0(0x94e024, Regs{card}) && !Ptr(card + 0x110) && !Get<uint8_t>(card + kCardTaken);
-  if (no_desc && building) {
-    const uint64_t holder = Call0(0x94b3d4, Regs{card});
-    no_desc = (!holder || !Ptr(Call0(0xfd4140, Regs{building}))) && Get<int32_t>(building + 0xa0) == 0;
-  }
-  in.desc = !no_desc && type != 12;
-  // The pane's facts: the lines the information bubble lists for what the card sells. The bubble's data object
-  // (BuildInfoResHandler, 0xbc6418 the count and 0xbc5fa8 the text) asks one pair of routines per sort of thing:
-  // (thing, premium) -> how many lines, and (thing, game string, line, ...) -> the line.
+  in.locked = CardLocked(card);
+  in.name = CardName(card);
+  // The description shows in the pane; what a locked card needs shows in both forms (the same element 12).
+  if (in.locked || (pane && CardHasDescription(card))) in.text = CardDescription(menu, index);
+  const CardPriceInfo price = CardPrice(card);
+  in.price = price.text, in.coin = price.coin;
+  in.price_colour = price.colour == card::kNoColour ? 0 : price.colour;
   std::vector<std::string> facts;
   if (pane) {
-    // The description the pane shows above the facts, as the provider gives it for element 12 of the card
-    // (StoreMenuResProvider's text method 0x950180 hands that element to 0x94efc8(provider, place, &length, out)).
-    // The store provider is behind the menu's one (menu +0x28, IconPositionResProvider, which passes on to +8).
-    std::string description;
-    if (in.desc) {
-      if (const uint64_t store_provider = Ptr(Ptr(menu + 0x28) + 8)) {
-        alignas(8) uint8_t s[0x18] = {};
-        Set<uint64_t>(Addr(s), Addr(s) + 9);
-        alignas(4) int32_t length = 0;
-        const uint64_t chars = Call0(0x94efc8, Regs{store_provider, static_cast<uint32_t>(index), Addr(&length), Addr(s)});
-        if (chars && length > 0) description.assign(reinterpret_cast<const char*>(chars), static_cast<size_t>(length));
-        FreeGameString(Addr(s));
-      }
-    }
-    const auto take = [&](uint64_t count, const auto& text) {
-      for (uint32_t i = 0; i < static_cast<uint32_t>(count) && i < 12; ++i) {
-        alignas(8) uint8_t s[0x18] = {};
-        Set<uint64_t>(Addr(s), Addr(s) + 9);
-        text(Addr(s), i);
-        const uint64_t from = StrBegin(Addr(s)), to = StrEnd(Addr(s));
-        if (to > from) {
-          std::string line(reinterpret_cast<const char*>(from), static_cast<size_t>(to - from));
-          // A line that repeats the description shown above it is left out: a mystery box's bubble line is its
-          // description (run facts1).
-          if (line != description) facts.push_back(line);
-        }
-        FreeGameString(Addr(s));
-      }
-    };
-    if (building) {
-      take(Call0(0x11cd0d4, Regs{building, 0, 0}),
-           [&](uint64_t s, uint32_t i) { CallHooked(0x11cd604, Regs{building, s, i, 1, 0}); });
-    } else if (const uint64_t character = Call0(0x94b270, Regs{card})) {
-      take(Call0(0x11cd380, Regs{character, 0}),
-           [&](uint64_t s, uint32_t i) { CallHooked(0x11cdf6c, Regs{character, s, i, 0}); });
-    } else if (const uint64_t consumable = Call0(0x94b2e0, Regs{card})) {
-      take(Call0(0x11cd474, Regs{consumable, 0}),
-           [&](uint64_t s, uint32_t i) { CallHooked(0x11cddfc, Regs{consumable, s, i, 0}); });
-    } else if (const uint64_t script = Call0(0x94b448, Regs{card})) {
-      take(Call0(0x11cd53c, Regs{script}), [&](uint64_t s, uint32_t) { CallHooked(0x11ce1dc, Regs{script, s}); });
-    } else if (const uint64_t other = Call0(0x94b39c, Regs{card})) {
-      take(Call0(0x11cd548, Regs{other}), [&](uint64_t s, uint32_t i) { CallHooked(0x11ce274, Regs{other, s, i}); });
-    }
+    facts = CardFacts(card, in.text);
     in.facts = &facts;
     if (g_log)
       for (const std::string& f : facts) Log("[store-src] Grid pane fact: %s\n", f.c_str());
   }
+  if (g_log)
+    Log("[store-src] Grid card %d: \"%s\" price \"%s\" colour %08x coin %d locked %d\n", index, in.name.c_str(),
+        in.price.c_str(), in.price_colour, in.coin ? 1 : 0, in.locked ? 1 : 0);
   in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot;
   detail::StoreGridCardOut out;
   Set<uint64_t>(menu + kMenuSlotEntry, Ptr(Ptr(menu + kMenuCards) + kCsEntries) + static_cast<int64_t>(slot) * 0x18);
@@ -3091,7 +3198,7 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   Set<uint64_t>(menu + kMenuSlotEntry, 0);
   if (!out.top) return 0;
   if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
-  if (const uint64_t colour = Call0(0x94e1cc, Regs{card}) & 0xffffffff)
+  if (const uint64_t colour = out.title ? Call0(card::kNameColour, Regs{card}) & 0xffffffff : 0)
     CallHookedAt(Ptr(Ptr(out.title) + 0x80), Regs{out.title, colour});
   int32_t banner_w = 0;
   if (const uint64_t banner = Banner(menu, index, card, 0, 0, &banner_w)) {

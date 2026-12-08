@@ -1008,6 +1008,48 @@ void ReleaseSlot(uint64_t menu, int32_t slot);
 void CardPool(uint64_t menu, uint64_t state, int32_t slots, bool with_cards);
 void QueueCardPictures(uint64_t menu);
 
+// The frame of a grid page: the game's own frame pieces moved and stretched so the page fills most of the screen.
+// Called after the layout and before anything is placed from the frame (the header amounts, the cards). The frame
+// is: a title bar (main-page elements 4 and 5 its corners, 6 and 7 its two stretched pieces, 8 the title, 19 the
+// divider under it, which is also where the card area starts), a bottom bar (10 and 11 corners, 14 to 17 the left
+// pieces, 12 and 13 the stretched right pieces, 18 the divider over it, which is where the card area ends), the
+// buttons (32 back and 29 the left arrow on the left; 24, 35, 38, 41 and 44 on the right), the currency bar (its
+// pieces 46, 48 to 50, 52 to 55 and 64) above the title bar on the left and Get Help (container 122) on the right.
+// ARC_STORE_GRID_PANEL=0 keeps the game's frame.
+bool g_grid_panel = true;
+void GridPanel(uint64_t menu) {
+  const float sw = Get<float>(menu + 0x94), sh = Get<float>(menu + 0x98);
+  const int32_t left = ElementX(PageElement(menu, 0, 4)), right = ElementX(PageElement(menu, 0, 5));
+  const int32_t bottom = ElementY(PageElement(menu, 0, 11));
+  const int32_t margin = static_cast<int32_t>(sw * 0.04f);
+  const int32_t dl = margin - left, dr = (static_cast<int32_t>(sw) - margin) - right;
+  const int32_t dt = static_cast<int32_t>(sh * 0.03f) - ElementY(PageElement(menu, 0, 48));
+  // The bottom edge stops above the three round buttons at the foot of the screen (104 is the left one).
+  const int32_t db = (ElementY(PageElement(menu, 0, 104)) - static_cast<int32_t>(sh * 0.015f)) - bottom;
+  const int32_t grow = dr - dl;
+  const auto move = [&](int index, int32_t dx, int32_t dy) {
+    // Some pieces are optional parts of the layout and are not made on every page (14 and 15, or 16 and 17).
+    const uint64_t e = PageElement(menu, 0, index);
+    if (e) CallHooked(kMoveBy, Regs{e}.S(0, static_cast<float>(dx)).S(1, static_cast<float>(dy)).S(2, 0.0f));
+  };
+  const auto widen = [&](int index) {
+    const uint64_t e = PageElement(menu, 0, index);
+    if (!e) return;
+    SetSpan(e, Span(e) + grow);
+  };
+  move(4, dl, dt), move(5, dr, dt), move(8, (dl + dr) / 2, dt);
+  for (int i : {6, 7, 19}) move(i, dl, dt), widen(i);
+  move(10, dr, db), move(11, dl, db);
+  for (int i : {14, 15, 16, 17}) move(i, dl, db);
+  for (int i : {12, 13, 18}) move(i, dl, db), widen(i);
+  for (int i : {32, 29}) move(i, dl, dt);
+  for (int i : {24, 35, 38, 41, 44}) move(i, dr, dt);
+  for (int i : {46, 48, 49, 50, 52, 53, 54, 55, 64}) move(i, dl, dt);
+  move(122, dr, dt);
+  if (g_log)
+    Log("[store-src] Grid panel: screen %.0fx%.0f, edges moved left %d right %d top %d bottom %d\n", sw, sh, dl, dr, dt, db);
+}
+
 void GridCards(uint64_t menu, uint64_t arg) {
   const int32_t cols = g_grid_cols, rows = g_grid_rows, per_page = cols * rows;
   const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
@@ -1031,10 +1073,14 @@ void GridCards(uint64_t menu, uint64_t arg) {
   Set<int32_t>(st + kCsBarRoom, ElementW(frame) - ElementW(Ptr(st + kCsBar)) - ElementW(edge));
   Set<uint8_t>(Ptr(st + kCsBar) + 0xcd, 0);
 
-  const int32_t width = ElementW(area);
+  const int32_t width = Max(Span(area), ElementW(area));  // the stretched length, when the frame was widened
   const int32_t height = ElementY(frame) - top;
-  const uint64_t list =
-      CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
+  // The list keeps the size of the game's page (four cards wide, one card high: a card is 56.25 by 95.5 units of
+  // main-page element 1), because the banner over a card is placed from the list's height.
+  const uint64_t unit = PageElement(menu, 0, 1);
+  const float card_h = 95.5f * static_cast<float>(ElementH(unit));
+  const uint64_t list = CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, 4.0f * 56.25f * static_cast<float>(ElementW(unit)))
+                                                  .S(1, g_grid_panel ? card_h : static_cast<float>(height))).x0;
   Set<uint64_t>(list + 0x90, 0);
   Set<uint64_t>(st + kCsList, list);
   PlaceAt(list, ElementX(area), y);
@@ -1079,10 +1125,13 @@ void GridCards(uint64_t menu, uint64_t arg) {
     // here it is the place on the page; an absolute number faulted once the page started past card 0 (run grid4).
     const uint64_t e = Card(menu, slot, slot, Addr(card_w));
     if (!e) continue;
-    float scale = 1.0f / static_cast<float>(rows);
+    // The card fills its row's height, less a strip for the banner that hangs under it, unless it is then too wide
+    // for its share of the row. Cards are packed from the left at their own width.
+    float scale = g_grid_panel ? cell_h * 0.90f / card_h : 1.0f / static_cast<float>(rows);
     if (card_w[0] > 0 && cell_w / static_cast<float>(card_w[0]) < scale) scale = cell_w / static_cast<float>(card_w[0]);
+    const float step = g_grid_panel && card_w[0] > 0 ? static_cast<float>(card_w[0]) * scale : cell_w;
     CallHooked(0x13fb5b4, Regs{e}.S(0, scale).S(1, scale));
-    CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area)) + cell_w * static_cast<float>(slot % cols))
+    CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area)) + step * static_cast<float>(slot % cols))
                                     .S(1, y + cell_h * static_cast<float>(slot / cols)).S(2, 0.0f));
     AddToRoot(menu, e);
     ++built;
@@ -1408,6 +1457,7 @@ void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
   FreeCardTable(menu + 0x338);
   FreeCardTable(menu + 0x340);
   Set<uint64_t>(menu + 0x350, 0);
+  if (GridOn() && g_grid_panel && !FrontPage(Ptr(menu + kMenuCategory))) GridPanel(menu);
   if (g_glue_source) HeaderAmounts(menu, arg);
   else CallHooked(0xc01794, Regs{menu, arg});
   const bool front = FrontPage(Ptr(menu + kMenuCategory));
@@ -3683,6 +3733,7 @@ void InstallStoreSource() {
     if (std::sscanf(grid, "%dx%d", &c, &r) == 2 && c >= 3 && c <= 12 && r >= 2 && r <= 4 && g_source && g_glue_source &&
         g_cards_source && !SettingOff("ARC_SRC_STORE_PRESS")) {
       g_grid_cols = c, g_grid_rows = r;
+      g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
     }
   }

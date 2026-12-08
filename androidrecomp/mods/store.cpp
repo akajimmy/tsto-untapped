@@ -406,7 +406,7 @@ bool StoreShow(uint64_t menu, int delta, bool* moved) {
   long want = cur + delta;
   if (want > cards - in_view) want = cards - in_view;
   // A grid page (ARC_STORE_GRID) moves a row at a time and stops at the last row that fills the page.
-  const long grid_cols = front ? 0 : detail::StoreGridCols();
+  const long grid_cols = front && !detail::StoreGridFeatured() ? 0 : detail::StoreGridCols();
   if (grid_cols) {
     const long per_page = grid_cols * detail::StoreGridRows();
     const long last = cards > per_page ? (cards - per_page + grid_cols - 1) / grid_cols * grid_cols : 0;

@@ -654,11 +654,13 @@ void OpenPage(uint64_t menu, uint64_t store, uint64_t category) {
 // cards) and the other pages differently. +0x358 and +0x35c keep the two numbers.
 int32_t Max(int32_t a, int32_t b) { return a > b ? a : b; }
 uint32_t GridPool();  // cards a grid page pools, 0 when the grid is off (further down, with the grid page)
+bool GridFeatured(uint64_t menu);  // the front page is laid out as a grid page (Featured)
 
 void Size(uint64_t menu) {
   CallHooked(0xb65c24, Regs{menu});
   auto I = [&](uint64_t off) { return Get<int32_t>(menu + off); };
-  if (FrontPage(Ptr(menu + kMenuCategory))) {
+  const bool featured = GridFeatured(menu);
+  if (FrontPage(Ptr(menu + kMenuCategory)) && !featured) {
     const int32_t rows = static_cast<int32_t>(static_cast<uint32_t>(I(0xc0)) * 3u + 0x108u);
     int32_t n = Max(I(0xcc), 0);
     n = Max(I(0xc4), n);
@@ -682,7 +684,14 @@ void Size(uint64_t menu) {
   b = Max(I(0x10c), b);
   b = Max(I(0x114), b);
   b = Max(I(0x118), b);
-  const int32_t n = static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b) + 0x1ae0u);
+  int32_t n = static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b) + 0x1ae0u);
+  // Featured: a card the grid's own form does not cover is the front page's card (FrontCard), so a slot holds the
+  // larger of the two (the front page's count as its branch above makes it).
+  if (featured) {
+    int32_t f = Max(I(0xcc), 0);
+    f = Max(I(0xc4), f), f = Max(I(0x110), f), f = Max(I(0xf8), f), f = Max(I(0x100), f);
+    n = Max(n, static_cast<int32_t>(static_cast<uint32_t>(f) + 0x1ae0u));
+  }
   Set<int32_t>(menu + 0x358, n);
   // The game's page pools 12 cards; the grid page pools one per place on the page and adds a base of its own.
   const uint32_t pool = GridPool();
@@ -690,7 +699,8 @@ void Size(uint64_t menu) {
   // and a category button (component 4, its bytes at +0xc0) for each of the store's categories, for the column.
   if (pool) {
     const uint64_t cats = Call0(0x8fd99c, Regs{Ptr(menu + kMenuStore)}) & 0xff;
-    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40));
+    // (and the Featured tile: a rect, a file picture of 0x158 bytes, a touch area of 0x178 and two containers)
+    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40) + 0x800);
   }
   Set<uint64_t>(menu + 8, Ptr(menu + 8) + static_cast<uint64_t>(static_cast<int64_t>(add)));
 }
@@ -1041,6 +1051,12 @@ void QueueCardPictures(uint64_t menu);
 // ARC_STORE_GRID_PANEL=0 keeps the game's frame.
 bool g_grid_panel = true;
 bool g_grid_column = true;  // ARC_STORE_GRID_COLUMN=0: no category column
+// Featured (ARC_STORE_GRID_FEATURED=0: the game's front page): the front page's cards (its display list: limited
+// time, new, recommended) laid out as a grid page, in the grid page's frame with the column and the pane.
+bool g_grid_featured = true;
+bool GridFeatured(uint64_t menu) {
+  return GridOn() && g_grid_panel && g_grid_featured && g_glue_source && FrontPage(Ptr(menu + kMenuCategory));
+}
 void GridPanel(uint64_t menu) {
   const float sw = Get<float>(menu + 0x94), sh = Get<float>(menu + 0x98);
   const int32_t left = ElementX(PageElement(menu, 0, 4)), right = ElementX(PageElement(menu, 0, 5));
@@ -1143,12 +1159,15 @@ void GridCards(uint64_t menu, uint64_t arg) {
   int32_t column_w = 0, column_n = 0;
   const int32_t cats = static_cast<int32_t>(Call0(0x8fd99c, Regs{store}));
   if (g_grid_panel && g_grid_column) {
-    // Sized so every category fits the column's height, between 0.35 and 0.55 of the button's own size.
-    float cs = cats > 0 ? static_cast<float>(height) / (static_cast<float>(cats) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
+    // With Featured on, the column starts with a Featured tile (row 0) and the categories follow it.
+    const int32_t lead = g_grid_featured && g_glue_source ? 1 : 0;
+    // Sized so every row fits the column's height, between 0.35 and 0.55 of the button's own size.
+    const int32_t wanted = cats + lead;
+    float cs = wanted > 0 ? static_cast<float>(height) / (static_cast<float>(wanted) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
     if (cs > 0.55f) cs = 0.55f;
     if (cs < 0.35f) cs = 0.35f;
     const float bw = 24.25f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
-    const int32_t fit = static_cast<int32_t>(static_cast<float>(height) / bh + 0.01f);
+    const int32_t fit = static_cast<int32_t>(static_cast<float>(height) / bh + 0.01f) - lead;
     column_n = cats < fit ? cats : fit;
     // The current category's mark (the mockup's .cat.on): a yellow bar left of its button and a yellow outline over
     // the button, drawn after the buttons (the game's tile is opaque, so a band behind it does not show: run colmark1).
@@ -1156,10 +1175,44 @@ void GridCards(uint64_t menu, uint64_t arg) {
     const float bar = std::max(4.0f, std::round(static_cast<float>(ElementW(unit)) * 1.25f));
     const float edge = std::max(2.0f, std::round(static_cast<float>(ElementW(unit)) * 0.5f));
     const uint64_t current = Ptr(menu + kMenuCategory);
-    int32_t marked = -1;
+    int32_t marked = -1;  // a row of the column
     for (int32_t i = 0; i < column_n; ++i)  // the store's category list (+0x238) is the column's order
-      if (Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8) == current) marked = i;
+      if (Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8) == current) marked = i + lead;
+    if (lead && FrontPage(current)) marked = 0;
     if (g_log) Log("[store-src] Grid column: current category at %d\n", marked);
+    if (lead) {
+      // The Featured tile: a tile in the category buttons' blue with the game's store icon (the file picture the
+      // store's own bottom button uses, ICO_STOR_Store_SM.rgb, made by the game's picture maker 0x127f050 as kind 0,
+      // a file picture queued with the menu manager). On a category page it carries the back arrow's id (2020):
+      // the game's own way back to the front page. On Featured itself it takes no press.
+      const float pad = std::round(bh * 0.05f);
+      const float tx = static_cast<float>(ElementX(area)) + bar + 2.0f + pad, ty = std::round(y) + pad;
+      const float tw = std::round(bw - 2.0f * pad), th = std::round(bh - 2.0f * pad);
+      const uint64_t tile = CallHooked(0x12807e4, Regs{menu, 0x0099eeffu}.S(0, tw).S(1, th)).x0;
+      CallHooked(kSetPosition, Regs{tile}.S(0, tx).S(1, ty).S(2, 0.0f));
+      AddToRoot(menu, tile);
+      static const char kIcon[] = "ICO_STOR_Store_SM.rgb";
+      const uint64_t icon = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(kIcon), 0, 0, 0, 0}
+                                                      .S(0, 0.0f).S(1, 0.0f)).x0;
+      if (icon) {
+        float iw = static_cast<float>(ElementW(icon)), ih = static_cast<float>(ElementH(icon));
+        if (g_log) Log("[store-src] Grid column: Featured icon %.0fx%.0f\n", iw, ih);
+        if (iw <= 0 || ih <= 0) iw = ih = 96.0f;  // (not known until the file is loaded)
+        const float is = std::min(tw / iw, th / ih) * 0.8f;
+        CallHooked(0x13fb5b4, Regs{icon}.S(0, is).S(1, is));
+        CallHooked(kSetPosition, Regs{icon}.S(0, tx + (tw - iw * is) * 0.5f).S(1, ty + (th - ih * is) * 0.5f).S(2, 0.0f));
+        AddToRoot(menu, icon);
+      }
+      if (!FrontPage(current)) {
+        const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
+        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, 2020}.S(0, tw).S(1, th)).x0;
+        Set<uint64_t>(touch + 0x138, empty());
+        Set<uint64_t>(touch + 0x140, empty());
+        CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
+        CallHooked(kSetPosition, Regs{touch}.S(0, tx).S(1, ty).S(2, 0.0f));
+        AddToRoot(menu, touch);
+      }
+    }
     for (int32_t i = 0; i < column_n; ++i) {
       Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
       const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
@@ -1170,7 +1223,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
       if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
       CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
       CallHooked(kSetPosition, Regs{button}.S(0, static_cast<float>(ElementX(area)) + bar + 2.0f)
-                                   .S(1, y + bh * static_cast<float>(i)).S(2, 0.0f));
+                                   .S(1, y + bh * static_cast<float>(i + lead)).S(2, 0.0f));
       AddToRoot(menu, button);
     }
     if (marked >= 0) {
@@ -1621,13 +1674,20 @@ void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
   FreeCardTable(menu + 0x338);
   FreeCardTable(menu + 0x340);
   Set<uint64_t>(menu + 0x350, 0);
-  if (GridOn() && g_grid_panel && !FrontPage(Ptr(menu + kMenuCategory))) GridPanel(menu);
+  const bool front = FrontPage(Ptr(menu + kMenuCategory)), featured = GridFeatured(menu);
+  if (GridOn() && g_grid_panel && (!front || featured)) GridPanel(menu);
   if (g_glue_source) HeaderAmounts(menu, arg);
   else CallHooked(0xc01794, Regs{menu, arg});
-  const bool front = FrontPage(Ptr(menu + kMenuCategory));
   if (!g_glue_source) CallHooked(front ? 0xc01b58 : 0xc02890, Regs{menu, arg});
-  else if (front) FrontCards(menu, arg);
+  else if (front && !featured) FrontCards(menu, arg);
   else CategoryCards(menu, arg);
+  if (featured) {
+    // The front page's title ("The Store", main-page element 8, a text line BGMenuTextLine) becomes Featured: the
+    // line's method +0xb0 sets its words (chars, count), as a text column's does.
+    static const char kFeatured[] = "Featured";
+    if (const uint64_t title = PageElement(menu, 0, 8); title && Ptr(title) == At(0x1a51310))
+      CallHookedAt(Ptr(Ptr(title) + 0xb0), Regs{title, Addr(kFeatured), sizeof kFeatured - 1});
+  }
   if (g_layout_log) LogBuilt(menu);
 
   const uint64_t help = Element(menu, kHelp), gear = Element(menu, kGear), close = Element(menu, kClose),
@@ -4100,6 +4160,7 @@ void PictureQueueHook(Hooked& h) {
 
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
+bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
 bool StoreGridRelayDue() {  // a new selection on a grid page: asked once
   const bool due = g_grid_relay;
   g_grid_relay = false;
@@ -4136,6 +4197,7 @@ void InstallStoreSource() {
       g_grid_cols = c, g_grid_rows = r;
       g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
       g_grid_column = !SettingOff("ARC_STORE_GRID_COLUMN");
+      g_grid_featured = !SettingOff("ARC_STORE_GRID_FEATURED");
       g_grid_pane = !SettingOff("ARC_STORE_GRID_PANE");
       g_grid_mock = !SettingOff("ARC_STORE_GRID_MOCK");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);

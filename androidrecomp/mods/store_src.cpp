@@ -1045,7 +1045,7 @@ bool g_grid_relay = false;    // the page is to be laid again (a new selection)
 // Pictures whose files are not loaded yet have no size (store_layout_src.cpp TextureSize): the page is laid again
 // kGridAwaitFrames frames on, at most kGridAwaitTries times for one category (a file that never loads must not keep
 // re-laying it). (Tried 2026-12-07 with the element's own size, which never came: runs art4, art5.)
-bool g_grid_unsized = false;
+bool g_grid_unsized = false, g_grid_hide_unsized = false;
 int g_grid_await = 0, g_grid_await_tries = 0;
 uint64_t g_grid_await_cat = 0;
 constexpr int kGridAwaitFrames = 6, kGridAwaitTries = 8;
@@ -1087,6 +1087,7 @@ bool g_grid_featured = true;
 bool GridFeatured(uint64_t menu) {
   return GridOn() && g_grid_panel && g_grid_featured && g_glue_source && FrontPage(Ptr(menu + kMenuCategory));
 }
+void StoreUiSize(uint64_t menu);
 void GridPanel(uint64_t menu) {
   const float sw = Get<float>(menu + 0x94), sh = Get<float>(menu + 0x98);
   const int32_t left = ElementX(PageElement(menu, 0, 4)), right = ElementX(PageElement(menu, 0, 5));
@@ -1141,6 +1142,51 @@ void GridPanel(uint64_t menu) {
                   57, 58, 59, 60, 61, 62, 63, 64, 65, 66})
       if (const uint64_t e = PageElement(menu, 0, i))
         Log("[store-src] Grid panel: piece %d at %d,%d, %dx%d, span %d\n", i, ElementX(e), ElementY(e), ElementW(e), ElementH(e), Span(e));
+  StoreUiSize(menu);
+}
+
+// Store UI Size (Nick 2026-12-08: "make that a tweakable setting (Store UI Size, scales the whole thing)"):
+// ARC_STORE_UI_SIZE, percent of the full size, 50 to 100 (the F1 panel's Store UI Size; read at each lay-out, so a
+// change shows the next time the store is opened or a page is laid). The menu's root element is scaled about the
+// screen's centre, so the frame, the column, the cards, the pane, their words and pictures and their touch areas
+// all shrink together.
+// The root sits a little off the origin (-33,37 at 2560x1440, run store-grid-size), and the game puts it back
+// there after the lay-out (run store-grid-size: the scale held but the store shrank towards the top left), so the
+// centred position is kept each frame while the store is open (StoreGridKeepSize, from store.cpp StoreFrame).
+uint64_t g_size_menu = 0;
+int32_t g_size_home_x = 0, g_size_home_y = 0, g_size_x = 0, g_size_y = 0, g_size_resets = 0;
+void StoreUiSize(uint64_t menu) {
+  const uint64_t root = Ptr(menu + kMenuRoot);
+  if (!root) return;
+  const float sw = Get<float>(menu + 0x94), sh = Get<float>(menu + 0x98);
+  float s = SettingFloat("ARC_STORE_UI_SIZE", 100.0f) / 100.0f;
+  if (!(s >= 0.5f && s <= 1.0f)) s = 1.0f;
+  const int32_t x0 = ElementX(root), y0 = ElementY(root);
+  if (g_size_menu != menu || (x0 != g_size_x || y0 != g_size_y)) g_size_home_x = x0, g_size_home_y = y0;
+  const float cx = sw * 0.5f, cy = sh * 0.5f;
+  g_size_x = static_cast<int32_t>(std::round(cx + (static_cast<float>(g_size_home_x) - cx) * s));
+  g_size_y = static_cast<int32_t>(std::round(cy + (static_cast<float>(g_size_home_y) - cy) * s));
+  g_size_menu = s < 0.999f ? menu : 0;
+  g_size_resets = 0;
+  CallHooked(0x13fb5b4, Regs{root}.S(0, s).S(1, s));
+  // The position read back is the one set plus the root's home offset (run s3: set 230,174, read 197,211 with home
+  // -33,37), so the one set is the wanted one minus the home offset (0,0 at full size).
+  if (s >= 0.999f) g_size_x = g_size_home_x, g_size_y = g_size_home_y;
+  CallHooked(kSetPosition, Regs{root}.S(0, static_cast<float>(g_size_x - g_size_home_x))
+                               .S(1, static_cast<float>(g_size_y - g_size_home_y)).S(2, 0.0f));
+  if (g_log)
+    Log("[store-src] Store UI size %.0f%%: root was at %d,%d, now %d,%d\n", s * 100.0f, x0, y0, ElementX(root), ElementY(root));
+}
+void KeepSize(uint64_t menu) {
+  if (!g_size_menu || menu != g_size_menu) return;
+  const uint64_t root = Ptr(menu + kMenuRoot);
+  if (!root) return;
+  const int32_t x = ElementX(root), y = ElementY(root);
+  if (x == g_size_x && y == g_size_y) return;
+  CallHooked(kSetPosition, Regs{root}.S(0, static_cast<float>(g_size_x - g_size_home_x))
+                               .S(1, static_cast<float>(g_size_y - g_size_home_y)).S(2, 0.0f));
+  if (g_log && ++g_size_resets <= 5)
+    Log("[store-src] Store UI size: root found at %d,%d, put back to %d,%d (%d)\n", x, y, g_size_x, g_size_y, g_size_resets);
 }
 
 uint64_t CardOf(uint64_t menu, int32_t index);  // (further down, with the cards)
@@ -1376,6 +1422,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
   const bool mock = GridPaneOn() && g_grid_mock;
   uint64_t card_bytes_used = 0;
   g_grid_unsized = false;  // set by GridMockCard for a picture whose file is not loaded yet
+  // A picture not loaded yet is hidden while this page will be laid again for it (a new category starts its tries
+  // again); on the last try it shows at its unfitted size rather than not at all.
+  g_grid_hide_unsized = Ptr(menu + kMenuCategory) != g_grid_await_cat || g_grid_await_tries < kGridAwaitTries;
   if (mock) {
     // The page's own cards and pane (GridMockCard): every cell the same size, the pane a fixed share of the width.
     // A card the new form does not cover (a currency pack, an inventory row, a four-panel card) is the game's own
@@ -3217,6 +3266,8 @@ constexpr Single kSaleTimes{0x1adfb90, 0x1b0, 0x105a424};
 // Button id bases. The id of a button is the base plus the pool slot (a grid button: base + 3 * slot).
 constexpr int32_t kIdCard = 0x13a8, kIdInfo = 0x1792, kIdInfoOffered = 0x1b7b, kIdExtra = 0x42fa, kIdSecond = 0x46e3,
                   kIdPack = 0x4acc, kIdLink = 0x86a2, kIdGrid = 0xa959, kIdPlain = 8;
+// The price tab of a grid card of the rows, plus its pool slot (the new store's own; no game button sends these).
+constexpr int32_t kIdRowBuy = 0xb400;
 
 uint64_t CardOf(uint64_t menu, int32_t index) {  // 0x94e6e4: the page's card number `index`
   return Call0(0x94e6e4, Regs{Ptr(menu + kMenuContent), static_cast<uint32_t>(index)});
@@ -3504,19 +3555,64 @@ CardPriceInfo CardPrice(uint64_t card) {
 // 0xbc6418 the count and 0xbc5fa8 the text) asks one pair of routines per sort of thing: (thing, premium) -> how
 // many lines, and (thing, game string, line, ...) -> the line. A line equal to `skip` (the description shown above
 // it) is left out: a mystery box's bubble line is its description (run facts1).
-std::vector<std::string> CardFacts(uint64_t card, const std::string& skip) {
-  std::vector<std::string> facts;
+// A line's words without the bubble's picture places ("{%d}", "{1}") and the spaces around them.
+std::string FactLabel(const std::string& line) {
+  std::string out;
+  for (size_t i = 0; i < line.size(); ++i) {
+    if (line[i] == '{') {
+      const size_t end = line.find('}', i);
+      if (end != std::string::npos) { i = end; continue; }
+    }
+    out += line[i];
+  }
+  while (!out.empty() && (out.back() == ' ' || out.back() == ':')) out.pop_back();
+  size_t lead = 0;
+  while (lead < out.size() && out[lead] == ' ') ++lead;
+  return out.substr(lead);
+}
+
+std::vector<detail::StoreGridFact> CardFacts(uint64_t card, const std::string& skip) {
+  std::vector<detail::StoreGridFact> facts;
+  std::vector<bool> placed;  // the line had picture places for the amounts (a building's earnings line)
   const auto take = [&](uint64_t count, const auto& text) {
     for (uint32_t i = 0; i < static_cast<uint32_t>(count) && i < 12; ++i) {
       TempString s;
       text(s.at(), i);
-      std::string line = StringOf(s.at());
-      if (!line.empty() && line != skip) facts.push_back(std::move(line));
+      const std::string line = StringOf(s.at());
+      if (g_log) Log("[store-src] Grid pane line %u: \"%s\"\n", i, line.c_str());
+      if (line.empty() || line == skip) continue;
+      detail::StoreGridFact f;
+      f.label = FactLabel(line);
+      if (f.label.empty()) continue;
+      facts.push_back(std::move(f));
+      // The bubble appends the amounts' places ("    {%d}  {%d} ", 0xbc256c) to a building's first line when it
+      // has rewards: the earnings line ("Every 3m earns", run s3: always line 0, the rating line 1).
+      placed.push_back(i == 0);
     }
   };
   if (const uint64_t building = Call0(card::kBuilding, Regs{card})) {
     take(Call0(0x11cd0d4, Regs{building, 0, 0}),
          [&](uint64_t s, uint32_t i) { CallHooked(0x11cd604, Regs{building, s, i, 1, 0}); });
+    // The amounts of a line with picture places, as the bubble fills them (0xbc24a8): the building's reward list
+    // 0xec24f4(building +0x1b8, 0), its count 0x103fc38; for each reward k the bubble's picture place 2k - 1 gets the
+    // two words 0x82d2f0(building +0x1b8, 0, k, &first, &second) give (a currency's picture) and place 2k + 1 the
+    // amount 0x82d14c(list, k) writes through x8 ("%d"; empty for none).
+    const uint64_t stats = Ptr(building + 0x1b8);
+    const uint64_t rewards = stats ? Call0(0xec24f4, Regs{stats, 0}) : 0;
+    const uint32_t n = rewards ? static_cast<uint32_t>(Call0(0x103fc38, Regs{rewards})) : 0;
+    if (g_log) Log("[store-src] Grid pane rewards: list %llx, %u\n", static_cast<unsigned long long>(rewards), n);
+    for (size_t f = 0; f < facts.size(); ++f) {
+      if (!placed[f]) continue;
+      for (uint32_t k = 0; k < n && k < 4; ++k) {
+        TempString first, second, amount;
+        CallHooked(0x82d2f0, Regs{stats, 0, k, first.at(), second.at()});
+        CallHooked(0x82d14c, Regs{rewards, k}.X(8, amount.at()));
+        const std::string a = StringOf(amount.at()), p = StringOf(first.at()), q = StringOf(second.at());
+        if (g_log) Log("[store-src] Grid pane amount: \"%s\" reward %u: \"%s\" picture \"%s\" / \"%s\"\n",
+                       facts[f].label.c_str(), k, a.c_str(), p.c_str(), q.c_str());
+        if (!a.empty()) facts[f].amounts.push_back({a, p, q});
+      }
+    }
   } else if (const uint64_t character = Call0(card::kCharacter, Regs{card})) {
     take(Call0(0x11cd380, Regs{character, 0}),
          [&](uint64_t s, uint32_t i) { CallHooked(0x11cdf6c, Regs{character, s, i, 0}); });
@@ -3574,17 +3670,22 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
     if (!buy.empty()) in.price = buy + " " + in.price;
   }
   in.price_colour = price.colour == card::kNoColour ? 0 : price.colour;
-  std::vector<std::string> facts;
+  std::vector<detail::StoreGridFact> facts;
   if (pane) {
     facts = CardFacts(card, in.text);
     in.facts = &facts;
     if (g_log)
-      for (const std::string& f : facts) Log("[store-src] Grid pane fact: %s\n", f.c_str());
+      for (const detail::StoreGridFact& f : facts) {
+        std::string amounts;
+        for (const detail::StoreGridAmount& a : f.amounts) amounts += " " + a.amount + " (" + a.picture + ")";
+        Log("[store-src] Grid pane fact: %s%s%s\n", f.label.c_str(), amounts.empty() ? "" : " |", amounts.c_str());
+      }
   }
   if (g_log)
     Log("[store-src] Grid card %d: \"%s\" price \"%s\" colour %08x coin %d locked %d\n", index, in.name.c_str(),
         in.price.c_str(), in.price_colour, in.coin ? 1 : 0, in.locked ? 1 : 0);
-  in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot;
+  in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot, in.id_buy = kIdRowBuy + slot;
+  in.hide_unsized = g_grid_hide_unsized;
   // The characters that come with the item (Moe with Moe's Tavern, Miss Springfield with Sleep Eazy Motel): the
   // game's own routine for its cards (SaleMarks, 0xc0503c), from the same size record its card uses. It reads the
   // building picture's position and scale and adds each character's picture to the picture's parent beside it, at
@@ -3972,9 +4073,18 @@ bool Press(uint64_t store, int32_t id) {
     return Call0(0x8f2f7c, Regs{store, static_cast<uint32_t>(n)});
   };
 
+  // A press on the price tab of a card of the rows (kIdRowBuy + slot): what the card does, at once, as a press on
+  // the card in the game's own store (Nick 2026-12-08: "clicking a tile should open details, clicking directly on
+  // the price should buy/place/etc directly"). The rest of the card selects it (below).
+  bool buy_now = false;
+  if (g_grid_menu == menu && IdIn(kIdRowBuy, kIdRowBuy + 0xff, id, n) && n < g_grid_cols * g_grid_rows) {
+    id = kIdCard + n, buy_now = true;
+    if (g_log) Log("[store-src] Grid price press: slot %d\n", n);
+  }
+
   // A grid page with the detail pane: a press on a card of the rows selects it, and the page is laid again with
-  // that card in the pane. What the card itself does (buy, open) is pressed on the pane's copy.
-  if (g_grid_menu == menu && g_grid_pane_built &&
+  // that card in the pane. What the card itself does (buy, open) is pressed on the pane's copy or its price tab.
+  if (g_grid_menu == menu && g_grid_pane_built && !buy_now &&
       (IdIn(kIdCard, 0x1790, id, n) || IdIn(kIdLink, 0x8a8a, id, n) || IdIn(kIdPack, 0x4eb4, id, n) ||
        IdIn(kIdPlain, 0x3f0, id, n)) &&
       n < g_grid_cols * g_grid_rows) {
@@ -4518,6 +4628,7 @@ void PictureNameHook(Hooked& h) {
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
+void StoreGridKeepSize(uint64_t menu) { KeepSize(menu); }
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
   if (g_grid_await > 0 && --g_grid_await == 0) g_grid_relay = true;
   const bool due = g_grid_relay;

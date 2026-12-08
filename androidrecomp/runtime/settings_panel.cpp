@@ -92,6 +92,9 @@ const Choice kIcons[] = {{"yes", "1", L"All"}, {"no", "0", L"None"}, {"custom", 
 const Choice kScales[] = {{"off", "1", L"Off"}, {"1.5", "1.5", L"1.5x"}, {"2", "2", L"2x (smoothest)"}};
 // Mouse wheel zoom speed (Nick, 2026-12-05): what one wheel notch multiplies the zoom by (mods/camera.cpp, ARC_ZOOM_SPEED).
 const Choice kSpeeds[] = {{"slow", "1.05", L"Slow"}, {"normal", "1.1", L"Normal"}, {"fast", "1.2", L"Fast"}};
+// Store UI Size (Nick, 2026-12-08: "make that a tweakable setting (Store UI Size, scales the whole thing)"): the new
+// store's whole screen scaled about the centre (mods/store_src.cpp StoreUiSize, ARC_STORE_UI_SIZE, percent).
+const Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"}, {"70", "70", L"70%"}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -130,6 +133,8 @@ const Item kItems[] = {
     {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
     {L"APPEARANCE", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",
      L"Draws the town at a higher resolution, then scales it down", kNow, false, -1, kScales, 3, 0},
+    {L"APPEARANCE", false, kChoice, "StoreUISize", "ARC_STORE_UI_SIZE", L"Store UI Size",
+     L"Scales the whole new store; shows the next time a store page opens", kNow, false, -1, kStoreSizes, 4, 0},
     {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",

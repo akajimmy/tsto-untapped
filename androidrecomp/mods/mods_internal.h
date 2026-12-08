@@ -95,6 +95,7 @@ int StoreGridCols();
 int StoreGridRows();
 bool StoreGridFeatured();  // the front page is laid out as a grid page (Featured)
 bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
+void StoreGridKeepSize(uint64_t menu);  // store_src.cpp: Store UI Size, the scaled store's root kept centred
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
@@ -108,6 +109,15 @@ void LogStoreLayout(const char* mode, uint64_t menu);
 // CardFacts); the text elements only borrow the look (font) of the card component's element numbers (page 10:
 // 9 the name, 12 the description, 18 the price). The pictures are the provider's (7 the picture, 17 the currency
 // icon), made by the game's maker as for its own card so they load the same way.
+// A line of the pane's facts table: the bubble line's words, and its amounts (a building's earnings: the amount and
+// the two words of its currency's picture as the bubble is given them).
+struct StoreGridAmount {
+  std::string amount, picture, picture2;
+};
+struct StoreGridFact {
+  std::string label;
+  std::vector<StoreGridAmount> amounts;
+};
 struct StoreGridCardIn {
   float w = 0, h = 0;      // the cell, in pixels
   bool pane = false;       // the detail pane's form, not a card of the rows
@@ -118,9 +128,11 @@ struct StoreGridCardIn {
   std::string price;       // the price tab's words ("" for none)
   uint32_t price_colour = 0;  // the tab's colour when not the usual green (blue View, pink donuts), 0 for green
   bool coin = false;       // the currency icon shows beside the price
-  const std::vector<std::string>* facts = nullptr;  // pane: the lines of the information bubble, one row each
+  const std::vector<StoreGridFact>* facts = nullptr;  // pane: the lines of the information bubble, one row each
   int32_t id_card = 0;     // the press id of the card (rows: the whole card; pane: the buy button)
   int32_t id_info = 0;     // pane: the press id of the information button
+  int32_t id_buy = 0;      // rows: the press id of the price tab (buys at once; the rest of the card selects)
+  bool hide_unsized = false;  // a picture whose file is not loaded is not shown (the page is laid again when it is)
   // Called once the picture is fitted and placed, before the lock goes over it: adds what goes with the picture
   // (the characters that come with a building) to the picture's parent, so the lock is drawn over them too.
   std::function<void(uint64_t parent, uint64_t picture)> with_picture;

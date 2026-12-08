@@ -372,6 +372,8 @@ bool TextureSize(uint64_t picture, float* tw, float* th) {
   return false;
 }
 
+constexpr float kPriceDrop = 0.07f;  // a price's digits moved down by this share of its line (see the price tab)
+
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
   uint64_t* page10 = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + 0x1f8 + 8 * 10));
   const uint64_t unit = Ref<uint64_t>(Ref<uint64_t>(menu + 0x1f8) + 8);
@@ -454,9 +456,13 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   out->title = title;
 
   // The picture, shrunk (rows) or grown (pane) to its box, and the lock over it.
+  // The pane as the mockup (Nick 2026-12-08: "make the details panel layout more like the mockups"): the name, a
+  // row for the marks (New!, Limited Time), the picture, the description, the facts as label and value rows, the
+  // buy button at the foot.
   const float price_h = in.pane ? 13.0f * v : 9.0f * v;
-  const float box_y = name_h + (in.pane ? 3.0f * v : 0.0f);
-  const float box_h = in.pane ? h * 0.34f : h - name_h - price_h - 8.0f * v;
+  const float mark_row = in.pane ? 10.0f * v : 0.0f;
+  const float box_y = name_h + (in.pane ? mark_row + 2.0f * v : 0.0f);
+  const float box_h = in.pane ? h * 0.30f : h - name_h - price_h - 8.0f * v;
   const float box_w = w - 6.0f * u;
   // The building's picture (element 7). A character that comes with it is added by the caller (in.with_picture: the
   // game's 0xc0503c, placed from this picture's position and scale) once the picture is placed.
@@ -480,7 +486,11 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
         known ? "loaded" : "not loaded", tw, th, box_w, box_h, ps);
   SetSize(picture, ps, ps);
   SetPosition(picture, std::round(w * 0.5f), std::round(box_y + box_h * 0.5f), 0.0f);
-  if (in.with_picture) in.with_picture(e0, picture);
+  // Not shown until its size is known (Nick 2026-12-08: "i can see art load at one size, then shrink a bit": the
+  // first lay drew it at 1.0, the next at its fitted size); the characters wait with it.
+  const bool hidden = !known && in.hide_unsized;
+  if (hidden) SetShown(picture, 0);
+  if (in.with_picture && !hidden) in.with_picture(e0, picture);
   if (in.locked) {
     SetColour(picture, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd878))));  // the game's grey for a locked card's picture
     const uint64_t lock = Graphic(menu, At(0x3b7888) /* "ICO_GENR_LOCK" */, 0);
@@ -492,38 +502,85 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
                 std::round(box_y + (box_h - static_cast<float>(Height(lock)) * ls) * 0.5f), 0.0f);
   }
 
-  // Where a banner goes: under the picture.
+  // Where a banner goes: rows under the picture; the pane in its row under the name.
   out->mark_scale = in.pane ? 0.8f : 0.65f;  // (0.5 was too small to read once the tag was only its words: run tight3)
-  out->mark_y = box_y + box_h + (in.pane ? 1.0f * v : 0.0f);
+  out->mark_y = in.pane ? name_h + 1.0f * v : box_y + box_h;
 
-  // The description (pane), or what a locked card still needs (both).
-  float text_y = out->mark_y + (in.pane ? 14.0f * v : 0.0f);
+  // The description (the pane: left-aligned under the picture, as the mockup), or what a locked card still needs
+  // (rows: centred over where the price would be).
+  const float side = 3.0f * u, inner = w - 6.0f * u;
+  float text_y = box_y + box_h + (in.pane ? 4.0f * v : 0.0f);
   const float ds = in.pane ? 1.0f : 0.8f;
-  if (const uint64_t desc = in.text.empty() ? 0 : PlainText(menu, 12, 10, instance, in.text, (w - 5.0f * u) / ds)) {
+  if (const uint64_t desc = in.text.empty() ? 0
+                            : PlainText(menu, 12, 10, instance, in.text, in.pane ? inner : (w - 5.0f * u) / ds,
+                                        in.pane ? 4 : 6)) {
     page10[12] = desc;
     AddChild(e0, desc);
     if (!in.pane) SetSize(desc, ds, ds);
     const float dh = static_cast<float>(Height(desc)) * ds;
-    const float room = h - (in.pane ? text_y : h - price_h - 5.0f * v);
-    SetPosition(desc, std::round(w * 0.5f), std::round(in.pane ? text_y : h - price_h - 5.0f * v + (room - dh) * 0.5f), 0.0f);
-    if (in.pane) text_y += dh + 2.0f * v;
+    if (in.pane) {
+      SetPosition(desc, std::round(side), std::round(text_y), 0.0f);
+      text_y += dh + 3.0f * v;
+    } else {
+      const float room = price_h + 5.0f * v;
+      SetPosition(desc, std::round(w * 0.5f), std::round(h - price_h - 5.0f * v + (room - dh) * 0.5f), 0.0f);
+    }
   }
 
-  // The pane's facts: the lines of the information bubble, one row each under a hairline, as far as there is room
-  // above the buy button, in the description's look.
+  // The pane's facts (the lines of the information bubble) as the mockup's table: one row each under a hairline,
+  // the words on the left and the amounts on the right (a building's earnings: each amount with its currency's
+  // picture where the game has one by that name), as far as there is room above the buy button.
   if (in.pane && in.facts) {
     const float stop = h - price_h - 5.0f * v;
     int shown = 0;
-    for (const std::string& fact : *in.facts) {
-      if (fact.empty()) continue;
-      const uint64_t row = PlainText(menu, 12, 10, instance, fact, w - 6.0f * u);
+    for (const StoreGridFact& fact : *in.facts) {
+      // The amounts, right to left from the right edge: the number, then its picture to its right.
+      std::vector<std::pair<uint64_t, float>> parts;  // element and its width
+      float amounts_w = 0.0f, row_h = 0.0f;
+      for (const StoreGridAmount& a : fact.amounts) {
+        const uint64_t t = PlainText(menu, 12, 10, instance, a.amount, inner * 0.5f, 4);
+        if (!t) continue;
+        const float tw2 = std::min(WordsWidth(t), inner * 0.5f);
+        row_h = std::max(row_h, WordsHeight(t) > 0.0f ? WordsHeight(t) : static_cast<float>(Height(t)));
+        parts.push_back({t, tw2});
+        amounts_w += tw2;
+        uint64_t pic = 0;
+        if (!a.picture.empty()) pic = Graphic(menu, Addr(a.picture.c_str()), 0);
+        if (g_parts_log)
+          Log("[store-src] Grid pane amount \"%s\": picture \"%s\" %s\n", a.amount.c_str(), a.picture.c_str(),
+              pic ? "made" : "none");
+        if (pic) {
+          parts.push_back({pic, -1.0f});  // sized below, once the row's height is known
+        }
+        amounts_w += 1.0f * u;
+      }
+      const float words_w = std::max(inner * 0.3f, inner - amounts_w - 2.0f * u);
+      const uint64_t row = PlainText(menu, 12, 10, instance, fact.label, words_w, 4);
       if (!row) break;
-      const float rh = static_cast<float>(Height(row));
-      if (text_y + rh + 2.0f * v > stop) break;  // (the element stays in the block, not shown)
-      rect(kLine, 3.0f * u, text_y, w - 6.0f * u, line);
+      const float rh = std::max(row_h, static_cast<float>(Height(row)));
+      if (text_y + rh + 2.0f * v > stop) break;  // (the elements stay in the block, not shown)
+      rect(kLine, side, text_y, inner, line);
       AddChild(e0, row);
-      SetPosition(row, std::round(w * 0.5f), std::round(text_y + 1.0f * v), 0.0f);
-      text_y += rh + 2.0f * v;
+      SetPosition(row, std::round(side), std::round(text_y + 1.0f * v), 0.0f);
+      // Place the amounts from the right edge leftward: [number][picture] [number][picture] ...
+      float x = side + inner;
+      for (size_t i = parts.size(); i-- > 0;) {
+        const uint64_t e = parts[i].first;
+        AddChild(e0, e);
+        if (parts[i].second < 0.0f) {  // a picture: as high as the row's words
+          const float gh = static_cast<float>(Height(e)), gw = static_cast<float>(Width(e));
+          const float gs = gh > 0.0f ? (rh * 0.9f) / gh : 1.0f;
+          SetSize(e, gs, gs);
+          x -= gw * gs;
+          SetPosition(e, std::round(x), std::round(text_y + 1.0f * v + (rh - gh * gs) * 0.5f), 0.0f);
+          x -= 0.5f * u;
+        } else {
+          x -= parts[i].second;
+          SetPosition(e, std::round(x), std::round(text_y + 1.0f * v), 0.0f);
+          x -= 1.5f * u;
+        }
+      }
+      text_y += rh + 3.0f * v;
       ++shown;
     }
     out->facts = shown;
@@ -567,7 +624,14 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     const float gap = cost && coin ? 1.0f * u : 0.0f;
     const float start = x + (bw - (words_w + gap + cw)) * 0.5f;
     // (a scaled text grows from its bottom: its top is where it is placed minus height x (scale - 1), run mock2)
-    if (cost) SetPosition(cost, std::round(start + words_w * 0.5f), std::round(y + (bh - th * ts) * 0.5f + th * (ts - 1.0f)), 0.0f);
+    // The line's box has room under the line for letters that hang below it, which a price never has, so centring
+    // the box put the digits high: 2 to 3 pixels in both fonts (Nick 2026-12-08, "vertical centering of prices not
+    // correct"; measured on runs store-grid-art and store-grid-comic and his own picture). They go down by that
+    // share of the line.
+    // (run s1 with 0.07 for both: the pane's digits centred to the pixel, the rows' still 1.5 high)
+    const float drop = (in.pane ? kPriceDrop : 2.0f * kPriceDrop) * th * ts;
+    if (cost) SetPosition(cost, std::round(start + words_w * 0.5f), std::round(y + (bh - th * ts) * 0.5f + th * (ts - 1.0f) + drop), 0.0f);
+    if (cost && g_parts_log) Log("[store-src] Grid price: \"%s\" line %.1f, scale %.2f, down %.1f\n", in.price.c_str(), th, ts, drop);
     if (coin) SetPosition(coin, std::round(start + words_w + gap), std::round(y + (bh - ch) * 0.5f), 0.0f);
   };
   const auto touch = [&](int32_t id, float x, float y, float tw, float th, uint64_t idle, uint64_t held) {
@@ -612,11 +676,19 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
       page10[25] = touch(in.id_card, bx, by, bw, price_h, up, down);
     }
   } else {
+    // The card's touch area (selects it), then the price tab's over it (buys at once), lit while held.
+    page10[25] = touch(in.id_card, 0, 0, w, h, holder(), holder());
     if (!in.locked) {
       const float bw = std::round(w * 0.5f);
-      price(e0, kGreen, 18, 17, (w - bw) * 0.5f, h - price_h, bw, price_h);
+      if (in.id_buy) {
+        const uint64_t up = holder(), down = holder();
+        price(up, kGreen, 18, 17, 0, 0, bw, price_h);
+        price(down, kGreenLit, 24, 23, 0, 0, bw, price_h);
+        touch(in.id_buy, (w - bw) * 0.5f, h - price_h, bw, price_h, up, down);
+      } else {
+        price(e0, kGreen, 18, 17, (w - bw) * 0.5f, h - price_h, bw, price_h);
+      }
     }
-    page10[25] = touch(in.id_card, 0, 0, w, h, holder(), holder());
   }
   out->top = e0;
 }

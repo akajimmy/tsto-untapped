@@ -325,6 +325,16 @@ void InstallStoreLayoutTest() {
 // right and bottom, a yellow outline when selected, and one touch area over all of it.
 // The pane: the name larger, the picture larger, the description, the information button, and a wide buy button
 // across the bottom that is the pane's touch area.
+// The width of a text column's words (its width method gives the width it was given): the text keeps at +0x118 a
+// 0x28-byte record made by 0x142d210 whose +8 is the laid-out block, with the widest line's width at +0x98 and the
+// height at +0x9c (0x142d45c reads it). Run tight1: The Vault 155.9, Go to 115, View 100 in a column 420 or 213 wide.
+float WordsWidth(uint64_t e) {
+  const uint64_t lay = e ? Ref<uint64_t>(e + 0x118) : 0;
+  const uint64_t block = lay ? Ref<uint64_t>(lay + 8) : 0;
+  const float w = block ? Ref<float>(block + 0x98) : 0.0f;
+  return w > 0.0f && w < 4096.0f ? w : static_cast<float>(Width(e));
+}
+
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
   uint64_t* page10 = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + 0x1f8 + 8 * 10));
   const uint64_t unit = Ref<uint64_t>(Ref<uint64_t>(menu + 0x1f8) + 8);
@@ -356,12 +366,13 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   }
 
   // The name: a text centred on its position, in a strip across the top.
-  const float name_h = (in.pane ? 17.0f : 13.0f) * v, name_scale = in.pane ? 1.3f : 1.0f;
+  // (rows a little smaller than the game's card name, as the mockup's 12 to the pane's 17)
+  const float name_h = (in.pane ? 17.0f : 13.0f) * v, name_scale = in.pane ? 1.3f : 0.85f;
   const uint64_t title = PlainText(menu, 9, 10, instance, in.name, (w - 4.0f * u) / name_scale);
   if (title) {
     page10[9] = title;
     AddChild(e0, title);
-    if (in.pane) SetSize(title, name_scale, name_scale);
+    SetSize(title, name_scale, name_scale);
     SetPosition(title, std::round(w * 0.5f),
                 // (a name of two lines is taller than the strip: it starts at the strip's top and runs on below)
                 std::round((in.pane ? 2.0f * v : 0.5f * v) +
@@ -396,7 +407,7 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   }
 
   // Where a banner goes: under the picture.
-  out->mark_scale = in.pane ? 0.8f : 0.5f;
+  out->mark_scale = in.pane ? 0.8f : 0.65f;  // (0.5 was too small to read once the tag was only its words: run tight3)
   out->mark_y = box_y + box_h + (in.pane ? 1.0f * v : 0.0f);
 
   // The description (pane), or what a locked card still needs (both).
@@ -440,26 +451,38 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     AddChild(parent, base);
     SetSize(base, 1.0f, 1.0f);
     SetPosition(base, std::round(x), std::round(y), 0.0f);
-    float cw = 0;
+    // The number (smaller than the game's price text) and the icon are centred as one group, a gap between them, so
+    // the tab's margin is the same on both sides. The number's own width is its laid-out block's +0x98.
+    const float ts = in.pane ? 0.85f : 0.75f;
+    uint64_t coin = 0;
+    float cw = 0, ch = 0;
+    const float cs = in.pane ? 0.9f : 0.6f;
     if (in.coin) {
       // The currency icon: the provider's sprite for the element (no side effects), made as the game makes it.
-      const uint64_t coin = Text(menu, static_cast<uint64_t>(icon), 10, instance, 0, 0);
+      coin = Text(menu, static_cast<uint64_t>(icon), 10, instance, 0, 0);
       page10[icon] = coin;
       AddChild(parent, coin);
-      const float cs = in.pane ? 1.0f : 0.7f;
       cw = static_cast<float>(Width(coin)) * cs;
-      const float ch = static_cast<float>(Height(coin)) * cs;
+      ch = static_cast<float>(Height(coin)) * cs;
       SetSize(coin, cs, cs);
-      SetPosition(coin, std::round(x + bw - cw - 0.5f * u), std::round(y + (bh - ch) * 0.5f), 0.0f);
     }
-    if (in.price.empty()) return;
-    const float tw = bw - cw - 1.5f * u;
-    const uint64_t cost = PlainText(menu, static_cast<uint64_t>(number), 10, instance, in.price, tw);
-    if (!cost) return;
-    page10[number] = cost;
-    AddChild(parent, cost);
-    const float th = static_cast<float>(Height(cost));
-    SetPosition(cost, std::round(x + 0.5f * u + tw * 0.5f), std::round(y + (bh - th) * 0.5f), 0.0f);
+    uint64_t cost = 0;
+    float words_w = 0, th = 0;
+    if (!in.price.empty()) {
+      cost = PlainText(menu, static_cast<uint64_t>(number), 10, instance, in.price, (bw - 2.0f * u) / ts);
+      if (cost) {
+        page10[number] = cost;
+        AddChild(parent, cost);
+        SetSize(cost, ts, ts);
+        th = static_cast<float>(Height(cost));
+        words_w = std::min(WordsWidth(cost), (bw - 2.0f * u) / ts) * ts;
+      }
+    }
+    const float gap = cost && coin ? 1.0f * u : 0.0f;
+    const float start = x + (bw - (words_w + gap + cw)) * 0.5f;
+    // (a scaled text grows from its bottom: its top is where it is placed minus height x (scale - 1), run mock2)
+    if (cost) SetPosition(cost, std::round(start + words_w * 0.5f), std::round(y + (bh - th * ts) * 0.5f + th * (ts - 1.0f)), 0.0f);
+    if (coin) SetPosition(coin, std::round(start + words_w + gap), std::round(y + (bh - ch) * 0.5f), 0.0f);
   };
   const auto touch = [&](int32_t id, float x, float y, float tw, float th, uint64_t idle, uint64_t held) {
     const uint64_t e = TouchArea(menu, arg, static_cast<uint64_t>(static_cast<int64_t>(id)), std::round(tw), std::round(th));

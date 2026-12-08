@@ -1174,7 +1174,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
     float cs = wanted > 0 ? static_cast<float>(height) / ((static_cast<float>(wanted) + 0.5f) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
     if (cs > 0.55f) cs = 0.55f;
     if (cs < 0.35f) cs = 0.35f;
-    const float bw = 24.25f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
+    // (The button draws 28.7 units wide, its sizing rect (element 1) 173 x 179 pixels before scaling: run tight1
+    // measured 68 x 70 at this scale, where 24.25 units gave 57.5 and the cards overlapped the tiles.)
+    const float bw = 28.7f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
     const float toggle_h = std::round(bh * 0.5f);
     const int32_t fit = static_cast<int32_t>((static_cast<float>(height) - toggle_h) / bh + 0.01f) - lead;
     column_n = cats < fit ? cats : fit;
@@ -1205,13 +1207,14 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const char* words = s ? reinterpret_cast<const char*>(s) : "";
       return *words ? std::string(words) : std::string(CatName(cat));
     };
-    {  // The toggle row: a dark strip across the column; >> widens it, << narrows it.
+    {  // The toggle row (the mockup's .more): a hairline under it; >> widens the column, << Icons only narrows it.
       const float rw = bw + (g_grid_wide ? gap + name_w : 0.0f), rh = toggle_h - 2.0f;
-      const uint64_t strip = CallHooked(0x12807e4, Regs{menu, 0x2c2c2cffu}.S(0, std::round(rw)).S(1, rh)).x0;
-      CallHooked(kSetPosition, Regs{strip}.S(0, icons_x).S(1, std::round(y)).S(2, 0.0f));
-      AddToRoot(menu, strip);
-      static const std::string kWiden = ">>", kNarrow = "<<";
-      label(g_grid_wide ? kNarrow : kWiden, std::round(y), rh, icons_x, rw, true);
+      const uint64_t line = CallHooked(0x12807e4, Regs{menu, 0x3a3a3affu}.S(0, std::round(rw + bar + 2.0f)).S(1, 2.0f)).x0;
+      CallHooked(kSetPosition, Regs{line}.S(0, static_cast<float>(ElementX(area))).S(1, std::round(y) + rh).S(2, 0.0f));
+      AddToRoot(menu, line);
+      static const std::string kWiden = ">>", kNarrow = "<<   Icons only";
+      if (g_grid_wide) label(kNarrow, std::round(y), rh, icons_x + gap, rw - gap, false);
+      else label(kWiden, std::round(y), rh, icons_x, rw, true);
       const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
       const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(kIdColumnWide)}.S(0, std::round(rw)).S(1, rh)).x0;
       Set<uint64_t>(touch + 0x138, empty());
@@ -1230,16 +1233,13 @@ void GridCards(uint64_t menu, uint64_t arg) {
           "by %.0f, icons %.0f wide at %.0f, names at %.0f\n", marked, g_grid_wide ? "wide" : "narrow", icons_x, y, rows_y,
           bh, bw, icons_x, names_x);
     if (lead) {
-      // The Featured tile: a tile in the category buttons' blue with the game's store icon (the file picture the
-      // store's own bottom button uses, ICO_STOR_Store_SM.rgb, made by the game's picture maker 0x127f050 as kind 0,
-      // a file picture queued with the menu manager). On a category page it carries the back arrow's id (2020):
-      // the game's own way back to the front page. On Featured itself it takes no press.
+      // The Featured row: the game's store icon, bare like the categories' icons (the file picture the store's own
+      // bottom button uses, ICO_STOR_Store_SM.rgb, made by the game's picture maker 0x127f050 as kind 0, a file
+      // picture queued with the menu manager). On a category page it carries the back arrow's id (2020): the game's
+      // own way back to the front page. On Featured itself it takes no press.
       const float pad = std::round(bh * 0.05f);
       const float tx = icons_x + pad, ty = std::round(rows_y) + pad;
       const float tw = std::round(bw - 2.0f * pad), th = std::round(bh - 2.0f * pad);
-      const uint64_t tile = CallHooked(0x12807e4, Regs{menu, 0x0099eeffu}.S(0, tw).S(1, th)).x0;
-      CallHooked(kSetPosition, Regs{tile}.S(0, tx).S(1, ty).S(2, 0.0f));
-      AddToRoot(menu, tile);
       static const char kIcon[] = "ICO_STOR_Store_SM.rgb";
       const uint64_t icon = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(kIcon), 0, 0, 0, 0}
                                                       .S(0, 0.0f).S(1, 0.0f)).x0;
@@ -1272,9 +1272,15 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const uint64_t provider = Ptr(menu + 0x28);
       const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(i)}).x0 & 1) != 0;
       if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
+      // The mockup's column is bare icons: the button's blue base pictures (3 off, 6 on, 8 held) are hidden, which
+      // leaves its icon (10) and its touch area (9).
+      for (int k : {3, 6, 8})
+        if (const uint64_t piece = PageElement(menu, 4, k)) Set<uint8_t>(piece + 0xcd, 0), CallHooked(kSetVisible, Regs{piece, 0});
       CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
       CallHooked(kSetPosition, Regs{button}.S(0, icons_x).S(1, rows_y + bh * static_cast<float>(i + lead)).S(2, 0.0f));
       AddToRoot(menu, button);
+      if (g_log && i == 0)
+        Log("[store-src] Grid column: button %dx%d, laid out as %.0fx%.0f\n", ElementW(button), ElementH(button), bw, bh);
       if (g_grid_wide) {
         const uint64_t cat = Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8);
         const std::string name = title_of(cat);
@@ -1293,17 +1299,21 @@ void GridCards(uint64_t menu, uint64_t arg) {
     }
     if (marked >= 0) {
       const float mx = static_cast<float>(ElementX(area)), my = std::round(rows_y + bh * static_cast<float>(marked));
-      const auto rect = [&](float x, float ry, float w, float h) {
-        const uint64_t r = CallHooked(0x12807e4, Regs{menu, 0xffd640ffu}.S(0, std::round(w)).S(1, std::round(h))).x0;
+      const auto rect = [&](uint32_t colour, float x, float ry, float w, float h) {
+        const uint64_t r = CallHooked(0x12807e4, Regs{menu, colour}.S(0, std::round(w)).S(1, std::round(h))).x0;
         CallHooked(kSetPosition, Regs{r}.S(0, mx + std::round(x)).S(1, ry).S(2, 0.0f));
         AddToRoot(menu, r);
       };
-      rect(0.0f, my, bar, bh);  // the bar
-      const float tx = bar + 2.0f, tw = std::round(bw + (g_grid_wide ? gap + name_w : 0.0f));  // (wide: icon and name)
-      rect(tx, my, tw, edge), rect(tx, my + std::round(bh) - edge, tw, edge);  // the outline
-      rect(tx, my, edge, bh), rect(tx + tw - edge, my, edge, bh);
+      // The mockup's .cat.on: a faint yellow band across the row (icon and name) and the yellow bar at its left.
+      rect(0xffd64024u, 0.0f, my, bar + 2.0f + bw + (g_grid_wide ? gap + name_w : 0.0f), bh);
+      rect(0xffd640ffu, 0.0f, my, bar, bh);
     }
-    column_w = static_cast<int32_t>(bw + bar + (g_grid_wide ? gap + name_w : 0.0f)) + 6;
+    (void)edge;
+    column_w = static_cast<int32_t>(bw + bar + (g_grid_wide ? gap + name_w : 0.0f)) + 10;  // (8 pixels clear of the icons)
+    // The hairline down the column's right edge (the mockup's border-right).
+    const uint64_t rule = CallHooked(0x12807e4, Regs{menu, 0x3a3a3affu}.S(0, 2.0f).S(1, static_cast<float>(height))).x0;
+    CallHooked(kSetPosition, Regs{rule}.S(0, static_cast<float>(ElementX(area) + column_w - 4)).S(1, y).S(2, 0.0f));
+    AddToRoot(menu, rule);
   }
 
   const uint64_t block = Ptr(menu + kMenuBlock);
@@ -3126,7 +3136,8 @@ void RequestPictures(uint64_t menu, uint64_t card, int32_t index) {
 // 0xc05a94: the banner over a card, or 0: limited time (component 13) for card state 4, early access (component 14)
 // when 0x94b658 says so (none in state 6), else the plain banner (component 12) for states 1 to 3, a card already
 // in a list (+0x131), or a card with banner text. Centred over the card's width at height y.
-uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int32_t y, int32_t* banner_w = nullptr) {
+uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int32_t y, int32_t* banner_w = nullptr,
+                int32_t* banner_page = nullptr) {
   const int32_t state = Get<int32_t>(card + kCardState);
   uint64_t method = 0xb0;
   int page = 0xc;
@@ -3145,9 +3156,68 @@ uint64_t Banner(uint64_t menu, int32_t index, uint64_t card, int32_t width, int3
                                        Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index)}).x0;
   const int32_t w = ElementW(PageElement(menu, page, 4));
   if (banner_w) *banner_w = w;
+  if (banner_page) *banner_page = page;
   CallHooked(kSetPosition,
              Regs{banner}.S(0, static_cast<float>(width - w) * 0.5f).S(1, static_cast<float>(y)).S(2, 0.0f));
   return banner;
+}
+
+// The grid page's tags: the game's banner kept (its countdown is updated by the menu every frame) but restyled as a
+// flat tag in the mockup's colours. The banner component (page 12, LimitedTimeWithCountdown; 13 LimitedTime and
+// 14 EarlyAccess are the same frame) is a dark base rect (element 4, 311 x 69), a strip under it (3) and two corner
+// pictures (1, 2) that round its bottom, and a lighter inset (8, with 5 to 7 its bottom); the words are elements
+// 9 and 10 (two lines: Limited Time! and the countdown, card state 1) or 11 (one centred line: New!, state 2, or
+// Recommended). Seen in run tight1 (the element sizes and positions logged per banner). Everything but the base is
+// hidden; the base is recoloured and shrunk around the words with a margin.
+struct TagBox {
+  float x = 0, y = 0, w = 0, h = 0;  // in the banner's own pixels (before its scale)
+  bool corner = false;               // New!: the card's top-left corner, as the mockup's .new
+};
+TagBox TagStyle(uint64_t menu, uint64_t banner, int32_t page, int32_t state, int32_t index) {
+  TagBox box;
+  const auto element = [&](int k) { return PageElement(menu, page, k); };
+  const uint64_t base = element(4);
+  if (!base) return box;
+  const auto hide = [&](int k) {
+    if (const uint64_t e = element(k)) Set<uint8_t>(e + 0xcd, 0), CallHooked(kSetVisible, Regs{e, 0});
+  };
+  std::vector<int> words;
+  if (page == 12) {
+    for (int k : {1, 2, 3, 5, 6, 7, 8}) hide(k);
+    if (state == 1) words = {9, 10};
+    else words = {11};
+  } else {
+    for (int k : {1, 2, 3, 5}) hide(k);
+    words = page == 14 ? std::vector<int>{6, 7} : std::vector<int>{6};
+  }
+  // Colours: Limited Time orange with white words, New! yellow with dark words, early access purple, others blue.
+  uint32_t colour = 0x3d6fb0ff, ink = 0;
+  if (page == 13 || (page == 12 && state == 1)) colour = 0xe25822ff;
+  else if (page == 14) colour = 0x8a4fd0ff;
+  else if (state == 2) colour = 0xffd640ff, ink = 0x111111ffu;
+  // A banner's word element is placed by its bottom edge (run tight2: a box from the elements' y down missed the
+  // first line; New! at y 45, 23 high, is centred in the 69-pixel base when it spans 22 to 45).
+  int32_t x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
+  for (int k : words) {
+    const uint64_t t = element(k);
+    if (!t) continue;
+    x0 = std::min(x0, ElementX(t)), y0 = std::min(y0, ElementY(t) - ElementH(t));
+    x1 = std::max(x1, ElementX(t) + ElementW(t)), y1 = std::max(y1, ElementY(t));
+    if (ink) CallHookedAt(Ptr(Ptr(t) + 0x80), Regs{t, ink});
+  }
+  if (x1 < x0) return box;
+  const float bw0 = static_cast<float>(ElementW(base)), bh0 = static_cast<float>(ElementH(base));
+  const float mx = 14.0f, my = 5.0f;
+  box.x = static_cast<float>(x0) - mx, box.y = static_cast<float>(y0) - my;
+  box.w = static_cast<float>(x1 - x0) + 2.0f * mx, box.h = static_cast<float>(y1 - y0) + 2.0f * my;
+  box.corner = page == 12 && state == 2;
+  CallHookedAt(Ptr(Ptr(base) + 0x80), Regs{base, colour});
+  CallHooked(0x13fb5b4, Regs{base}.S(0, box.w / bw0).S(1, box.h / bh0));
+  CallHooked(kSetPosition, Regs{base}.S(0, box.x).S(1, box.y).S(2, 0.0f));
+  if (g_log)
+    Log("[store-src] Grid tag %d: page %d state %d colour %08x box %.0f,%.0f %.0fx%.0f\n", index, page, state, colour,
+        box.x, box.y, box.w, box.h);
+  return box;
 }
 
 // ---- what a card shows -----------------------------------------------------------------------------------------------
@@ -3351,11 +3421,17 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   if (const uint64_t colour = out.title ? Call0(card::kNameColour, Regs{card}) & 0xffffffff : 0)
     CallHookedAt(Ptr(Ptr(out.title) + 0x80), Regs{out.title, colour});
   int32_t banner_w = 0;
-  if (const uint64_t banner = Banner(menu, index, card, 0, 0, &banner_w)) {
+  int32_t banner_page = 0;
+  if (const uint64_t banner = Banner(menu, index, card, 0, 0, &banner_w, &banner_page)) {
+    const TagBox tag = TagStyle(menu, banner, banner_page, Get<int32_t>(card + kCardState), index);
     AddChildOf(out.top, banner);
-    CallHooked(0x13fb5b4, Regs{banner}.S(0, out.mark_scale).S(1, out.mark_scale));
-    CallHooked(kSetPosition, Regs{banner}.S(0, (w - static_cast<float>(banner_w) * out.mark_scale) * 0.5f)
-                                         .S(1, out.mark_y).S(2, 0.0f));
+    const float s = out.mark_scale;
+    CallHooked(0x13fb5b4, Regs{banner}.S(0, s).S(1, s));
+    if (tag.corner && !pane)  // New!: the tag's box flush with the card's top-left corner
+      CallHooked(kSetPosition, Regs{banner}.S(0, std::round(-tag.x * s)).S(1, std::round(-tag.y * s)).S(2, 0.0f));
+    else  // others: centred under the picture, its box's top at the mark line
+      CallHooked(kSetPosition, Regs{banner}.S(0, (w - static_cast<float>(banner_w) * s) * 0.5f)
+                                           .S(1, std::round(out.mark_y - tag.y * s)).S(2, 0.0f));
   }
   return out.top;
 }

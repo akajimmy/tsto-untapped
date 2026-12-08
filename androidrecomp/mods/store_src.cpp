@@ -1003,7 +1003,18 @@ extern bool g_log;  // ARC_SRC_STORE_LOG=1 (further down)
 int g_grid_cols = 0, g_grid_rows = 0;
 uint64_t g_grid_menu = 0;  // the menu whose page was last built as a grid, 0 when it was built the game's way
 bool GridOn() { return g_grid_cols > 0 && g_grid_rows > 0; }
-uint32_t GridPool() { return GridOn() ? static_cast<uint32_t>(g_grid_cols * g_grid_rows) : 0; }
+// The detail pane (only in the grid page's own frame; ARC_STORE_GRID_PANE=0 for none): the selected card built once
+// more, large, right of the rows, in a pool slot of its own after the page's (slot = cards per page). A press on a
+// card of the rows selects it (the page is laid again from the next frame, store.cpp StoreFrame); the pane's card
+// keeps the game's presses (buy, information).
+extern bool g_grid_panel;
+bool g_grid_pane = true;
+uint64_t g_grid_sel_cat = 0;  // the category the selection belongs to
+int32_t g_grid_sel = -1;      // the selected card's number in that category's list
+bool g_grid_pane_built = false;
+bool g_grid_relay = false;    // the page is to be laid again (a new selection)
+bool GridPaneOn() { return GridOn() && g_grid_panel && g_grid_pane; }
+uint32_t GridPool() { return GridOn() ? static_cast<uint32_t>(g_grid_cols * g_grid_rows) + (GridPaneOn() ? 1u : 0u) : 0; }
 int32_t GridLastStart(int32_t count) {
   const int32_t per_page = g_grid_cols * g_grid_rows;
   return count > per_page ? (count - per_page + g_grid_cols - 1) / g_grid_cols * g_grid_cols : 0;
@@ -1094,7 +1105,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
   // No rows are made in it (0x1423368): rows that are never filled faulted in the layout that follows (run grid1).
   CallHooked(kSetVisible, Regs{list, 0});
   Set<uint8_t>(list + 0x177, 1);
-  CardPool(menu, st, per_page, true);
+  CardPool(menu, st, per_page + (GridPaneOn() ? 1 : 0), true);
   // The menu's update (0xc00a90, every frame) walks three times the slots on screen in the table of per-slot
   // countdown records, the game's pool being three pages; so the table gets that many entries (run grid1 and
   // grid2 faulted there with one page of them).
@@ -1150,6 +1161,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
   const float cell_w = static_cast<float>(width - column_w) / static_cast<float>(cols);
   const float cell_h = static_cast<float>(height) / static_cast<float>(rows);
   int32_t built = 0;
+  float cards_right = static_cast<float>(column_w), pane_scale = 0.0f;  // the rows' right edge, from the area's left
   for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
     Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
     Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * slot));
@@ -1169,6 +1181,36 @@ void GridCards(uint64_t menu, uint64_t arg) {
                                     .S(1, y + cell_h * static_cast<float>(slot / cols)).S(2, 0.0f));
     AddToRoot(menu, e);
     ++built;
+    const float right = static_cast<float>(column_w) + step * static_cast<float>(slot % cols) +
+                        static_cast<float>(card_w[0]) * scale;
+    if (right > cards_right) cards_right = right;
+  }
+  // The detail pane: the selected card (the first on the page when none of the page's is selected) in the slot
+  // after the page's, as large as the room right of the rows allows, in the middle of that room.
+  g_grid_pane_built = false;
+  if (GridPaneOn() && built > 0) {
+    const uint64_t cat = Ptr(menu + kMenuCategory);
+    int32_t sel = g_grid_sel_cat == cat ? g_grid_sel : -1;
+    if (sel < first || sel >= first + per_page || sel >= count) sel = first;
+    g_grid_sel = sel, g_grid_sel_cat = cat;
+    const float gap = 2.0f * static_cast<float>(ElementW(unit));
+    const float room = static_cast<float>(width) - cards_right - gap * 2.0f;
+    Set<uint64_t>(block + 0x18, static_cast<uint64_t>(static_cast<int64_t>(Get<int32_t>(st + kCsCardBytes))));
+    Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * per_page));
+    ReleaseSlot(menu, per_page);
+    alignas(8) int32_t card_w[2] = {0, 0};
+    const uint64_t e = room > 0 ? Card(menu, sel - first, per_page, Addr(card_w)) : 0;
+    if (e && card_w[0] > 0) {
+      float scale = static_cast<float>(height) * 0.88f / card_h;
+      if (room / static_cast<float>(card_w[0]) < scale) scale = room / static_cast<float>(card_w[0]);
+      pane_scale = scale;
+      CallHooked(0x13fb5b4, Regs{e}.S(0, scale).S(1, scale));
+      const float x = static_cast<float>(ElementX(area)) + cards_right + gap +
+                      (room - static_cast<float>(card_w[0]) * scale) * 0.5f;
+      CallHooked(kSetPosition, Regs{e}.S(0, x).S(1, y + static_cast<float>(height) * 0.02f).S(2, 0.0f));
+      AddToRoot(menu, e);
+      g_grid_pane_built = true;
+    }
   }
   Set<uint64_t>(block + 8, was_free);
   Set<uint64_t>(block + 0x18, was_left);
@@ -1182,8 +1224,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
   }
   g_grid_menu = menu;
   if (g_log)
-    Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d, column %d of %d categories\n", cols,
-        rows, built, first, count, last, width, height, column_n, cats);
+    Log("[store-src] Grid %dx%d: %d cards from %d of %d, last start %d, area %dx%d, column %d of %d categories, pane %s%d "
+        "at %.2f\n", cols, rows, built, first, count, last, width, height, column_n, cats,
+        g_grid_pane_built ? "card " : "none ", g_grid_pane_built ? g_grid_sel : 0, pane_scale);
 }
 
 void CategoryCards(uint64_t menu, uint64_t arg) {
@@ -3224,9 +3267,29 @@ bool Press(uint64_t store, int32_t id) {
 
   const auto card_of = [&]() -> uint64_t {  // the card in pool slot n (0xc0342c: slot -> place in the list)
     // On a grid page the pool slot is the card's place on the page (GridCards); else the list says (0xc0342c).
-    if (g_grid_menu != menu) n = static_cast<int32_t>(Call0(0xc0342c, Regs{menu, static_cast<uint32_t>(n)}));
+    // The slot after the page's is the detail pane's: the selected card.
+    if (g_grid_menu != menu) {
+      n = static_cast<int32_t>(Call0(0xc0342c, Regs{menu, static_cast<uint32_t>(n)}));
+    } else if (g_grid_pane_built && n == g_grid_cols * g_grid_rows) {
+      const uint64_t saved = Call0(0x8f245c, Regs{store});
+      n = g_grid_sel - (saved ? Get<int32_t>(saved) : 0);
+    }
     return Call0(0x8f2f7c, Regs{store, static_cast<uint32_t>(n)});
   };
+
+  // A grid page with the detail pane: a press on a card of the rows selects it, and the page is laid again with
+  // that card in the pane. What the card itself does (buy, open) is pressed on the pane's copy.
+  if (g_grid_menu == menu && g_grid_pane_built &&
+      (IdIn(kIdCard, 0x1790, id, n) || IdIn(kIdLink, 0x8a8a, id, n) || IdIn(kIdPack, 0x4eb4, id, n) ||
+       IdIn(kIdPlain, 0x3f0, id, n)) &&
+      n < g_grid_cols * g_grid_rows) {
+    const uint64_t saved = Call0(0x8f245c, Regs{store});
+    const int32_t sel = (saved ? Get<int32_t>(saved) : 0) + n;
+    if (sel != g_grid_sel) g_grid_sel = sel, g_grid_relay = true;
+    if (g_log) Log("[store-src] Grid select: card %d\n", sel);
+    Click();
+    return true;
+  }
 
   // A press on the card itself: the routine for what it sells checks what it needs and costs, then starts the
   // purchase or shows a dialog saying what is missing (0x8f4988 a character, 0x8f4f40 a consumable, 0x8f3864 a
@@ -3740,6 +3803,11 @@ void PictureQueueHook(Hooked& h) {
 
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
+bool StoreGridRelayDue() {  // a new selection on a grid page: asked once
+  const bool due = g_grid_relay;
+  g_grid_relay = false;
+  return due;
+}
 
 void InstallStoreSource() {
   if (Setting("ARC_TRACE_STORE_PICTURES")) Hook(0x129468c, PictureQueueHook);
@@ -3771,6 +3839,7 @@ void InstallStoreSource() {
       g_grid_cols = c, g_grid_rows = r;
       g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
       g_grid_column = !SettingOff("ARC_STORE_GRID_COLUMN");
+      g_grid_pane = !SettingOff("ARC_STORE_GRID_PANE");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
     }
   }

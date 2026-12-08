@@ -91,6 +91,7 @@ void InstallStoreSource();
 // The grid page (ARC_STORE_GRID=COLSxROWS, the new store layout): cards a row and rows, 0 when it is off.
 int StoreGridCols();
 int StoreGridRows();
+bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.

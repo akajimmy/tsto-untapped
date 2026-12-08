@@ -480,6 +480,8 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
   }
   bool moved = false;
   if (open && in.store_notches && !StoreShow(sm, -in.store_notches, &moved)) return false;
+  // A card selected on a grid page (store_src.cpp): the page is laid again where it is, the card in the detail pane.
+  if (StoreGridRelayDue() && open && !moved && !StoreShow(sm, 0, &moved)) return false;
   return true;
 }
 

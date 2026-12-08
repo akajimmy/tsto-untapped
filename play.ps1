@@ -103,6 +103,13 @@ if ($settings.ContainsKey("WheelZoomSpeed")) {
     $envs.ARC_ZOOM_SPEED = $(switch -Regex ($settings.WheelZoomSpeed) {
         '^slow$' { "1.05" } '^fast$' { "1.2" } '^[12](\.\d+)?$' { $settings.WheelZoomSpeed } default { "1.1" } })
 }
+# StoreLayout (2026-12-07): enhanced = the new store (layout C: category column, card grid, detail pane, Featured
+# as the front page; ARC_STORE_GRID), vanilla or no line = the game's own store. StoreCardsPerRow: 3 to 8 (default 4).
+if ($settings.ContainsKey("StoreLayout") -and $settings.StoreLayout -eq "enhanced") {
+    $perRow = 4
+    if ($settings.ContainsKey("StoreCardsPerRow") -and $settings.StoreCardsPerRow -match '^[3-8]$') { $perRow = [int]$settings.StoreCardsPerRow }
+    $envs.ARC_STORE_GRID = "${perRow}x3"
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

@@ -128,6 +128,13 @@ struct StoreGridCardOut {
   int facts = 0;                           // pane: how many facts rows were shown
 };
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out);
+// A text column with the given words in the look of a page's element (store_layout_src.cpp PlainText); its width
+// and height by the element's methods +0x38 / +0x40. Align (read by 0x142d210): bits 1 and 0 across, 2 centred,
+// else bit 0; bits 2, 3 and 4 down. 6 is centred on x with y its top, 4 starts at x.
+uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, const std::string& words,
+                        float width, uint64_t align = 6);
+int32_t StoreElementWidth(uint64_t e);
+int32_t StoreElementHeight(uint64_t e);
 // Test lever ARC_TEST_STORE_PARTS ("2=1,3=0"): forces the provider's answers that switch the layout's optional parts.
 void InstallStoreLayoutTest();
 // The store's 26 component builders from source (ARC_SRC_STORE_PARTS=0 the game's own); log = one line per build.

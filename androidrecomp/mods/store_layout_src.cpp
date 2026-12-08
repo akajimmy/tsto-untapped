@@ -600,6 +600,13 @@ void LogStoreLayout(const char* mode, uint64_t menu) {
   }
 }
 
+uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, const std::string& words,
+                        float width, uint64_t align) {
+  return PlainText(menu, index, page, instance, words, width, align);
+}
+int32_t StoreElementWidth(uint64_t e) { return Width(e); }
+int32_t StoreElementHeight(uint64_t e) { return Height(e); }
+
 }  // namespace detail
 
 }  // namespace mods

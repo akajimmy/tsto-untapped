@@ -699,8 +699,10 @@ void Size(uint64_t menu) {
   // and a category button (component 4, its bytes at +0xc0) for each of the store's categories, for the column.
   if (pool) {
     const uint64_t cats = Call0(0x8fd99c, Regs{Ptr(menu + kMenuStore)}) & 0xff;
-    // (and the Featured tile: a rect, a file picture of 0x158 bytes, a touch area of 0x178 and two containers)
-    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40) + 0x800);
+    // (and the Featured tile: a rect, a file picture of 0x158 bytes, a touch area of 0x178 and two containers;
+    // the toggle row: a rect, a text of 0x140, a touch area and two containers; wide, a name text of 0x140 and a
+    // touch area with two containers a row)
+    Set<uint64_t>(menu + 8, Ptr(menu + 8) + cats * static_cast<uint64_t>(Max(I(0xc0), 0) + 0x40 + 0x600) + 0x1000);
   }
   Set<uint64_t>(menu + 8, Ptr(menu + 8) + static_cast<uint64_t>(static_cast<int64_t>(add)));
 }
@@ -1051,6 +1053,11 @@ void QueueCardPictures(uint64_t menu);
 // ARC_STORE_GRID_PANEL=0 keeps the game's frame.
 bool g_grid_panel = true;
 bool g_grid_column = true;  // ARC_STORE_GRID_COLUMN=0: no category column
+// The column is icons only; the toggle row at its top (press id kIdColumnWide) widens it to icons with names, and
+// presses again narrow it. It stays as set for the rest of the session (ARC_STORE_GRID_WIDE=1 starts wide).
+bool g_grid_wide = false;
+constexpr int32_t kIdColumnWide = 0xa9c0;  // between the grid categories (to 0xa9bd) and the filter tabs (0xaa23)
+const char* CatName(uint64_t cat);         // (further down, with the state log)
 // Featured (ARC_STORE_GRID_FEATURED=0: the game's front page): the front page's cards (its display list: limited
 // time, new, recommended) laid out as a grid page, in the grid page's frame with the column and the pane.
 bool g_grid_featured = true;
@@ -1161,32 +1168,74 @@ void GridCards(uint64_t menu, uint64_t arg) {
   if (g_grid_panel && g_grid_column) {
     // With Featured on, the column starts with a Featured tile (row 0) and the categories follow it.
     const int32_t lead = g_grid_featured && g_glue_source ? 1 : 0;
-    // Sized so every row fits the column's height, between 0.35 and 0.55 of the button's own size.
+    // Sized so every row fits the column's height (with the toggle row, half a row, over them), between 0.35 and
+    // 0.55 of the button's own size.
     const int32_t wanted = cats + lead;
-    float cs = wanted > 0 ? static_cast<float>(height) / (static_cast<float>(wanted) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
+    float cs = wanted > 0 ? static_cast<float>(height) / ((static_cast<float>(wanted) + 0.5f) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
     if (cs > 0.55f) cs = 0.55f;
     if (cs < 0.35f) cs = 0.35f;
     const float bw = 24.25f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
-    const int32_t fit = static_cast<int32_t>(static_cast<float>(height) / bh + 0.01f) - lead;
+    const float toggle_h = std::round(bh * 0.5f);
+    const int32_t fit = static_cast<int32_t>((static_cast<float>(height) - toggle_h) / bh + 0.01f) - lead;
     column_n = cats < fit ? cats : fit;
     // The current category's mark (the mockup's .cat.on): a yellow bar left of its button and a yellow outline over
     // the button, drawn after the buttons (the game's tile is opaque, so a band behind it does not show: run colmark1).
     // The buttons sit right of where the bar goes.
     const float bar = std::max(4.0f, std::round(static_cast<float>(ElementW(unit)) * 1.25f));
     const float edge = std::max(2.0f, std::round(static_cast<float>(ElementW(unit)) * 0.5f));
+    // Wide: each row's name right of its icon (the mockup's .cats.wide), left-aligned in the card description's look
+    // (page 10 element 12; the card name's look, element 9, was too big: names broke inside a word, run wide1).
+    // A category's name is the one its page's title shows: the main page's text for element 8 (0x94ebec) is the
+    // category's text id at +0x50 (beside its name id at +0x48) made words in the player's language (0xe24a7c).
+    const float gap = std::round(bw * 0.3f), name_w = g_grid_wide ? std::round(bw * 4.0f) : 0.0f;
+    const float icons_x = static_cast<float>(ElementX(area)) + bar + 2.0f;
+    const float names_x = icons_x + bw + gap;
+    const float rows_y = y + toggle_h;
+    const auto label = [&](const std::string& words, float row_y, float row_h, float x, float w, bool centre) {
+      const uint64_t t = detail::StorePlainText(menu, 12, 10, 0, words, w, centre ? 6 : 4);
+      if (!t) return;
+      const float th = static_cast<float>(detail::StoreElementHeight(t));
+      if (g_log) Log("[store-src] Grid column: label %s %dx%.0f\n", words.c_str(), detail::StoreElementWidth(t), th);
+      CallHooked(kSetPosition, Regs{t}.S(0, std::round(centre ? x + w * 0.5f : x)).S(1, std::round(row_y + (row_h - th) * 0.5f)).S(2, 0.0f));
+      AddToRoot(menu, t);
+    };
+    const auto title_of = [&](uint64_t cat) -> std::string {
+      const uint64_t key = Call0(kIdText, Regs{cat + 0x50});
+      const uint64_t s = key ? Call0(0xe24a7c, Regs{key, 0}) : 0;
+      const char* words = s ? reinterpret_cast<const char*>(s) : "";
+      return *words ? std::string(words) : std::string(CatName(cat));
+    };
+    {  // The toggle row: a dark strip across the column; >> widens it, << narrows it.
+      const float rw = bw + (g_grid_wide ? gap + name_w : 0.0f), rh = toggle_h - 2.0f;
+      const uint64_t strip = CallHooked(0x12807e4, Regs{menu, 0x2c2c2cffu}.S(0, std::round(rw)).S(1, rh)).x0;
+      CallHooked(kSetPosition, Regs{strip}.S(0, icons_x).S(1, std::round(y)).S(2, 0.0f));
+      AddToRoot(menu, strip);
+      static const std::string kWiden = ">>", kNarrow = "<<";
+      label(g_grid_wide ? kNarrow : kWiden, std::round(y), rh, icons_x, rw, true);
+      const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
+      const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(kIdColumnWide)}.S(0, std::round(rw)).S(1, rh)).x0;
+      Set<uint64_t>(touch + 0x138, empty());
+      Set<uint64_t>(touch + 0x140, empty());
+      CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
+      CallHooked(kSetPosition, Regs{touch}.S(0, icons_x).S(1, std::round(y)).S(2, 0.0f));
+      AddToRoot(menu, touch);
+    }
     const uint64_t current = Ptr(menu + kMenuCategory);
     int32_t marked = -1;  // a row of the column
     for (int32_t i = 0; i < column_n; ++i)  // the store's category list (+0x238) is the column's order
       if (Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8) == current) marked = i + lead;
     if (lead && FrontPage(current)) marked = 0;
-    if (g_log) Log("[store-src] Grid column: current category at %d\n", marked);
+    if (g_log)
+      Log("[store-src] Grid column: current category at %d\n[store-src] Grid column: %s, toggle at %.0f,%.0f, rows from %.0f "
+          "by %.0f, icons %.0f wide at %.0f, names at %.0f\n", marked, g_grid_wide ? "wide" : "narrow", icons_x, y, rows_y,
+          bh, bw, icons_x, names_x);
     if (lead) {
       // The Featured tile: a tile in the category buttons' blue with the game's store icon (the file picture the
       // store's own bottom button uses, ICO_STOR_Store_SM.rgb, made by the game's picture maker 0x127f050 as kind 0,
       // a file picture queued with the menu manager). On a category page it carries the back arrow's id (2020):
       // the game's own way back to the front page. On Featured itself it takes no press.
       const float pad = std::round(bh * 0.05f);
-      const float tx = static_cast<float>(ElementX(area)) + bar + 2.0f + pad, ty = std::round(y) + pad;
+      const float tx = icons_x + pad, ty = std::round(rows_y) + pad;
       const float tw = std::round(bw - 2.0f * pad), th = std::round(bh - 2.0f * pad);
       const uint64_t tile = CallHooked(0x12807e4, Regs{menu, 0x0099eeffu}.S(0, tw).S(1, th)).x0;
       CallHooked(kSetPosition, Regs{tile}.S(0, tx).S(1, ty).S(2, 0.0f));
@@ -1212,6 +1261,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
         CallHooked(kSetPosition, Regs{touch}.S(0, tx).S(1, ty).S(2, 0.0f));
         AddToRoot(menu, touch);
       }
+      static const std::string kFeaturedName = "Featured";
+      if (g_grid_wide) label(kFeaturedName, std::round(rows_y), bh, names_x, name_w, false);
     }
     for (int32_t i = 0; i < column_n; ++i) {
       Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
@@ -1222,23 +1273,37 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(i)}).x0 & 1) != 0;
       if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
       CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
-      CallHooked(kSetPosition, Regs{button}.S(0, static_cast<float>(ElementX(area)) + bar + 2.0f)
-                                   .S(1, y + bh * static_cast<float>(i + lead)).S(2, 0.0f));
+      CallHooked(kSetPosition, Regs{button}.S(0, icons_x).S(1, rows_y + bh * static_cast<float>(i + lead)).S(2, 0.0f));
       AddToRoot(menu, button);
+      if (g_grid_wide) {
+        const uint64_t cat = Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8);
+        const std::string name = title_of(cat);
+        if (g_log) Log("[store-src] Grid column: row %d %s = %s\n", i + lead, CatName(cat), name.c_str());
+        const float ry = std::round(rows_y + bh * static_cast<float>(i + lead));
+        label(name, ry, bh, names_x, name_w, false);
+        // The name is pressed as the button is (its id: the grid's base plus the category's number).
+        const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
+        const uint64_t touch = CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(0xa959 + i)}.S(0, name_w).S(1, bh)).x0;
+        Set<uint64_t>(touch + 0x138, empty());
+        Set<uint64_t>(touch + 0x140, empty());
+        CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
+        CallHooked(kSetPosition, Regs{touch}.S(0, names_x).S(1, ry).S(2, 0.0f));
+        AddToRoot(menu, touch);
+      }
     }
     if (marked >= 0) {
-      const float mx = static_cast<float>(ElementX(area)), my = std::round(y + bh * static_cast<float>(marked));
+      const float mx = static_cast<float>(ElementX(area)), my = std::round(rows_y + bh * static_cast<float>(marked));
       const auto rect = [&](float x, float ry, float w, float h) {
         const uint64_t r = CallHooked(0x12807e4, Regs{menu, 0xffd640ffu}.S(0, std::round(w)).S(1, std::round(h))).x0;
         CallHooked(kSetPosition, Regs{r}.S(0, mx + std::round(x)).S(1, ry).S(2, 0.0f));
         AddToRoot(menu, r);
       };
       rect(0.0f, my, bar, bh);  // the bar
-      const float tx = bar + 2.0f, tw = std::round(bw);
+      const float tx = bar + 2.0f, tw = std::round(bw + (g_grid_wide ? gap + name_w : 0.0f));  // (wide: icon and name)
       rect(tx, my, tw, edge), rect(tx, my + std::round(bh) - edge, tw, edge);  // the outline
       rect(tx, my, edge, bh), rect(tx + tw - edge, my, edge, bh);
     }
-    column_w = static_cast<int32_t>(bw + bar) + 6;
+    column_w = static_cast<int32_t>(bw + bar + (g_grid_wide ? gap + name_w : 0.0f)) + 6;
   }
 
   const uint64_t block = Ptr(menu + kMenuBlock);
@@ -3606,6 +3671,14 @@ bool Press(uint64_t store, int32_t id) {
   const uint64_t menu = Ptr(store + kPageMenu);
   int32_t n = 0;
 
+  if (id == kIdColumnWide && g_grid_menu == menu) {  // the column's toggle row: names shown or not, page laid again
+    g_grid_wide = !g_grid_wide;
+    g_grid_relay = true;
+    if (g_log) Log("[store-src] Grid column: %s\n", g_grid_wide ? "wide" : "narrow");
+    Click();
+    return true;
+  }
+
   if (IdIn(kIdGrid, 0xa9bd, id, n)) {  // a category of the grid: three ids per row
     static const char kList[] = "categorylist";
     if (g_grid_menu != menu) {  // a button of a grid page's category column carries the category's number itself
@@ -4198,6 +4271,7 @@ void InstallStoreSource() {
       g_grid_panel = !SettingOff("ARC_STORE_GRID_PANEL");
       g_grid_column = !SettingOff("ARC_STORE_GRID_COLUMN");
       g_grid_featured = !SettingOff("ARC_STORE_GRID_FEATURED");
+      g_grid_wide = SettingIs("ARC_STORE_GRID_WIDE", '1');
       g_grid_pane = !SettingOff("ARC_STORE_GRID_PANE");
       g_grid_mock = !SettingOff("ARC_STORE_GRID_MOCK");
       Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);

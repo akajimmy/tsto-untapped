@@ -661,6 +661,7 @@ void OpenPage(uint64_t menu, uint64_t store, uint64_t category) {
 // cards) and the other pages differently. +0x358 and +0x35c keep the two numbers.
 int32_t Max(int32_t a, int32_t b) { return a > b ? a : b; }
 uint32_t GridPool();  // cards a grid page pools, 0 when the grid is off (further down, with the grid page)
+bool GlideCapable();  // the rows may glide (a scrolling list of their own, further down)
 bool GridFeatured(uint64_t menu);  // the front page is laid out as a grid page (Featured)
 
 // The store menu also shows the inventory (categories Inventory, Inventory_Characters, Inventory_Consumables), the
@@ -715,7 +716,9 @@ void Size(uint64_t menu) {
   Set<int32_t>(menu + 0x358, n);
   // The game's page pools 12 cards; the grid page pools one per place on the page and adds a base of its own.
   const uint32_t pool = GridPool();
-  const int32_t add = static_cast<int32_t>(static_cast<uint32_t>(n) * (pool ? pool : 12u) + 0xf88u + (pool ? 0x800u + pool * 32u : 0u));
+  // (+0x400 for the gliding rows' scrolling list and its container, 0x1f0 + 0x108 bytes)
+  const int32_t add = static_cast<int32_t>(static_cast<uint32_t>(n) * (pool ? pool : 12u) + 0xf88u +
+                                           (pool ? 0x800u + pool * 32u : 0u) + (pool && GlideCapable() ? 0x400u : 0u));
   // and a category button (component 4, its bytes at +0xc0) for each of the store's categories, for the column.
   if (pool) {
     const uint64_t cats = Call0(0x8fd99c, Regs{Ptr(menu + kMenuStore)}) & 0xff;
@@ -1063,7 +1066,104 @@ bool GridPaneOn() { return GridOn() && g_grid_panel && g_grid_pane; }
 // lays them out; GridMockCard (further down, with the game's card routines) decides what each shows.
 bool g_grid_mock = true;
 uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float h, bool selected, bool pane);
-uint32_t GridPool() { return GridOn() ? static_cast<uint32_t>(g_grid_cols * g_grid_rows) + (GridPaneOn() ? 1u : 0u) : 0; }
+// The rows glide (Nick 2026-12-08: scrolling "feels like it just snaps down one row at a time"; ARC_STORE_GLIDE=0 snaps
+// as before, ARC_STORE_GLIDE_MS the glide's length, 150). A page with more rows than it shows is laid with one row more
+// above and below, all in the page's scrolling list (BGMenuScrollable, made by the page and otherwise hidden). A notch
+// still lays the page again a row on; the list's scroll then starts where the old rows were drawn and eases to rest
+// with the list's own glide (0x1406cf0, run from its draw; fields +0x1cc to +0x1e0, CODE-MAP). The list's draw
+// (0x1407264, ListDrawHook) is clipped to the rows' area through the game's clip default (0x1b00a08 to 0x1b00a14),
+// so the extra rows are hidden under the frame. The extra rows have no touch areas and use pool slots after the pane's.
+bool g_grid_glide = true;
+bool g_grid_no_touch = false;      // the card being built gets no touch areas (the glide's extra rows)
+void AddChildOf(uint64_t parent, uint64_t child);  // (further down, with the cards)
+int g_glide_ms = 150;
+bool g_glide_clip = true;          // ARC_STORE_GLIDE_CLIP=0: the extra rows show (test)
+uint64_t g_glide_list = 0;         // the list the rows are in, 0 when the page's cards hang from the root
+uint64_t g_glide_cat = 0;          // the category, first card and row height the rows were last laid with
+int32_t g_glide_first = -1;
+float g_glide_row = 0;
+int32_t g_glide_t0 = 0, g_glide_dur = 0;  // the glide in progress: its start (the game's ms clock) and length
+float g_glide_from = 0;            // where it started, from rest (pixels; more is lower)
+float g_glide_x0 = 0, g_glide_y0 = 0, g_glide_x1 = 0, g_glide_y1 = 0;  // the clip, in the list's own frame
+int g_glide_logged = 0;
+// The glide's clock starts at the list's first draw, not at the lay-out: the frame that lays the page again can take
+// longer than the glide (run glide6: the first draw 1368 ms after the lay-out, the rows already at the end).
+bool g_glide_pending = false;
+int g_glide_mid_logged = 0;
+bool GlideCapable() { return g_grid_glide && GridPaneOn() && g_grid_mock; }
+uint32_t GridPool() {
+  if (!GridOn()) return 0;
+  return static_cast<uint32_t>(g_grid_cols * g_grid_rows) + (GridPaneOn() ? 1u : 0u) +
+         (GlideCapable() ? 2u * static_cast<uint32_t>(g_grid_cols) : 0u);
+}
+int32_t GlideClock() { return static_cast<int32_t>(Call0(0x145ba68, Regs{})); }  // the game's ms clock (the list's)
+// Where the glide in progress has the rows now, from rest: the list's ease-out (0x1422ed8) at this time.
+float GlideOffset() {
+  if (g_glide_dur <= 0) return 0.0f;
+  if (g_glide_pending) return g_glide_from;
+  const float t = static_cast<float>(GlideClock() - g_glide_t0) / static_cast<float>(g_glide_dur);
+  if (t >= 1.0f || t < 0.0f) return t < 0.0f ? g_glide_from : 0.0f;
+  return g_glide_from - g_glide_from * t * (2.0f - t);
+}
+// 0x1407264, the scrolling list's draw (list, x1, matrix stack, w3, w4, w5): for the grid's list, the clip default is
+// set to the rows' area while it draws. Each graphic and rect copies the default into its render state when it draws
+// (RenderState_ResetClipToDefault 0x14453e8) and RenderState_Apply hands it to the renderer's scissor. The rows' area
+// in window pixels: the stack's top (the parent's matrix, before the draw pushes the list's own) times the list's
+// transform (its +0xf4 / +0xf8 added to its translation, as the draw adds them), as the port's mouse search composes
+// them. The default's four words: x 0x1b00a10, y 0x1b00a14, width 0x1b00a08, height 0x1b00a0c (SetDefaultViewport).
+void ListDrawHook(Hooked& h) {
+  const uint64_t list = h.X(0);
+  if (!list || list != g_glide_list || !g_glide_clip) {
+    h.Original();
+    return;
+  }
+  const uint64_t stack = h.X(2);
+  const int32_t top = Get<int32_t>(stack);
+  const uint64_t m = Ptr(stack + 8) + static_cast<uint64_t>(static_cast<int64_t>(top)) * 64;
+  const float pa = Get<float>(m), pb = Get<float>(m + 4), ptx = Get<float>(m + 0xc);
+  const float pc = Get<float>(m + 0x10), pd = Get<float>(m + 0x14), pty = Get<float>(m + 0x1c);
+  const float la = Get<float>(list + 8), lb = Get<float>(list + 0xc), ltx = Get<float>(list + 0x14) + Get<float>(list + 0xf4);
+  const float lc = Get<float>(list + 0x18), ld = Get<float>(list + 0x1c), lty = Get<float>(list + 0x24) + Get<float>(list + 0xf8);
+  const float a = pa * la + pb * lc, b = pa * lb + pb * ld, c = pc * la + pd * lc, d = pc * lb + pd * ld;
+  const float tx = pa * ltx + pb * lty + ptx, ty = pc * ltx + pd * lty + pty;
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+  for (int k = 0; k < 4; ++k) {
+    const float lx = (k & 1) ? g_glide_x1 : g_glide_x0, ly = (k & 2) ? g_glide_y1 : g_glide_y0;
+    const float sx = a * lx + b * ly + tx, sy = c * lx + d * ly + ty;
+    x0 = std::min(x0, sx), x1 = std::max(x1, sx), y0 = std::min(y0, sy), y1 = std::max(y1, sy);
+  }
+  const int32_t cx = std::max(0, static_cast<int32_t>(std::floor(x0))), cy = std::max(0, static_cast<int32_t>(std::floor(y0)));
+  const int32_t cw = std::max(0, static_cast<int32_t>(std::ceil(x1)) - cx), ch = std::max(0, static_cast<int32_t>(std::ceil(y1)) - cy);
+  int32_t& dx = Ref<int32_t>(At(0x1b00a10));
+  int32_t& dy = Ref<int32_t>(At(0x1b00a14));
+  int32_t& dw = Ref<int32_t>(At(0x1b00a08));
+  int32_t& dh = Ref<int32_t>(At(0x1b00a0c));
+  const int32_t sx = dx, sy = dy, sw = dw, sh = dh;
+  if (g_log && g_glide_logged < 3) {
+    ++g_glide_logged;
+    Log("[store-src] Grid glide clip: %d,%d %dx%d (default %d,%d %dx%d), scroll %.1f, parent %.3f %.3f %.1f / %.3f %.3f %.1f\n",
+        cx, cy, cw, ch, sx, sy, sw, sh, Get<float>(list + 0x11c), pa, pb, ptx, pc, pd, pty);
+  }
+  // The default's x and y count from the window's right and bottom edges: the renderer's scissor (0x1461558) passes
+  // glScissor(width - x - w, y, w, h), and GL counts y from the bottom (run glide10: x given from the left clipped
+  // the first column's pictures away, Kwik-E-Mart blank; with the clip off they showed).
+  dx = sx + sw - (cx - sx) - cw, dy = sy + sh - (cy - sy) - ch, dw = cw, dh = ch;
+  if (g_glide_pending) {
+    const int32_t now = GlideClock();
+    Set<int32_t>(list + 0x1cc, now);
+    g_glide_t0 = now, g_glide_pending = false, g_glide_mid_logged = 0;
+  }
+  h.Original();
+  dx = sx, dy = sy, dw = sw, dh = sh;
+  // (tests) one line per glide when a draw shows the rows part of the way.
+  const float at = Get<float>(list + 0x11c), rest = -g_glide_row;
+  if (g_log && g_glide_dur > 0 && g_glide_mid_logged < 1 && std::fabs(at - rest) > 0.5f &&
+      std::fabs(at - (rest + g_glide_from)) > 0.5f) {
+    ++g_glide_mid_logged;
+    Log("[store-src] Grid glide: drawn part way, %.1f of %.1f to go at %d ms\n", at - rest, g_glide_from,
+        GlideClock() - g_glide_t0);
+  }
+}
 int32_t GridLastStart(int32_t count) {
   const int32_t per_page = g_grid_cols * g_grid_rows;
   return count > per_page ? (count - per_page + g_grid_cols - 1) / g_grid_cols * g_grid_cols : 0;
@@ -1210,6 +1310,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
   const int32_t count = Get<int32_t>(st + kCsCount);
   const int32_t last = GridLastStart(count);
   Set<int32_t>(st + kCsLastStart, last);
+  g_glide_list = 0;  // (set again below when this page's rows glide)
 
   const uint64_t base = CallHookedAt(Ptr(Ptr(menu) + 0x90), Regs{menu, arg, 0}).x0;
   const float y = static_cast<float>(top);
@@ -1227,6 +1328,14 @@ void GridCards(uint64_t menu, uint64_t arg) {
   // main-page element 1), because the banner over a card is placed from the list's height.
   const uint64_t unit = PageElement(menu, 0, 1);
   const float card_h = 95.5f * static_cast<float>(ElementH(unit));
+  // A base of the page's own behind the cards: the dark panel of the game's page is part of each card.
+  // With the page's own cards, which have no base each, it is the near-black of the mockup's panel. Made before the
+  // list, so that rows drawn by the list (when they glide) are drawn over it.
+  const uint64_t back = CallHooked(0x12807e4, Regs{menu, GridPaneOn() && g_grid_mock
+                                                             ? 0x121212ecu : Ref<uint32_t>(Ref<uint64_t>(At(0x1abd688)))}
+                                                  .S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
+  PlaceAt(back, ElementX(area), y);
+  AddToRoot(menu, back);
   const uint64_t list = CallHooked(0x1281854, Regs{menu, arg, 0}.S(0, 4.0f * 56.25f * static_cast<float>(ElementW(unit)))
                                                   .S(1, g_grid_panel ? card_h : static_cast<float>(height))).x0;
   Set<uint64_t>(list + 0x90, 0);
@@ -1236,11 +1345,12 @@ void GridCards(uint64_t menu, uint64_t arg) {
   // No rows are made in it (0x1423368): rows that are never filled faulted in the layout that follows (run grid1).
   CallHooked(kSetVisible, Regs{list, 0});
   Set<uint8_t>(list + 0x177, 1);
-  CardPool(menu, st, per_page + (GridPaneOn() ? 1 : 0), true);
+  const int32_t pool = static_cast<int32_t>(GridPool());  // the page's places, the pane's, the glide's two rows
+  CardPool(menu, st, pool, true);
   // The menu's update (0xc00a90, every frame) walks three times the slots on screen in the table of per-slot
   // countdown records, the game's pool being three pages; so the table gets that many entries (run grid1 and
-  // grid2 faulted there with one page of them).
-  Set<uint64_t>(st + kCsCards, Take(menu, static_cast<uint64_t>(per_page) * 3 * 8));
+  // grid2 faulted there with one page of them), or one per pool slot if that is more.
+  Set<uint64_t>(st + kCsCards, Take(menu, static_cast<uint64_t>(std::max(per_page * 3, pool)) * 8));
 
   // The page starts at a whole row, no later than the last row that fills it; the store's own record is set to it.
   const uint64_t store = Ptr(menu + kMenuStore);
@@ -1252,14 +1362,6 @@ void GridCards(uint64_t menu, uint64_t arg) {
   if (saved) Set<int32_t>(saved, first);
   CallHooked(0x7d6bd8, Regs{Ptr(menu + kMenuProvider)});
   QueueCardPictures(menu);
-
-  // A base of the page's own behind the cards: the dark panel of the game's page is part of each card.
-  // With the page's own cards, which have no base each, it is the near-black of the mockup's panel.
-  const uint64_t back = CallHooked(0x12807e4, Regs{menu, GridPaneOn() && g_grid_mock
-                                                             ? 0x121212ecu : Ref<uint32_t>(Ref<uint64_t>(At(0x1abd688)))}
-                                                  .S(0, static_cast<float>(width)).S(1, static_cast<float>(height))).x0;
-  PlaceAt(back, ElementX(area), y);
-  AddToRoot(menu, back);
 
   // The category column down the left edge (only in the grid page's own frame): the game's category button, the
   // component the front page's category grid is made of (4, the menu's method +0x70, asked with the category's
@@ -1422,7 +1524,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
   }
 
   const uint64_t block = Ptr(menu + kMenuBlock);
-  const uint64_t was_free = Ptr(block + 8), was_left = Ptr(block + 0x18);
+  uint64_t was_free = Ptr(block + 8), was_left = Ptr(block + 0x18);
   const float cell_w = static_cast<float>(width - column_w) / static_cast<float>(cols);
   const float cell_h = static_cast<float>(height) / static_cast<float>(rows);
   int32_t built = 0;
@@ -1488,6 +1590,50 @@ void GridCards(uint64_t menu, uint64_t arg) {
                                                                static_cast<float>(std::max(used_rows, 1)))) : mh;
     struct Strip { float y; int32_t group; };
     std::vector<Strip> strip_at;
+    // The glide (see g_grid_glide): plain rows, more of them than the page shows, and the list's contents to hang
+    // them in. offset: where the rows drawn last are now, in this lay-out's terms (a row lower after a notch on).
+    const int32_t all_rows = (count + cols - 1) / cols;
+    bool glide = GlideCapable() && !sections && all_rows > rows;
+    // The rows' own scrolling list: the page's list is a BGMenuPages (0x1281854 makes it; its +0x138 is its rows,
+    // run glide2 faulted when a container was put there), so a BGMenuScrollable is made with the game's maker for
+    // one (0x1280894(menu, arg; s0 width, s1 height): the list and its contents container from the menu's block,
+    // 0x1f0 + 0x108 bytes), placed at the rows' area after the base, so it is drawn over it.
+    const float vis_w = static_cast<float>(column_w) + mw * static_cast<float>(cols), vis_h = mh * static_cast<float>(rows);
+    const uint64_t scroller = glide ? CallHooked(0x1280894, Regs{menu, arg}.S(0, vis_w).S(1, vis_h)).x0 : 0;
+    const uint64_t contents = scroller ? Ptr(scroller + 0x138) : 0;
+    if (!contents) glide = false;
+    // Its bytes stay taken: the block is wound back to was_free after the cards, and the scrollbar's rects made then
+    // were laid over the list (run glide4: the list missing from the root's tree, its draw never called).
+    if (scroller) was_free = Ptr(block + 8), was_left = Ptr(block + 0x18);
+    float offset = 0.0f;
+    int32_t glide_dur = 0;
+    if (glide) {
+      const uint64_t cat = Ptr(menu + kMenuCategory);
+      if (cat == g_glide_cat && g_glide_first >= 0 && std::fabs(mh - g_glide_row) < 0.5f) {
+        const int32_t k = (first - g_glide_first) / cols;
+        offset = std::min(mh, std::max(-mh, GlideOffset() + static_cast<float>(k) * mh));
+        // A notch: a whole glide; laid again where it is (a selection, pictures loaded): the rest of the one running.
+        const int32_t left = g_glide_dur > 0 ? g_glide_dur - (GlideClock() - g_glide_t0) : 0;
+        glide_dur = k != 0 ? g_glide_ms : std::max(0, left);
+        if (std::fabs(offset) < 0.5f) offset = 0.0f, glide_dur = 0;
+        if (g_log && k != 0)
+          Log("[store-src] Grid glide: %d row(s) on, from %.1f over %d ms\n", k, offset, glide_dur);
+      }
+      g_glide_cat = cat, g_glide_first = first, g_glide_row = mh;
+    } else {
+      g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false;
+    }
+    const float list_x = static_cast<float>(ElementX(area));
+    // A card in its place: in the list's contents (the list's frame, one row down for the row above) or on the root.
+    const auto hang = [&](uint64_t e, float cx, float cy) {
+      if (glide) {
+        CallHooked(kSetPosition, Regs{e}.S(0, cx - list_x).S(1, cy - y + mh).S(2, 0.0f));
+        AddChildOf(contents, e);
+      } else {
+        CallHooked(kSetPosition, Regs{e}.S(0, cx).S(1, cy).S(2, 0.0f));
+        AddToRoot(menu, e);
+      }
+    };
     float row_y = y;
     int32_t col = 0, last_group = -1;
     for (int32_t slot = 0; slot < per_page && first + slot < count; ++slot) {
@@ -1508,9 +1654,65 @@ void GridCards(uint64_t menu, uint64_t arg) {
       }
       const uint64_t e = one(slot, slot, mw, sections ? row_h : mh, false);
       if (!e) continue;
-      CallHooked(kSetPosition, Regs{e}.S(0, cx).S(1, cy).S(2, 0.0f));
-      AddToRoot(menu, e);
+      hang(e, cx, cy);
       ++built;
+    }
+    if (glide) {
+      // The row above (places -cols to -1, as the game's list asks for the cards before the first) and the row below,
+      // in the pool slots after the pane's, without touch areas: they are only on screen while gliding.
+      g_grid_no_touch = true;
+      int32_t extra = 0;
+      const float x_at = list_x + static_cast<float>(column_w);
+      for (int32_t i = 0; i < 2 * cols; ++i) {
+        const int32_t place = i < cols ? i - cols : per_page + (i - cols);
+        if (first + place < 0 || first + place >= count) continue;
+        const uint64_t e = one(place, per_page + 1 + i, mw, mh, false);
+        if (!e) continue;
+        const float cx = x_at + mw * static_cast<float>(i % cols);
+        const float cy = i < cols ? y - mh : y + mh * static_cast<float>(rows);
+        hang(e, cx, cy);
+        ++extra;
+      }
+      g_grid_no_touch = false;
+      // The list: over the rows' area (so the port's mouse search clips hits to it), its contents the page's rows and
+      // the two extra, its scroll at rest one row down (the row above out of sight), clamped by its method +0x108 to
+      // between two rows down and none.
+      const uint64_t list = scroller;
+      PlaceAt(list, ElementX(area), y);
+      AddToRoot(menu, list);
+      Set<int32_t>(list + 0xb8, static_cast<int32_t>(std::ceil(vis_w)));
+      Set<int32_t>(list + 0xbc, static_cast<int32_t>(std::ceil(vis_h)));
+      Set<float>(list + 0x100, vis_w), Set<float>(list + 0x104, vis_h);
+      Set<float>(list + 0x128, vis_w), Set<float>(list + 0x12c, mh * static_cast<float>(rows + 2));
+      Set<float>(list + 0x118, 0.0f), Set<float>(list + 0x11c, offset - mh);
+      Set<uint8_t>(list + 0x190, 0), Set<uint8_t>(list + 0x1e4, 0);
+      if (glide_dur > 0) {
+        const int32_t now = GlideClock();
+        Set<int32_t>(list + 0x1cc, now), Set<int32_t>(list + 0x1d0, glide_dur);
+        Set<float>(list + 0x1d4, 0.0f), Set<float>(list + 0x1d8, offset - mh);
+        Set<float>(list + 0x1dc, 0.0f), Set<float>(list + 0x1e0, -offset);
+        Set<uint8_t>(list + 0x192, 1), Set<uint8_t>(list + 0x193, 0);
+        g_glide_t0 = now, g_glide_dur = glide_dur, g_glide_from = offset;
+        g_glide_pending = true;
+      } else {
+        Set<int32_t>(list + 0x1d0, 0);
+        g_glide_dur = 0, g_glide_pending = false;
+      }
+      Set<uint8_t>(list + 0xcd, 1);
+      CallHooked(kSetVisible, Regs{list, 1});
+      g_glide_list = list;
+      g_glide_x0 = static_cast<float>(column_w), g_glide_y0 = 0.0f;
+      g_glide_x1 = vis_w, g_glide_y1 = vis_h;
+      g_glide_logged = 0;
+      if (g_log) {
+        const uint64_t kids = Ptr(contents + 0xe0);
+        Log("[store-src] Grid glide: rows in the list, %d extra, row %.0f, scroll %.1f, area %.0fx%.0f\n", extra, mh,
+            offset - mh, vis_w, vis_h);
+        Log("[store-src] Grid glide: list vt %llx shown %d/%d cd %d, at %d,%d %dx%d, contents %d children shown %d\n",
+            static_cast<unsigned long long>(Ptr(list) - Base()), Get<uint8_t>(list + 0xd1), Get<uint8_t>(list + 0xd0),
+            Get<uint8_t>(list + 0xcd), ElementX(list), ElementY(list), Get<int32_t>(list + 0xb8), Get<int32_t>(list + 0xbc),
+            kids ? static_cast<int>((Ptr(kids + 8) - Ptr(kids)) / 8) : -1, Get<uint8_t>(contents + 0xd1));
+      }
     }
     g_grid_strips.clear();
     for (const Strip& s : strip_at) g_grid_strips.push_back({s.y, s.group});
@@ -1663,6 +1865,7 @@ void CategoryCards(uint64_t menu, uint64_t arg) {
     return;
   }
   g_grid_menu = 0;
+  g_glide_list = 0, g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false;
   const uint64_t area = PageElement(menu, 0, 0x13), frame = PageElement(menu, 0, 0x12);
   const int32_t area_y = ElementY(area);
   const int32_t top = ElementH(area) + area_y;
@@ -3693,6 +3896,7 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
     Log("[store-src] Grid card %d: \"%s\" price \"%s\" colour %08x coin %d locked %d\n", index, in.name.c_str(),
         in.price.c_str(), in.price_colour, in.coin ? 1 : 0, in.locked ? 1 : 0);
   in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot, in.id_buy = kIdRowBuy + slot;
+  in.no_touch = g_grid_no_touch;
   in.hide_unsized = g_grid_hide_unsized;
   // The characters that come with the item (Moe with Moe's Tavern, Miss Springfield with Sleep Eazy Motel): the
   // game's own routine for its cards (SaleMarks, 0xc0503c), from the same size record its card uses. It reads the
@@ -4637,6 +4841,7 @@ int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
 void StoreGridKeepSize(uint64_t menu, const char* where) { KeepSize(menu, where); }
+void StoreGridClosed() { g_glide_list = 0, g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false; }  // the store is not open
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
   if (g_grid_await > 0 && --g_grid_await == 0) g_grid_relay = true;
   const bool due = g_grid_relay;
@@ -4678,7 +4883,13 @@ void InstallStoreSource() {
       g_grid_wide = SettingIs("ARC_STORE_GRID_WIDE", '1');
       g_grid_pane = !SettingOff("ARC_STORE_GRID_PANE");
       g_grid_mock = !SettingOff("ARC_STORE_GRID_MOCK");
-      Log("[store-src] grid page: %d cards a row, %d rows\n", c, r);
+      g_grid_glide = !SettingOff("ARC_STORE_GLIDE");
+      g_glide_ms = static_cast<int>(SettingLong("ARC_STORE_GLIDE_MS", 150));
+      if (g_glide_ms < 0) g_glide_ms = 0;
+      if (g_glide_ms > 1000) g_glide_ms = 1000;
+      g_glide_clip = !SettingOff("ARC_STORE_GLIDE_CLIP");
+      if (g_grid_glide) Hook(0x1407264, ListDrawHook);
+      Log("[store-src] grid page: %d cards a row, %d rows, glide %d ms\n", c, r, g_grid_glide ? g_glide_ms : 0);
     }
   }
   g_press_source = g_source && !SettingOff("ARC_SRC_STORE_PRESS");

@@ -23,6 +23,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -473,8 +475,19 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   // texture once the file is loaded (TextureSize); until then the page is laid again (out->unsized). Fitted to its
   // box: rows grow small art up to 1.3 (it is a bitmap) and shrink large art to fit (run tex1: art 116 to 236 wide
   // and 176 to 232 high against a box 331 x 145, so at its own size it ran into the name); the pane up to 1.8.
+  // A picture's size is kept by card name once its file has loaded: the game lets go of a picture's file when no card
+  // shows it, so a row that comes back on a scroll had no size again (run store-grid-size-wheel: Kwik-E-Mart loaded,
+  // scrolled away and back, not loaded). With the size kept, the picture is laid at its fitted scale at once and
+  // draws at that scale when its file arrives (Nick 2026-12-08: "a new road loads in bigger, then shrinks").
+  static std::unordered_map<std::string, std::pair<float, float>> sizes;
   float tw = 0.0f, th = 0.0f;
-  const bool known = TextureSize(picture, &tw, &th);
+  bool known = TextureSize(picture, &tw, &th);
+  bool kept = false;
+  if (known) {
+    sizes[in.name] = {tw, th};
+  } else if (const auto it = sizes.find(in.name); it != sizes.end()) {
+    tw = it->second.first, th = it->second.second, known = kept = true;
+  }
   out->unsized = !known;
   float ps = in.pane ? 1.8f : 1.0f;
   if (known) {
@@ -483,13 +496,15 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   }
   if (g_parts_log)
     Log("[store-src] Grid texture: \"%s\" %s %.0fx%.0f, box %.0fx%.0f, scale %.2f\n", in.name.c_str(),
-        known ? "loaded" : "not loaded", tw, th, box_w, box_h, ps);
-  SetSize(picture, ps, ps);
-  SetPosition(picture, std::round(w * 0.5f), std::round(box_y + box_h * 0.5f), 0.0f);
+        kept ? "size kept" : known ? "loaded" : "not loaded", tw, th, box_w, box_h, ps);
   // Not shown until its size is known (Nick 2026-12-08: "i can see art load at one size, then shrink a bit": the
-  // first lay drew it at 1.0, the next at its fitted size); the characters wait with it.
+  // first lay drew it at 1.0, the next at its fitted size); the characters wait with it. Hidden by a scale of 0, not
+  // SetShown: the menu's lay-out shows the root again after the build (LayoutMenu, 0x13fb900 on the root after
+  // 0x1293560), and the pictures hidden with SetShown were drawn in the frame after a scroll (run
+  // store-grid-size-wheel, picture b1: the new row's art at 1.0, then at 1.3 six frames later).
   const bool hidden = !known && in.hide_unsized;
-  if (hidden) SetShown(picture, 0);
+  SetSize(picture, hidden ? 0.0f : ps, hidden ? 0.0f : ps);
+  SetPosition(picture, std::round(w * 0.5f), std::round(box_y + box_h * 0.5f), 0.0f);
   if (in.with_picture && !hidden) in.with_picture(e0, picture);
   if (in.locked) {
     SetColour(picture, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd878))));  // the game's grey for a locked card's picture
@@ -677,10 +692,10 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     }
   } else {
     // The card's touch area (selects it), then the price tab's over it (buys at once), lit while held.
-    page10[25] = touch(in.id_card, 0, 0, w, h, holder(), holder());
+    if (!in.no_touch) page10[25] = touch(in.id_card, 0, 0, w, h, holder(), holder());
     if (!in.locked) {
       const float bw = std::round(w * 0.5f);
-      if (in.id_buy) {
+      if (in.id_buy && !in.no_touch) {
         const uint64_t up = holder(), down = holder();
         price(up, kGreen, 18, 17, 0, 0, bw, price_h);
         price(down, kGreenLit, 24, 23, 0, 0, bw, price_h);

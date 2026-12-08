@@ -95,7 +95,8 @@ int StoreGridCols();
 int StoreGridRows();
 bool StoreGridFeatured();  // the front page is laid out as a grid page (Featured)
 bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
-void StoreGridKeepSize(uint64_t menu, const char* where);  // store_src.cpp: Store UI Size, the scaled store's root kept centred
+void StoreGridKeepSize(uint64_t menu, const char* where);
+void StoreGridClosed();  // store_src.cpp: the store is not open (the gliding rows' list is gone)  // store_src.cpp: Store UI Size, the scaled store's root kept centred
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
 bool StoreBuildSource(game::Hooked& h);
 // The display-list builder 0x99d1b8 for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
@@ -133,6 +134,7 @@ struct StoreGridCardIn {
   int32_t id_info = 0;     // pane: the press id of the information button
   int32_t id_buy = 0;      // rows: the press id of the price tab (buys at once; the rest of the card selects)
   bool hide_unsized = false;  // a picture whose file is not loaded is not shown (the page is laid again when it is)
+  bool no_touch = false;      // rows: no touch areas (a row only on screen while the rows glide); the price drawn bare
   // Called once the picture is fitted and placed, before the lock goes over it: adds what goes with the picture
   // (the characters that come with a building) to the picture's parent, so the lock is drawn over them too.
   std::function<void(uint64_t parent, uint64_t picture)> with_picture;

@@ -479,6 +479,7 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
   if (!open) {
     g_store_last_cat = 0;  // the next category built is a fresh open (open at left)
     g_sort_button = 0;     // no button is ours
+    StoreGridClosed();     // the grid's list is gone with the page
   }
   bool moved = false;
   if (open) StoreGridKeepSize(sm, "frame start");  // Store UI Size: the scaled store kept centred (store_src.cpp)

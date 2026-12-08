@@ -19,6 +19,8 @@
 // after each of them, in either mode, so a run of each can be compared line by line (tools: diff the [store-src]
 // lines). The build (0xc0146c) is hooked by store.cpp, which calls StoreBuildSource here in place of the game's.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -1148,6 +1150,16 @@ void GridCards(uint64_t menu, uint64_t arg) {
     const float bw = 24.25f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
     const int32_t fit = static_cast<int32_t>(static_cast<float>(height) / bh + 0.01f);
     column_n = cats < fit ? cats : fit;
+    // The current category's mark (the mockup's .cat.on): a yellow bar left of its button and a yellow outline over
+    // the button, drawn after the buttons (the game's tile is opaque, so a band behind it does not show: run colmark1).
+    // The buttons sit right of where the bar goes.
+    const float bar = std::max(4.0f, std::round(static_cast<float>(ElementW(unit)) * 1.25f));
+    const float edge = std::max(2.0f, std::round(static_cast<float>(ElementW(unit)) * 0.5f));
+    const uint64_t current = Ptr(menu + kMenuCategory);
+    int32_t marked = -1;
+    for (int32_t i = 0; i < column_n; ++i)  // the store's category list (+0x238) is the column's order
+      if (Ptr(Ptr(store + 0x238) + static_cast<uint64_t>(i) * 8) == current) marked = i;
+    if (g_log) Log("[store-src] Grid column: current category at %d\n", marked);
     for (int32_t i = 0; i < column_n; ++i) {
       Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
       const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
@@ -1157,10 +1169,23 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(i)}).x0 & 1) != 0;
       if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
       CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
-      CallHooked(kSetPosition, Regs{button}.S(0, static_cast<float>(ElementX(area))).S(1, y + bh * static_cast<float>(i)).S(2, 0.0f));
+      CallHooked(kSetPosition, Regs{button}.S(0, static_cast<float>(ElementX(area)) + bar + 2.0f)
+                                   .S(1, y + bh * static_cast<float>(i)).S(2, 0.0f));
       AddToRoot(menu, button);
     }
-    column_w = static_cast<int32_t>(bw) + 6;
+    if (marked >= 0) {
+      const float mx = static_cast<float>(ElementX(area)), my = std::round(y + bh * static_cast<float>(marked));
+      const auto rect = [&](float x, float ry, float w, float h) {
+        const uint64_t r = CallHooked(0x12807e4, Regs{menu, 0xffd640ffu}.S(0, std::round(w)).S(1, std::round(h))).x0;
+        CallHooked(kSetPosition, Regs{r}.S(0, mx + std::round(x)).S(1, ry).S(2, 0.0f));
+        AddToRoot(menu, r);
+      };
+      rect(0.0f, my, bar, bh);  // the bar
+      const float tx = bar + 2.0f, tw = std::round(bw);
+      rect(tx, my, tw, edge), rect(tx, my + std::round(bh) - edge, tw, edge);  // the outline
+      rect(tx, my, edge, bh), rect(tx + tw - edge, my, edge, bh);
+    }
+    column_w = static_cast<int32_t>(bw + bar) + 6;
   }
 
   const uint64_t block = Ptr(menu + kMenuBlock);

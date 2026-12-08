@@ -1100,9 +1100,12 @@ void GridPanel(uint64_t menu) {
     if (!e) return;
     SetSpan(e, Span(e) + grow);
   };
-  move(4, dl, dt), move(5, dr, dt), move(8, (dl + dr) / 2, dt);
+  // The corner pieces on the right (5, 10) and at the bottom (10, 11) are placed from that edge of the screen, so a
+  // move along that axis goes the other way (run frame1 logged 5 at x 1436 and 10, 11 at y 671 after moves of +511
+  // and +309 from 1948 and 980): their moves are turned round, or three corners are missing (Nick: "corners").
+  move(4, dl, dt), move(5, -dr, dt), move(8, (dl + dr) / 2, dt);
   for (int i : {6, 7, 19}) move(i, dl, dt), widen(i);
-  move(10, dr, db), move(11, dl, db);
+  move(10, -dr, -db), move(11, dl, -db);
   for (int i : {14, 15, 16, 17}) move(i, dl, db);
   for (int i : {12, 13, 18}) move(i, dl, db), widen(i);
   for (int i : {32, 29}) move(i, dl, dt);
@@ -1111,6 +1114,10 @@ void GridPanel(uint64_t menu) {
   move(122, dr, dt);
   if (g_log)
     Log("[store-src] Grid panel: screen %.0fx%.0f, edges moved left %d right %d top %d bottom %d\n", sw, sh, dl, dr, dt, db);
+  if (g_log)
+    for (int i : {4, 5, 6, 7, 19, 11, 10, 12, 13, 14, 15, 16, 17, 18})
+      if (const uint64_t e = PageElement(menu, 0, i))
+        Log("[store-src] Grid panel: piece %d at %d,%d, %dx%d, span %d\n", i, ElementX(e), ElementY(e), ElementW(e), ElementH(e), Span(e));
 }
 
 uint64_t CardOf(uint64_t menu, int32_t index);  // (further down, with the cards)

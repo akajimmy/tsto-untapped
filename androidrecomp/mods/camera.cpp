@@ -1,0 +1,445 @@
+// camera.cpp -- the town camera: zoom limits, wheel zoom, zoom memory, the HUD zoom buttons and zoom bar image, and
+// key panning (local, 2026-11-30 .. 12-02; moved from arc_boot.cpp 2026-12-02). CODE-MAP "Zoom".
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+
+#include "game.h"
+#include "mods_internal.h"
+
+namespace mods {
+
+using namespace game;
+
+namespace detail {
+
+uint64_t TownCamera() {
+  const uint64_t holder = Ptr(At(0x1adfb90));
+  return holder ? Ptr(holder + 0xb8) : 0;
+}
+
+// What the game's own pinch does (gesture handler 0x123fea8): store the clamped zoom at +0x84, then call the zoom
+// routine 0x71bc4c(zoom) -- it caches the screen diagonal, stores the global zoom 0x1adfba8, tells the renderer and
+// broadcasts the zoom-changed event (0xd7). Writing the field alone changed nothing on screen (run wz1).
+bool SetZoom(uint64_t cam, float zoom) {
+  Ref<float>(cam + 0x84) = zoom;
+  return Call(0x71bc4c, Regs().S(0, zoom)).ok;
+}
+
+// Read each frame (2026-12-03): the F1 panel's Zoom Limits change them while the game runs.
+float ZoomMin() { return SettingFloat("ARC_ZOOM_MIN", 0.3f); }
+float ZoomMax() { return SettingFloat("ARC_ZOOM_MAX", 1.5f); }
+
+}  // namespace detail
+
+namespace {
+
+// The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
+// CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
+// button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
+// ZoomMinButton / ZoomDefaultButton / ZoomMaxButton set the town zoom to ARC_ZOOM_MIN (0.3) / 0.75 / ARC_ZOOM_MAX
+// (1.5) through the game's zoom routine 0x71bc4c, as the wheel does. Every other press goes to the game.
+void HudPressHook(Hooked& h) {
+  const uint64_t button = h.X(1);
+  uint64_t id = 0;
+  if (button) Read(button + 0x90, &id);
+  const char* name = nullptr;
+  if (id) {
+    static uint64_t idbox;
+    idbox = id;
+    const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
+    if (s && Readable(s, 1)) name = reinterpret_cast<const char*>(s);
+  }
+  float want = -1;
+  if (name) {
+    if (strcmp(name, "ZoomMinButton") == 0) want = detail::ZoomMin();
+    else if (strcmp(name, "ZoomDefaultButton") == 0) want = 0.75f;
+    else if (strcmp(name, "ZoomMaxButton") == 0) want = detail::ZoomMax();
+  }
+  if (want < 0) {
+    h.Original();
+    return;
+  }
+  const uint64_t cam = detail::TownCamera();
+  if (cam && Readable(cam + 0x84, 4)) detail::SetZoom(cam, want);
+  Log("[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
+}
+
+// The HUD's image provider (0x125c32c, reached through four vtables; returns the .rgb file name for a layer whose
+// graphic is set at run time, e.g. "ICO_XPBoost.rgb" for XPBoostIcon, or 0). A .mnt "g NAME" only finds sprites of
+// the menu atlas (scorpio_linear, checked 2026-12-01: every name in every .mnt is one), so the port's own art is a
+// standalone file supplied here, the way the game supplies its runtime icons: layer ZoomBarImage (mainhud.mnt, added
+// by tools\mod_scripts.py with "g align c c") -> MOD_ZoomBar.rgb (mods\art\zoombar.png, packed by mod_scripts.py).
+// x1 = layer id, named with the game's 0x13d38f0(&id) as in the press hook; the id is cached once found.
+void HudImageHook(Hooked& h) {
+  const uint32_t id = static_cast<uint32_t>(h.X(1));
+  h.Original();
+  if (h.X(0)) return;
+  static int64_t bar_id = -1;
+  static const char kBar[] = "MOD_ZoomBar.rgb";
+  bool ours = bar_id == static_cast<int64_t>(id);
+  if (!ours && bar_id < 0 && id) {
+    static uint64_t idbox;
+    idbox = id;
+    const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
+    const char* name = (s && Readable(s, 1)) ? reinterpret_cast<const char*>(s) : nullptr;
+    if (name && strcmp(name, "ZoomBarImage") == 0) {
+      bar_id = id;
+      ours = true;
+      Log("[ui] zoom bar image: layer id %u -> %s\n", id, kBar);
+    }
+  }
+  if (ours) h.SetX(0, Addr(kBar));
+}
+
+// Zoom memory (2026-12-02, Nick: "current zoom should persist between sessions"). In his own town (the HUD, menu 2,
+// showing and no friend HUD, menu 4) the zoom is written to view.ini when it changed, checked once a second, so it
+// survives a crash too. Each new town camera of his (the town load, or back from a friend's town) gets the saved zoom
+// through the game's zoom routine. File: ARC_VIEW_STATE, else view.ini beside ARC_WINDOW_STATE; never in a hidden test
+// window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off. Returns the zoom as it is after this frame.
+float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) {
+  static const std::string vpath = [] {
+    const char* v = Setting("ARC_VIEW_STATE");
+    if (v && *v) return std::string(v);
+    const char* w = Setting("ARC_WINDOW_STATE");
+    if (SettingIs("ARC_HIDDEN_WINDOW", '1') || !w || !*w) return std::string();
+    std::string p(w);
+    const size_t slash = p.find_last_of("\\/");
+    return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) + "view.ini";
+  }();
+  static float saved = [] {
+    float v = 0;
+    if (vpath.empty()) return v;
+    if (FILE* f = fopen(vpath.c_str(), "rb")) {
+      char line[128];
+      while (fgets(line, sizeof line, f))
+        if (sscanf(line, " zoom = %f", &v) == 1) break;
+      fclose(f);
+    }
+    Log("[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
+    return v;
+  }();
+  // ARC_ZOOM_MEMORY=0 is read live (the F1 panel's Remember Zoom Between Sessions, 2026-12-03): off stops both the
+  // saving and the restore on the next town camera; the file is left as it is.
+  if (vpath.empty() || SettingOff("ARC_ZOOM_MEMORY")) return z;
+  // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame the new
+  // camera exists, still behind the loading screen. Whether the camera is his town's: the session's first camera is
+  // (a load always lands there), and so is a new camera after a friend's town was showing (menu 4, the friend HUD).
+  // For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a zoom the game sets by itself (its camera start-up undid an
+  // early zoom, run zb2) is set back to the saved one, unless the wheel or a zoom button moved it in the meantime.
+  static uint64_t seen_cam = 0;
+  static int cams = 0;
+  static bool friend_seen = false;
+  static long guard = 0;
+  static float guard_z = 0;
+  static const long guard_frames = SettingLong("ARC_ZOOM_GUARD_FRAMES", 300);
+  const float zmin = detail::ZoomMin(), zmax = detail::ZoomMax();
+  const uint64_t m2 = detail::Menu(mgr, 2), m4 = detail::Menu(mgr, 4);
+  const bool friend_hud = m4 && Ref<uint8_t>(m4 + 0xa5);
+  const bool own = m2 && Ref<uint8_t>(m2 + 0xa5) && !friend_hud;
+  if (cam != seen_cam) {
+    const bool home = cams == 0 || friend_seen;
+    seen_cam = cam;
+    ++cams;
+    friend_seen = false;
+    guard = 0;
+    if (home && saved >= zmin && saved <= zmax) {
+      const bool ok = std::fabs(saved - z) <= 0.001f || detail::SetZoom(cam, saved);
+      z = saved;
+      guard = guard_frames;
+      guard_z = saved;
+      Log("[zoom] new town camera at frame %ld: saved zoom %.3f set at once: %s\n", frames, saved,
+          ok ? "done" : "FAILED");
+    }
+  }
+  if (friend_hud) friend_seen = true;
+  if (guard > 0) {
+    --guard;
+    if (notches) {
+      guard = 0;  // the player zoomed: theirs from now on
+    } else if (std::fabs(z - guard_z) > 0.001f) {
+      static int said = 0;
+      if (said++ < 10)
+        Log("[zoom] the game set zoom %.3f %ld frames after the restore; set back to %.3f\n", z, guard_frames - guard,
+            guard_z);
+      if (detail::SetZoom(cam, guard_z)) z = guard_z;
+    }
+  } else if (own && (frames % 60) == 0 && std::fabs(z - saved) > 0.001f) {
+    char text[160];
+    snprintf(text, sizeof text,
+             "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);
+    if (SaveTextFile(vpath, text)) {
+      static int said = 0;
+      if (said++ < 20) Log("[zoom] saved zoom %.3f\n", z);
+      saved = z;
+    }
+  }
+  return z;
+}
+
+// WASD / arrow keys pan the town (2026-12-02, Nick). The camera update 0x12404c0 (every frame, no finger down: +0xd8
+// clear) moves the position +0x3c/+0x40 by the velocity +0x24/+0x28 divided by the zoom, decays the velocity by
+// powf(0.03, dt) and clamps to the town's edges -- the glide after a flick. While a key is held the velocity is set
+// each frame, so the game's own update moves, clamps and, on release, glides to a stop. A drag to the left lowered
+// +0x3c (run pan1), so looking right is a negative x velocity. ARC_PAN_SPEED (screen pixels a second, default 1400);
+// ARC_PAN=0 turns it off. Only in town and never during a drag.
+void Pan(uint64_t cam, bool town, int kx, int ky) {
+  const bool pan_on = !SettingOff("ARC_PAN");  // live: the F1 panel's WASD Panning
+  static const float pan_speed = SettingFloat("ARC_PAN_SPEED", 1400.f);
+  static auto pan_last = std::chrono::steady_clock::now();
+  const auto pan_now = std::chrono::steady_clock::now();
+  float dt = std::chrono::duration<float>(pan_now - pan_last).count();
+  pan_last = pan_now;
+  if (dt > 0.1f) dt = 0.1f;
+  const bool finger_down = !Readable(cam, 0xe0) || Ref<uint8_t>(cam + 0xd8) != 0;
+  static bool was_panning = false;
+  if (pan_on && town && (kx || ky) && !finger_down) {
+    const float norm = (kx && ky) ? 0.70710678f : 1.f;
+    float* vel = &Ref<float>(cam + 0x24);
+    vel[0] = -static_cast<float>(kx) * pan_speed * dt * norm;
+    vel[1] = -static_cast<float>(ky) * pan_speed * dt * norm;
+    was_panning = true;
+  } else if (was_panning) {
+    // Key released: a quarter of the speed is left to glide on (the full glide carried the town about 360 px past
+    // the release in run pan2), so it eases to a stop rather than drifting.
+    if (!finger_down) {
+      float* vel = &Ref<float>(cam + 0x24);
+      vel[0] *= 0.25f;
+      vel[1] *= 0.25f;
+    }
+    was_panning = false;
+  }
+}
+
+// Building culling (2026-12-03, Nick: after zoom bar in then out, buildings missing until a pan; buildings popping out
+// at the screen edge). The game hides a building whose footprint is farther from the camera point than the screen
+// diagonal in town units (0x11dac8c; objects 0x1046cec), re-checked when the camera moves. That diagonal is cached at
+// 0x1adfb88 by 0x71b8f0, which the zoom routine 0x71bc4c calls -- but it measures the screen through the camera as it
+// was drawn last, i.e. at the OLD zoom. Small pinch steps hide that; a jump from 1.5 to 0.3 leaves a diagonal a fifth
+// of the size it should be. So the game's own 0x71b8f0 is run again on the two frames after any zoom change, and once
+// a second (a window resize leaves it stale too). ARC_DIAG_RECACHE=0 turns it off.
+void RecacheDiagonal(float z, long frame) {
+  static const bool on = !SettingOff("ARC_DIAG_RECACHE");
+  if (!on) return;
+  static float last_z = -1;
+  static int pending = 0;
+  if (std::fabs(z - last_z) > 0.0001f) {
+    last_z = z;
+    pending = 2;
+  }
+  if (!pending && (frame % 60) != 0) return;
+  if (pending) --pending;
+  // The diagonal is also the cull range (see WideCullHook): stored times ARC_CULL_RANGE (default 2, squared since
+  // the game keeps it squared), so a building is drawn out to two screen diagonals from the centre.
+  static const float range = [] {
+    const float r = SettingFloat("ARC_CULL_RANGE", 2.f);
+    return r >= 1.f && r <= 10.f ? r : 2.f;
+  }();
+  static float last_raw = 0;
+  detail::CullSourceReport();
+  if (!detail::CullDiagonalSource() && !Call(0x71b8f0).ok) return;  // from source (culling_src.cpp) or the game's own
+  const float raw = Ref<float>(At(0x1adfb88));
+  Ref<float>(At(0x1adfb88)) = raw * range * range;
+  if (last_raw <= 0 || std::fabs(raw - last_raw) > last_raw * 0.01f) {
+    static int said = 0;
+    if (said++ < 40)
+      Log("[zoom] screen diagonal at zoom %.3f: %.0f town units (was %.0f); cull range x%.1f = %.0f\n", z,
+          std::sqrt(raw), last_raw > 0 ? std::sqrt(last_raw) : 0.0, range, std::sqrt(raw) * range);
+  }
+  last_raw = raw;
+}
+
+// Diagnostic for the edge pop-out: the building visibility check 0x11dac8c (from 0x11410a8) hides a building whose
+// squared distance from the screen centre (it keeps it at +0x26c) is past the cached diagonal (squared, 0x1adfb88).
+// Logs the first such hides and a count, so a session that still shows pop-outs says whether this check did it.
+void BuildingCullHook(Hooked& h) {
+  const uint64_t b = h.X(0);
+  if (!detail::CullBuildingSource(h)) h.Original();  // from source (culling_src.cpp) or the game's own
+  if (!b || !Readable(b + 0x26c, 4)) return;
+  const float d2 = Get<float>(b + 0x26c), lim = Ref<float>(At(0x1adfb88));
+  // ARC_CULL_TRACE=1 (tests): every change of a building's distance verdict, with the numbers.
+  static const bool trace = [] { const char* v = Setting("ARC_CULL_TRACE"); return v && *v == '1'; }();
+  if (trace) {
+    static std::unordered_map<uint64_t, bool> was;
+    const bool out = d2 > lim;
+    auto it = was.find(b);
+    if (it == was.end() || it->second != out) {
+      if (it != was.end() || out)
+        Log("[culltrace] building %#llx %s by distance: %.0f vs %.0f\n", static_cast<unsigned long long>(b),
+            out ? "HIDDEN" : "shown", std::sqrt(d2), std::sqrt(lim));
+      was[b] = out;
+    }
+  }
+  if (!(d2 > lim)) return;
+  static long hides = 0;
+  ++hides;
+  if (hides <= 20 || hides % 200000 == 0)
+    Log("[cull] building %#llx hidden by distance: %.0f > %.0f town units (%ld so far)\n",
+        static_cast<unsigned long long>(b), std::sqrt(d2), std::sqrt(lim), hides);
+}
+
+// Runtime art atlas pages (2026-12-03, Nick's buildings missing in the middle of the screen at zoom 0.3; static
+// reading, being tested). 0xd7e3d8 makes one page per art size class with 0x143d298(manager, w1 width, w2 height,
+// w3, w4, w5 from the device profile, w6 page number, w7 4, [sp] name): Character 0, Small 1, Medium 2, Large 4,
+// Large Wide 5, Extra large 6, Huge 7. Art is loaded into a page by priority = distance from the screen centre
+// (0x143d3e0); a page with no room takes nothing. Log only: the first pages are made before the mods are installed
+// (run atl1 logged none), so this shows only pages made again later; RaiseAtlasLimits raises the limits of any page.
+void AtlasPageHook(Hooked& h) {
+  Log("[atlas] page %d made: largest image %dx%d, %d textures at first, %d images at most, padding %d\n",
+      static_cast<int>(h.X(6)), static_cast<int>(h.X(1)), static_cast<int>(h.X(2)), static_cast<int>(h.X(3)),
+      static_cast<int>(h.X(4)), static_cast<int>(h.X(5)));
+  h.Original();
+}
+
+// Buildings vanishing anywhere on screen at deep zoom (2026-12-03, Nick: "something pops out on each side" when he
+// moved a tiny bit; reproduced in run pop10 on his town: the fenced building by the power plant is drawn near the
+// screen centre and missing further out, at zoom 0.3 only). Building art is kept in runtime atlas pages, one per
+// size class (manager [0x1ae0118] +0x38 + 8 x class: Character, Small, Medium, -, Large, Large Wide, Extra large,
+// Huge). A page holds images per texture (+0xad0) x textures (limit +0xae4, in use +0xae0); when it is full the
+// least wanted art (priority = distance from the screen centre, 0x143d3e0) loses its place and is not drawn. The
+// limits suit the phone's zoom (0.6 at most); at 0.3 four times the area is on screen and Large Wide was full
+// (10 of 10) in Nick's town. So each page's limit is raised once with the game's own routine 0x1441204(page,
+// images), which sets +0xae4 to at least images / per-texture. Textures are still only made when a page needs one.
+// ARC_ATLAS_MORE = the factor (default 4, 1 = off).
+void RaiseAtlasLimits() {
+  static const float more = SettingFloat("ARC_ATLAS_MORE", 4.f);
+  if (!(more > 1.f && more <= 16.f)) return;
+  static uint64_t done[8] = {};
+  const uint64_t mgr = Ref<uint64_t>(At(0x1ae0118));
+  if (!mgr || !Readable(mgr + 0x38, 0x40)) return;
+  for (int i = 0; i < 8; ++i) {
+    const uint64_t page = Get<uint64_t>(mgr + 0x38 + 8 * i);
+    if (!page || page == done[i] || !Readable(page + 0xac8, 0x40)) continue;
+    done[i] = page;
+    const int per_tex = Get<int32_t>(page + 0xad0), limit = Get<int32_t>(page + 0xae4);
+    if (per_tex <= 0 || limit <= 0) continue;
+    const int want = static_cast<int>(per_tex * limit * more);
+    const bool ok = Call(0x1441204, Regs().X(0, page).X(1, static_cast<uint64_t>(want))).ok;
+    Log("[atlas] page %d: %d images per texture, texture limit %d -> %d (asked for %d images)%s\n", i, per_tex, limit,
+        Get<int32_t>(page + 0xae4), want, ok ? "" : " FAILED");
+  }
+}
+
+// Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
+// the whole building pops out"; "find a way to extend whatever the range is beyond the screen size"). A town
+// object's visibility update 0x1046cec (13 callers) hides it unless it is within the screen diagonal of the screen
+// centre (squared distance vs 0x1adfb88) AND this on-screen test 0x10544e4 passes: four corners of its box, widened
+// by half its size, projected (0x105d7fc) and compared with 0 and the renderer size. Answering yes here leaves only
+// the distance test, so anything within the cull range of the centre (ARC_CULL_RANGE screen diagonals, default 2,
+// see RecacheDiagonal) stays drawn. ARC_WIDE_CULL=0 gives the game's own test back.
+void WideCullHook(Hooked& h) {
+  static const bool on = !SettingOff("ARC_WIDE_CULL");
+  // From source (culling_src.cpp), which does not project anything when the answer is yes anyway, or the game's.
+  if (!detail::CullOnScreenSource(h, on)) h.Original();
+  if (!on || (h.X(0) & 1)) return;
+  h.SetX(0, 1);
+  static long overruled = 0;
+  ++overruled;
+  if (overruled == 1 || overruled == 100 || overruled == 1000 || overruled % 10000 == 0)
+    Log("[cull] on-screen test said no %ld times; kept drawn (ARC_WIDE_CULL)\n", overruled);
+}
+
+}  // namespace
+
+namespace detail {
+
+void InstallCamera() {
+  Hook(0x125a36c, HudPressHook);
+  Hook(0x125c32c, HudImageHook);
+  Hook(0x10544e4, WideCullHook);
+  Hook(0x11dac8c, BuildingCullHook);
+  Hook(0x143d298, AtlasPageHook);
+}
+
+// Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44
+// (zoom-out) and +0x48 (zoom-in): 0.6 and 1.4 from the camera init fallback, as on the phone. Set every frame to
+// ARC_ZOOM_MIN / ARC_ZOOM_MAX (default 0.3 / 1.5, Nick's MuMu setting) -- the camera is rebuilt on every town entry.
+// The weather sprite-grid fix is what makes a deeper zoom-out safe. The host is told which limit the zoom is at, so
+// wheel notches past it are dropped instead of turning into a pan.
+bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
+  const float zmin = ZoomMin(), zmax = ZoomMax();
+  const uint64_t cam = TownCamera();
+  bool ok = true;
+  if (cam && Readable(cam + 0x44, 0x44)) {
+    float* lim = &Ref<float>(cam + 0x44);
+    const float zoom = Ref<float>(cam + 0x84);
+    // Only a camera that looks initialised (sane limits) is touched.
+    if (lim[0] > 0.05f && lim[0] < 5.0f && lim[1] > lim[0] && lim[1] < 10.0f && zmin > 0 && zmax > zmin) {
+      if (lim[0] != zmin || lim[1] != zmax) {
+        static int said = 0;
+        if (said++ < 4)
+          Log("[zoom] camera %#llx limits %.2f..%.2f set to %.2f..%.2f (zoom %.3f)\n",
+              static_cast<unsigned long long>(cam), lim[0], lim[1], zmin, zmax, zoom);
+        lim[0] = zmin;
+        lim[1] = zmax;
+        // New limits from the F1 panel with the zoom outside them: brought inside through the zoom routine.
+        if (zoom < zmin - 0.001f || zoom > zmax + 0.001f) {
+          const float zc = zoom < zmin ? zmin : zmax;
+          Log("[zoom] zoom %.3f outside the new limits: set to %.3f\n", zoom, zc);
+          if (!SetZoom(cam, zc)) ok = false;
+        }
+      }
+      // Wheel notches since last frame (town only). No synthetic fingers, so nothing for the game to read as a drag.
+      // Since 2026-12-05 (Nick: "the zoom doesn't feel smooth and, frequently, feels like I can't get the level I
+      // want"): a notch multiplies the zoom by ARC_ZOOM_SPEED (default 1.1; the F1 panel's Mouse Wheel Zoom Speed,
+      // read when the wheel moves) instead of adding 0.1, which was 7% of the view at zoom 1.5 and 33% at 0.3. And
+      // the wheel sets a target the zoom glides to through the game's zoom routine, a little each frame (most of the
+      // way in about a tenth of a second; ARC_ZOOM_GLIDE=0 jumps as before), so notches blend into one motion. The
+      // glide ends early when anything else moves the zoom (a zoom button, the camera's own start-up, a new camera).
+      const int notches = in.zoom_notches;
+      float z = zoom;
+      static float target = 0, last_set = 0;
+      static uint64_t target_cam = 0;
+      static int glide_frames = 0;
+      static auto last_time = std::chrono::steady_clock::now();
+      const auto now = std::chrono::steady_clock::now();
+      float dt = std::chrono::duration<float>(now - last_time).count();
+      last_time = now;
+      if (!(dt > 0.002f)) dt = 0.002f;
+      if (dt > 0.05f) dt = 0.05f;
+      if (target > 0 && (cam != target_cam || std::fabs(zoom - last_set) > 0.0015f)) target = 0;
+      if (notches) {
+        float speed = SettingFloat("ARC_ZOOM_SPEED", 1.1f);
+        if (!(speed > 1.005f && speed <= 2.0f)) speed = 1.1f;
+        float t = (target > 0 ? target : zoom) * std::pow(speed, static_cast<float>(notches));
+        if (t < zmin) t = zmin;
+        if (t > zmax) t = zmax;
+        if (target <= 0) glide_frames = 0;
+        target = t;
+        target_cam = cam;
+        Log("[zoom] wheel %+d at zoom %.3f: target %.3f (x %.2f a notch)\n", notches, zoom, target, speed);
+      }
+      const bool gliding = target > 0;
+      if (gliding) {
+        float next = SettingOff("ARC_ZOOM_GLIDE") ? target : zoom + (target - zoom) * (1.0f - std::exp(-dt / 0.045f));
+        if (std::fabs(target - next) < 0.004f * target) next = target;
+        ++glide_frames;
+        if (SetZoom(cam, next)) {
+          z = last_set = Ref<float>(cam + 0x84);
+          if (next == target || glide_frames > 240) {
+            Log("[zoom] wheel: zoom %.3f reached in %d frame(s)\n", z, glide_frames);
+            target = 0;
+          }
+        } else {
+          Log("[zoom] zoom routine 0x71bc4c FAILED\n");
+          ok = false;
+          target = 0;
+        }
+      }
+      z = ZoomMemory(mgr, cam, z, (notches || gliding) ? 1 : 0, in.frame);
+      RecacheDiagonal(z, in.frame);
+      RaiseAtlasLimits();
+      if (z <= zmin + 0.001f) out->zoom_limit = -1;
+      else if (z >= zmax - 0.001f) out->zoom_limit = 1;
+      Pan(cam, out->town, in.pan_x, in.pan_y);
+    }
+  }
+  return ok;
+}
+
+}  // namespace detail
+}  // namespace mods

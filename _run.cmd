@@ -42,7 +42,10 @@ goto taps
 :run
 rem Never while Nick is playing (2026-11-30): a test run shares the server and the town file with play-native, and
 rem putting the town back at the end would undo whatever he saved meanwhile.
-powershell -NoProfile -Command "if (Get-Process arc_boot -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\stable\*' }) { exit 1 } else { exit 0 }"
+rem ARC_BESIDE_SPRINGFIELD=1 (2026-12-08, Nick asked for test runs while he plays): allowed beside his game only when
+rem that game was started on the Project Springfield profile (the last "Server profile" line of _launcher.log names
+rem springfield). That game uses the real server and work-springfield, not the local server, its town or work\.
+powershell -NoProfile -Command "$s = Get-Process arc_boot -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\stable\*' }; if (-not $s) { exit 0 }; if ($env:ARC_BESIDE_SPRINGFIELD -eq '1') { $p = Select-String -Path '%HERE%_launcher.log' -Pattern '^Server profile:' -ErrorAction SilentlyContinue | Select-Object -Last 1; if ($p -and $p.Line -match '\(springfield\)$') { exit 0 } }; exit 1"
 if errorlevel 1 (echo Nick's game is running from stable\ -- no test runs until it is closed & exit /b 2)
 rem Test runs never keep changes to Nick's town (2026-11-30): the server's working town (also the one play-native
 rem uses) is copied aside first and put back after, verified by comparison. Before this, test taps collected rent.

@@ -683,6 +683,8 @@ namespace detail {
 
 double StoreGameVar(const char* name) { return GameVar(name, 0); }
 
+void FetchStartHook(Hooked& h);  // below, beside KwikWaitFrame
+
 void InstallStore() {
   Hook(0x99d1b8, StoreBuildHook);
   Hook(0xc0146c, StoreMenuBuildHook);
@@ -692,6 +694,7 @@ void InstallStore() {
   Hook(0x9788f4, OptionsShowHook);   // Options: show (method 3)
   Hook(0x978d3c, OptionsPressHook);  // Options: press (method 32)
   Hook(0x979198, OptionsPressHook);  //   the same through its thunk (x0 - 0x30, a direct branch to 0x978d3c)
+  Hook(0xd8fb50, FetchStartHook);    // the Kwik-E-Mart catalogue fetch: its wait cut at once (direct-call hook)
 }
 
 // Kwik-E-Mart without the wait (2026-11-30, Nick: "cut out all the logic of checking the store"). The store's
@@ -720,6 +723,18 @@ bool KwikWaitFrame() {
     Log("[store] connection-error popup answered with its OK callback 0xd963f8: %s\n", fc.ok ? "done" : "FAILED");
   }
   return fc.ok;
+}
+
+// The fetch start 0xd8fb50 (direct calls from show_category 0x8f0d28, 0x10e5364, 0x79bbc4, 0x7f5a94, 0x8011f4): the
+// wait is cut as soon as it has started, inside the press that started it. Cut only at the next frame's start, the
+// "Retrieving items" popup was drawn over the town, and the slow frame after it (the inventory being built) kept it on
+// screen about 2 s (Nick 2026-12-08: "a perceptible flash"; run store-inv-flash). Cut after the frame update instead,
+// the connection-error popup was drawn: its OK callback leaves it through the screen queue (0x1ae0208), applied on
+// the next update. ARC_STORE_CUT_AT_START=0 leaves it to the frame start.
+void FetchStartHook(Hooked& h) {
+  h.Original();
+  static const bool at_start = !SettingOff("ARC_STORE_CUT_AT_START");
+  if (at_start) KwikWaitFrame();
 }
 
 // The popups the cut above hides (Nick 2026-12-08: the warning sound on Currency, the Inventory button and the

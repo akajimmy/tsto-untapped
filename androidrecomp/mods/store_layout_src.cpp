@@ -669,25 +669,10 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
     return e;
   };
   if (in.pane) {
-    // The information button, the game's round "i" (elements 35 to 41 of its card), right of the picture's top.
-    const uint64_t idle = holder(), held = holder();
-    const auto round_i = [&](uint64_t parent, uint64_t base_colour, bool dark_i) {
-      const uint64_t base = Graphic(menu, At(0x3d3fca) /* "BUT_GENR_ROUND_SM" */, 0);
-      AddChild(parent, base);
-      SetSize(base, 1.0f, 1.0f);
-      SetPosition(base, std::round(6.75f * u), std::round(12.75f * v), 0.0f);
-      SetColour(base, base_colour);
-      const uint64_t i = Graphic(menu, At(0x3926b8) /* "ICO_GENR_INFOI" */, 0);
-      AddChild(parent, i);
-      SetSize(i, 1.0f, 1.0f);
-      SetPosition(i, std::round(9.75f * u), std::round(13.75f * v), 0.0f);
-      if (dark_i) SetColour(i, 255);
-      return base;
-    };
-    out->info = round_i(idle, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd6b8))), false);
-    round_i(held, Ref<uint32_t>(Ref<uint64_t>(At(0x1abd870))), true);
-    page10[36] = out->info;
-    touch(in.id_info, w - 17.75f * u, box_y - 10.0f * v, 15.75f * u, 22.0f * v, idle, held);
+    // No information button (the game's round "i") on the pane (Nick 2026-12-08: pressing it left the store
+    // unresponsive, and the pane already shows what the game's information page would). out->info stays 0; its readers
+    // (store_src.cpp, card +0xf8) skip it then. box_y is kept for the layout above.
+    (void)box_y;
     if (!in.locked) {
       const float bw = w - 6.0f * u, bx = 3.0f * u, by = h - price_h - 3.0f * v;
       const uint64_t up = holder(), down = holder();

@@ -1229,19 +1229,29 @@ constexpr int kSortCount = detail::kSortCount;
 constexpr int32_t kIdBarSortItem = 0xa9ca; // + 0 .. kSortCount - 1 (0xa9d0): the sorts
 constexpr int32_t kIdInvAll = 0xa9d2;      // the inventory column's All row (the inventory's own page)
 uint64_t g_inv_all = 0;                    // that page (category Inventory), from when it was last shown
+constexpr int32_t kIdBarKind = 0xa9d3;     // + 0 .. 2: the kind chips Characters, Buildings, Decorations
+// All (Nick 2026-12-08: "a virtual All category", at the top of the column, above Featured): every item of every
+// category in one page. The store has no such category, so All is shown on a host page, the fixed Decorations
+// category (store +0x208): while g_all_on, that page's list is built from the union of every category's own card list
+// (StoreDisplaySource) and its title reads All. Any other column press, or the store opening, ends it.
+constexpr int32_t kIdAll = 0xa9d6;
+bool g_all_on = false;
+uint64_t g_all_host = 0;
+bool AllShowing(uint64_t cat) { return g_all_on && cat && cat == g_all_host; }
 bool g_bar = true;
 int g_bar_filters = 0, g_bar_sort = 1;
 bool g_bar_loaded = false, g_bar_open = false, g_bar_reset = false;
 const char* const kSortWords[kSortCount] = {"Store order", "Price low to high", "Price high to low", "Newest first",
                                             "Name", "Cash per hour", "XP per hour"};
 const char* const kSortKeys[kSortCount] = {"store", "low", "high", "newest", "name", "cashhour", "xphour"};
-const char* const kFilterKeys[] = {"locked", "afford", "new", "limited", "cash", "donuts"};
+const char* const kFilterKeys[detail::kBarFilterCount] = {"locked", "afford",     "new",       "limited",    "cash",
+                                                          "donuts", "characters", "buildings", "decorations"};
 void BarLoad() {
   if (g_bar_loaded) return;
   g_bar_loaded = true;
   if (const char* f = Setting("ARC_STORE_FILTERS")) {
     const std::string s = std::string(",") + f + ",";
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < detail::kBarFilterCount; ++i)
       if (s.find(std::string(",") + kFilterKeys[i] + ",") != std::string::npos) g_bar_filters |= 1 << i;
   } else {  // the MuMu settings: ARC_STORE_* =1, or the town's store settings page; =0 forces off
     if ((SettingIs("ARC_STORE_HIDE_LOCKED", '1') || detail::StoreGameVar("MOD_StoreHideLocked") != 0) &&
@@ -1266,7 +1276,7 @@ void BarLoad() {
 }
 void BarSave() {
   std::string f;
-  for (int i = 0; i < 6; ++i)
+  for (int i = 0; i < detail::kBarFilterCount; ++i)
     if (g_bar_filters & (1 << i)) f += (f.empty() ? "" : ","), f += kFilterKeys[i];
   if (f.empty()) f = "none";
   SaveSetting("StoreFilters", "ARC_STORE_FILTERS", f.c_str());
@@ -1576,6 +1586,15 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
   chip("Any", !(f & (detail::kBarCash | detail::kBarDonuts)), kIdBarChip + 4);
   chip("Cash", f & detail::kBarCash, kIdBarChip + 5);
   chip("Donuts", f & detail::kBarDonuts, kIdBarChip + 6);
+  {  // the separator again, then the kind chips (toggles; with more than one on, a card in either is kept)
+    x += std::round(2.0f * k);
+    const float sh = std::round(18.0f * k);
+    rect(0x444444ffu, x, std::round(cy + (ch - sh) * 0.5f), px, sh);
+    x += px + std::round(2.0f * k) + gap;
+  }
+  chip("Characters", f & detail::kBarCharacters, kIdBarKind + 0);
+  chip("Buildings", f & detail::kBarBuildings, kIdBarKind + 1);
+  chip("Decorations", f & detail::kBarDecorations, kIdBarKind + 2);
   {
     const Words t = words(std::to_string(count) + (count == 1 ? " item" : " items"), 0x9a9a9affu, false);
     place(t, x, cy, ch);
@@ -1723,13 +1742,35 @@ void GridCards(uint64_t menu, uint64_t arg) {
   };
   if (inv_page && g_log)
     for (int32_t i = 0; i < 3; ++i) Log("[store-src] Grid column: inventory category %d %s\n", i, CatName(column_cat(i)));
+  // The column's rows, as numbers in the store's list. General Settings (GlobalSettings_Category) is left out (Nick
+  // 2026-12-08: "ditch 'general settings' from the left menu"; its Gridtype switch is in the game's Options, store.cpp
+  // OptionsTextHook, and its sort cards are the bar's). A row's press id stays the grid's base plus the category's
+  // number in the store's list, so the game's press handler still finds the right category.
+  std::vector<int32_t> col_idx;
+  for (int32_t i = 0; i < cats; ++i) {
+    if (!inv_page && std::strcmp(CatName(column_cat(i)), "GlobalSettings_Category") == 0) {
+      if (g_log) Log("[store-src] Grid column: category %d GlobalSettings_Category left out\n", i);
+      continue;
+    }
+    col_idx.push_back(i);
+  }
+  const int32_t col_cats = static_cast<int32_t>(col_idx.size());
   if (g_grid_panel && g_grid_column) {
     // With Featured on, the column starts with a Featured tile (row 0) and the categories follow it.
-    const int32_t lead = inv_page || (g_grid_featured && g_glue_source) ? 1 : 0;  // (the inventory's: All)
+    // In the store with Featured on: All (row 0, Nick 2026-12-08: "Top, above Featured"), then Featured (row 1).
+    const bool store_lead = !inv_page && g_grid_featured && g_glue_source;
+    const int32_t lead = inv_page ? 1 : store_lead ? 2 : 0;  // (the inventory's: All)
+    // Characters, Buildings and Decorations are not in the store's category list (+0x238) the rows come from: on the
+    // game's front page they are the three fixed buttons left of the category grid, press ids 0xa954 to 0xa956. They
+    // are not column rows (Nick 2026-12-08: "make them filter chips in the bar instead"); base_n stays 0 and the rows'
+    // code below is kept for ARC_STORE_BASE_ROWS=1.
+    static const bool base_rows = SettingIs("ARC_STORE_BASE_ROWS", '1');
+    const int32_t base_n = inv_page || !base_rows ? 0 : 3;
+    const int32_t top = lead + base_n;  // the row of the first category from the list
     // Sized so every row fits the column's height (with the toggle row, half a row, over them), between 0.35 and
     // 0.55 of the button's own size.
     // (The inventory's rows are sized as the store's column is, so the two look alike.)
-    const int32_t wanted = inv_page ? static_cast<int32_t>(Call0(0x8fd99c, Regs{store})) + 1 : cats + lead;
+    const int32_t wanted = inv_page ? static_cast<int32_t>(Call0(0x8fd99c, Regs{store})) + 1 : col_cats + top;
     float cs = wanted > 0 ? static_cast<float>(height) / ((static_cast<float>(wanted) + 0.5f) * 29.75f * static_cast<float>(ElementH(unit))) : 0.55f;
     if (cs > 0.55f) cs = 0.55f;
     if (cs < 0.35f) cs = 0.35f;
@@ -1738,8 +1779,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
     const float bw = 28.7f * static_cast<float>(ElementW(unit)) * cs, bh = 29.75f * static_cast<float>(ElementH(unit)) * cs;
     const float toggle_h = std::round(bh * 0.5f);
     column_toggle_h = toggle_h;
-    const int32_t fit = static_cast<int32_t>((static_cast<float>(height) - toggle_h) / bh + 0.01f) - lead;
-    column_n = cats < fit ? cats : fit;
+    const int32_t fit = static_cast<int32_t>((static_cast<float>(height) - toggle_h) / bh + 0.01f) - top;
+    column_n = col_cats < fit ? col_cats : fit;
     // The current category's mark (the mockup's .cat.on): a yellow bar left of its button and a yellow outline over
     // the button, drawn after the buttons (the game's tile is opaque, so a band behind it does not show: run colmark1).
     // The buttons sit right of where the bar goes.
@@ -1786,8 +1827,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
     const uint64_t current = Ptr(menu + kMenuCategory);
     int32_t marked = -1;  // a row of the column
     for (int32_t i = 0; i < column_n; ++i)  // the store's category list (+0x238) is the column's order
-      if (column_cat(i) == current) marked = i + lead;
-    if (lead && FrontPage(current)) marked = 0;
+      if (column_cat(col_idx[i]) == current) marked = i + top;
+    if (store_lead && FrontPage(current)) marked = 1;
+    if (store_lead && AllShowing(current)) marked = 0;
     if (g_log)
       Log("[store-src] Grid column: current category at %d\n[store-src] Grid column: %s, toggle at %.0f,%.0f, rows from %.0f "
           "by %.0f, icons %.0f wide at %.0f, names at %.0f\n", marked, g_grid_wide ? "wide" : "narrow", icons_x, y, rows_y,
@@ -1845,37 +1887,59 @@ void GridCards(uint64_t menu, uint64_t arg) {
       // The Featured row: the game's store icon (the file the store's own bottom button uses). On a category page it
       // carries the back arrow's id (2020): the game's own way back to the front page. On Featured itself it takes no
       // press.
-      static const std::string kFeaturedName = "Featured";
-      file_row(0, "ICO_STOR_Store_SM.rgb", FrontPage(current) ? 0u : 2020u, kFeaturedName, 104, 96);
+      // All above it takes kIdAll (none while All is showing).
+      static const std::string kAllName = "All", kFeaturedName = "Featured";
+      file_row(0, "ICO_STOR_CharacterSets_SM.rgb", AllShowing(current) ? 0u : static_cast<uint32_t>(kIdAll), kAllName, 104, 96);
+      file_row(1, "ICO_STOR_Store_SM.rgb", FrontPage(current) ? 0u : 2020u, kFeaturedName, 104, 96);
+    }
+    if (base_n) {
+      // Characters, Buildings, Decorations: the icons and titles mainstoremenu.xml gives the three categories, the
+      // front page's fixed press ids. The row of the page that is showing is marked and takes no press.
+      static const char* const kBaseNames[] = {"Characters", "Buildings", "Decorations"};
+      static const char* const kBaseIcons[] = {"ICO_STOR_Characters.rgb", "ICO_STOR_Buildings.rgb", "ICO_STOR_Decorations.rgb"};
+      static char kBaseTitles[][16] = {"UI_Characters", "UI_Buildings", "UI_Decorations"};
+      static const float kBaseSizes[][2] = {{124, 154}, {158, 118}, {108, 156}};
+      for (int32_t b = 0; b < base_n; ++b) {
+        const bool here = std::strcmp(CatName(current), kBaseNames[b]) == 0;
+        const uint64_t s = Call0(0xe24a7c, Regs{Addr(kBaseTitles[b]), 0});
+        const std::string name = s && *reinterpret_cast<const char*>(s) ? std::string(reinterpret_cast<const char*>(s))
+                                                                         : std::string(kBaseNames[b]);
+        file_row(lead + b, kBaseIcons[b], here ? 0u : static_cast<uint32_t>(0xa954 + b), name, kBaseSizes[b][0],
+                 kBaseSizes[b][1]);
+        if (here) marked = lead + b;
+        if (g_log) Log("[store-src] Grid column: row %d %s (fixed id 0x%x)%s\n", lead + b, kBaseNames[b], 0xa954 + b,
+                       here ? ", showing" : "");
+      }
     }
     for (int32_t i = 0; i < column_n && !inv_page; ++i) {
+      const int32_t ci = col_idx[i];  // the category's number in the store's list; i is its row
       Set<uint64_t>(menu + 0x378, 0);  // no pool slot: the pictures it loads stay until the page closes
       const uint64_t button = CallHookedAt(Ptr(Ptr(menu) + 0x70), Regs{menu, Ptr(Ptr(menu + kMenuRoot) + 0x78),
-                                                                         static_cast<uint32_t>(i)}).x0;
+                                                                         static_cast<uint32_t>(ci)}).x0;
       if (!button) continue;
       const uint64_t provider = Ptr(menu + 0x28);
-      const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(i)}).x0 & 1) != 0;
-      if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + i));
+      const bool offered = (CallHookedAt(Ptr(Ptr(provider) + 0x50), Regs{provider, 4, 0, static_cast<uint32_t>(ci)}).x0 & 1) != 0;
+      if (!offered) Set<uint64_t>(PageElement(menu, 4, 9) + 0x90, static_cast<uint64_t>(0xa959 + ci));
       // The mockup's column is bare icons: the button's blue base pictures (3 off, 6 on, 8 held) are hidden, which
       // leaves its icon (10) and its touch area (9).
       for (int k : {3, 6, 8})
         if (const uint64_t piece = PageElement(menu, 4, k)) Set<uint8_t>(piece + 0xcd, 0), CallHooked(kSetVisible, Regs{piece, 0});
       CallHooked(0x13fb5b4, Regs{button}.S(0, cs).S(1, cs));
-      CallHooked(kSetPosition, Regs{button}.S(0, icons_x).S(1, rows_y + bh * static_cast<float>(i + lead)).S(2, 0.0f));
+      CallHooked(kSetPosition, Regs{button}.S(0, icons_x).S(1, rows_y + bh * static_cast<float>(i + top)).S(2, 0.0f));
       AddToRoot(menu, button);
       if (g_log && i == 0)
         Log("[store-src] Grid column: button %dx%d, laid out as %.0fx%.0f\n", ElementW(button), ElementH(button), bw, bh);
       if (g_grid_wide) {
-        const uint64_t cat = column_cat(i);
+        const uint64_t cat = column_cat(ci);
         const std::string name = title_of(cat);
-        if (g_log) Log("[store-src] Grid column: row %d %s = %s\n", i + lead, CatName(cat), name.c_str());
-        const float ry = std::round(rows_y + bh * static_cast<float>(i + lead));
+        if (g_log) Log("[store-src] Grid column: row %d %s = %s\n", i + top, CatName(cat), name.c_str());
+        const float ry = std::round(rows_y + bh * static_cast<float>(i + top));
         label(name, ry, bh, names_x, name_w, false);
         // The rest of the row (the gap right of the icon and the name) is pressed as the button is (Nick 2026-12-08:
         // each name a clickable row); its id is the grid's base plus the category's number.
         const auto empty = [&] { return CallHooked(0x1280778, Regs{menu, arg}).x0; };
         const uint64_t touch =
-            CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(0xa959 + i)}.S(0, gap + name_w).S(1, bh)).x0;
+            CallHooked(0x127f5c8, Regs{menu, arg, static_cast<uint32_t>(0xa959 + ci)}.S(0, gap + name_w).S(1, bh)).x0;
         Set<uint64_t>(touch + 0x138, empty());
         Set<uint64_t>(touch + 0x140, empty());
         CallHooked(0x13fb5b4, Regs{touch}.S(0, 1.0f).S(1, 1.0f));
@@ -2644,6 +2708,11 @@ void Build(uint64_t menu, uint64_t arg, uint64_t x2) {
     if (const uint64_t title = PageElement(menu, 0, 8); title && Ptr(title) == At(0x1a51310))
       CallHookedAt(Ptr(Ptr(title) + 0xb0), Regs{title, Addr(kFeatured), sizeof kFeatured - 1});
   }
+  if (AllShowing(Ptr(menu + kMenuCategory))) {  // All's host page (Decorations) is titled All, the same way
+    static const char kAll[] = "All";
+    if (const uint64_t title = PageElement(menu, 0, 8); title && Ptr(title) == At(0x1a51310))
+      CallHookedAt(Ptr(Ptr(title) + 0xb0), Regs{title, Addr(kAll), sizeof kAll - 1});
+  }
   if (g_layout_log) LogBuilt(menu);
 
   const uint64_t help = Element(menu, kHelp), gear = Element(menu, kGear), close = Element(menu, kClose),
@@ -2930,6 +2999,8 @@ bool ParseItem(uint64_t item, uint64_t el, bool apply, bool all) {
 // newItems, newUnviewedItems, earlyAccess, limitedTime, recommended, locked. Last the cards are grouped per page and
 // the card to start on (+0x98) is set when nothing has set it.
 // shown is a small object of the store (store +0x150): +0x40 the category on screen, +8 its page kind.
+
+bool g_building_all = false;  // BuildDisplay is making All's list (StoreDisplaySource)
 
 constexpr uint64_t kListEarlyAccess = 0x1abe908, kListLimitedTime = 0x1abe910, kListNewUnviewed = 0x1abe918;
 constexpr uint64_t kListNewItems = 0x1abe920, kListLocked = 0x1abe928, kListRecommended = 0x1abe930;
@@ -3412,6 +3483,7 @@ void BuildDisplay(uint64_t cat, uint64_t shown, int32_t per_page) {
       else if (name == SlotId(kListRecommended)) use_recommended = true;
     }
   }
+  if (g_building_all) use_recommended = false;  // All: every card once, no recommended list of the host's
   if (use_recommended) {
     if (g_helpers_source) Recommend(cat + kCatRecommender, cat, recommended);
     else CallHooked(0x996e98, Regs{cat + kCatRecommender, cat, recommended.at()});
@@ -3614,6 +3686,7 @@ void LogMenu(const char* what, uint64_t menu) {
 
 void OpenHook(Hooked& h) {
   const uint64_t store = h.X(0);
+  g_all_on = false;  // the store opens on its own page, not All
   if (g_source) Open(store);
   else h.Original();
   LogStore("Open", store, 0);
@@ -4779,6 +4852,25 @@ bool Press(uint64_t store, int32_t id) {
     return true;
   }
 
+  // All: the host page (the fixed Decorations category) opened as the column's categories are, its list made from
+  // every category's cards (StoreDisplaySource). A press that opens another page ends All.
+  if (id == kIdAll && g_grid_menu == menu) {
+    const uint64_t host = Ptr(store + kStoreFixed + 16);
+    if (!host) return true;
+    Click();
+    g_all_on = true, g_all_host = host;
+    g_grid_sel = -1, g_glide_first = -1;
+    if (const uint64_t saved = Call0(0x8f245c, Regs{store})) Set<int32_t>(saved, 0);
+    Set<int32_t>(host + kCatFocus, -1);
+    if (g_log) Log("[store-src] Grid column: All (host %s)\n", CatName(host));
+    CallHooked(kGoToCategory, Regs{store, host});
+    return true;
+  }
+  if (g_all_on && (id == 2020 || (id >= 0xa954 && id <= 0xa956) || (id >= kIdGrid && id <= 0xa9bd) || id == kIdInvAll)) {
+    g_all_on = false;
+    if (g_log) Log("[store-src] Grid column: All ended by press %#x\n", id);
+  }
+
   // The inventory column's All row: the inventory's own page (store +0x210), opened as the column's categories are.
   if (id == kIdInvAll && g_grid_menu == menu && g_inv_all) {
     Click();
@@ -4790,17 +4882,21 @@ bool Press(uint64_t store, int32_t id) {
   // The sort and filter bar (GridBar): a chip, Clear or a sort changes the set, which is saved, and the category is
   // built again from its first card (as the game's filter tabs do it, below); the sort control opens or closes its
   // list, and the page is laid again.
-  if (g_grid_menu == menu && id >= kIdBarChip && id < kIdBarSortItem + kSortCount) {
+  if (g_grid_menu == menu && ((id >= kIdBarChip && id < kIdBarSortItem + kSortCount) ||
+                              (id >= kIdBarKind && id < kIdBarKind + 3))) {
     Click();
     int f = g_bar_filters, s = g_bar_sort;
     constexpr int kMoney = detail::kBarCash | detail::kBarDonuts;
+    const bool kind = id >= kIdBarKind && id < kIdBarKind + 3;
+    if (kind) f ^= detail::kBarCharacters << (id - kIdBarKind);
     if (id == kIdBarSort) {
       g_bar_open = !g_bar_open;
       g_grid_relay = true;
       if (g_log) Log("[store-src] Bar: sort list %s\n", g_bar_open ? "open" : "closed");
       return true;
     }
-    if (id >= kIdBarSortItem) s = id - kIdBarSortItem;
+    if (kind) {
+    } else if (id >= kIdBarSortItem) s = id - kIdBarSortItem;
     else if (id == kIdBarClear) f = 0;
     else if (id - kIdBarChip <= 3) f ^= 1 << (id - kIdBarChip);
     else if (id - kIdBarChip == 4) f &= ~kMoney;
@@ -5350,9 +5446,87 @@ void InstallCardHooks() {
   }
 }
 
+// ---- All and the kind chips (2026-12-08) -------------------------------------------------------------------------
+// A category keeps every card it can show in its card list (+0x0 / +0x8, made when the store loads); the display list
+// (+0x18) is the part shown, made by BuildDisplay each time the page is shown. Both All and the kind chips read the
+// card lists, so no category has to be opened first. An item is the thing a card sells (card +0x98; for types 3 to 5
+// a holder whose first word is the thing): the same item in two categories is two cards selling one thing.
+uint64_t CardItem(uint64_t card) {
+  if (!card) return 0;
+  const int32_t type = Get<int32_t>(card + card::kType);
+  uint64_t thing = Ptr(card + card::kThing);
+  if (type >= 3 && type <= 5 && thing) thing = Ptr(thing);
+  return thing;
+}
+
+// The categories All draws from, in this order: the three fixed ones (Characters, Buildings, Decorations), then the
+// store's list as the column shows it (without General Settings).
+std::vector<uint64_t> AllSources(uint64_t store) {
+  std::vector<uint64_t> cats;
+  for (int i = 0; i < 3; ++i)
+    if (const uint64_t c = Ptr(store + kStoreFixed + 8 * static_cast<uint64_t>(i))) cats.push_back(c);
+  const int32_t n = static_cast<int32_t>(Call0(0x8fd99c, Regs{store}));
+  for (int32_t i = 0; i < n && i < 200; ++i) {
+    const uint64_t c = Ptr(Ptr(store + kStoreCategories) + 8 * static_cast<uint64_t>(i));
+    if (!c || std::strcmp(CatName(c), "GlobalSettings_Category") == 0) continue;
+    if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c);
+  }
+  return cats;
+}
+
+// The kind sets: the items of the fixed categories' card lists.
+std::vector<uint64_t> g_kind_items[3];
+void KindsRefresh() {
+  const uint64_t store = Ptr(At(0x1ae47e0));
+  for (int k = 0; k < 3; ++k) {
+    g_kind_items[k].clear();
+    const uint64_t c = store ? Ptr(store + kStoreFixed + 8 * static_cast<uint64_t>(k)) : 0;
+    if (!c) continue;
+    for (uint64_t p = Ptr(c + kCatCards), e = Ptr(c + kCatCards + 8); p && p < e; p += 8)
+      if (const uint64_t item = CardItem(Ptr(p))) g_kind_items[k].push_back(item);
+    std::sort(g_kind_items[k].begin(), g_kind_items[k].end());
+  }
+  static int logged = 0;
+  if (g_log || logged++ < 2)
+    Log("[store-src] Kind chips: %s %zu items, %s %zu, %s %zu\n",
+        store && Ptr(store + kStoreFixed) ? CatName(Ptr(store + kStoreFixed)) : "-", g_kind_items[0].size(),
+        store && Ptr(store + kStoreFixed + 8) ? CatName(Ptr(store + kStoreFixed + 8)) : "-", g_kind_items[1].size(),
+        store && Ptr(store + kStoreFixed + 16) ? CatName(Ptr(store + kStoreFixed + 16)) : "-", g_kind_items[2].size());
+}
+int KindMask(uint64_t card) {
+  const uint64_t item = CardItem(card);
+  int mask = 0;
+  for (int k = 0; k < 3; ++k)
+    if (item && std::binary_search(g_kind_items[k].begin(), g_kind_items[k].end(), item)) mask |= 1 << k;
+  return mask;
+}
+
+// All's card list: every source's cards, the first card of each item (a card list's own order, sources in order).
+// Held in a game vector so the game's code can read it like a category's own list.
+void AllCards(uint64_t store, GameVec& out) {
+  std::vector<uint64_t> seen;
+  size_t total = 0;
+  const std::vector<uint64_t> cats = AllSources(store);
+  for (const uint64_t c : cats) {
+    for (uint64_t p = Ptr(c + kCatCards), e = Ptr(c + kCatCards + 8); p && p < e; p += 8) {
+      const uint64_t card = Ptr(p);
+      const uint64_t item = CardItem(card);
+      ++total;
+      if (!card || !item || std::find(seen.begin(), seen.end(), item) != seen.end()) continue;
+      seen.push_back(item);
+      out.Push(card);
+    }
+  }
+  Log("[store-src] All: %d cards from %zu categories (%zu listed, %zu repeats left out)\n", out.count(), cats.size(),
+      total, total - static_cast<size_t>(out.count()));
+}
+
 }  // namespace
 
 namespace detail {
+
+void StoreKindsRefresh() { KindsRefresh(); }
+int StoreKindMask(uint64_t card) { return KindMask(card); }
 
 // The sort and filter bar's set, for store.cpp's display builder hook (see g_bar).
 bool StoreBarOn() { return g_bar && GridPaneOn() && g_grid_mock; }
@@ -5409,8 +5583,26 @@ bool StoreDisplaySource(Hooked& h) {
   const uint64_t cat = h.X(0), shown = h.X(1);
   const int32_t per_page = static_cast<int32_t>(h.X(2));
   const DisplaySaved was = ForceDisplay(cat);
-  if (g_source) BuildDisplay(cat, shown, per_page);
-  else h.Original();
+  if (g_source && AllShowing(cat)) {
+    // All: the host's card list is swapped for every category's cards while its list is built, then put back (the
+    // display list keeps pointers to the cards, which stay owned by their own categories).
+    GameVec all;
+    AllCards(Ptr(At(0x1ae47e0)), all);
+    const uint64_t b = Ptr(cat + kCatCards), e = Ptr(cat + kCatCards + 8), c = Ptr(cat + kCatCards + 16);
+    Set<uint64_t>(cat + kCatCards, all.begin);
+    Set<uint64_t>(cat + kCatCards + 8, all.end);
+    Set<uint64_t>(cat + kCatCards + 16, all.cap);
+    g_building_all = true;
+    BuildDisplay(cat, shown, per_page);
+    g_building_all = false;
+    Set<uint64_t>(cat + kCatCards, b);
+    Set<uint64_t>(cat + kCatCards + 8, e);
+    Set<uint64_t>(cat + kCatCards + 16, c);
+  } else if (g_source) {
+    BuildDisplay(cat, shown, per_page);
+  } else {
+    h.Original();
+  }
   LogDisplay(cat, per_page);
   UnforceDisplay(cat, was);
   return true;

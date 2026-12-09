@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -168,6 +169,7 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
   if (n == 0) return;
   const int filters = detail::StoreBarFilters();
   const int sort = detail::StoreBarSort();
+  if (filters & detail::kBarKinds) detail::StoreKindsRefresh();
   const uint64_t player = (filters & detail::kBarAfford) ? Call(0x110e0f0, Regs{}).x0 : 0;
   const int64_t donuts_held = player ? Get<int32_t>(player + 0xc0) : 0, cash_held = player ? Get<int32_t>(player + 0xc4) : 0;
   struct Item { uint64_t key; std::string name; uint64_t card; int section; };
@@ -198,6 +200,10 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
     }
     if ((filters & detail::kBarCash) && donut) continue;
     if ((filters & detail::kBarDonuts) && !donut) continue;
+    if (filters & detail::kBarKinds) {  // in the game's own Characters / Buildings / Decorations of a chip that is on
+      const int want = (filters & detail::kBarKinds) / detail::kBarCharacters;
+      if (!(detail::StoreKindMask(card) & want)) continue;
+    }
     Item it{i, std::string(), card, front ? (limited ? 0 : is_new ? 1 : 2) : 0};
     if (sort == detail::kSortLow) it.key = BarPriceKey(card, 2);
     else if (sort == detail::kSortHigh) it.key = BarPriceKey(card, 1);
@@ -502,6 +508,95 @@ void StorePressHook(Hooked& h) {
       ran ? (exit_btn ? ", store left by its exit button" : ", NO exit button found") : "");
 }
 
+// Grid Type in the game's Options screen (2026-12-08, Nick's mockup: the gear's Options box gets a Grid Type row with
+// ON / OFF, so the store's General Settings category can go). Options is GameState_Options (vtable 0x19fd120) showing
+// menu 36 (eMenu_Options, optionsmenunamelist.txt): a fixed list of 97 elements, so a new row would mean new elements;
+// instead the Notifications row, which does nothing on the PC port (no notification service), becomes Grid Type:
+//  - its label: the text method 0x979360 (method 36; also reached by the thunk 0x9794ac) answers element 56 with
+//    UI_OptionsNotifications made words (0xe24a7c) and writes its length (0x14618b8) through x4. That answer becomes
+//    "Grid Type".
+//  - its ticks: 0x978a04(state, on) is the Notifications switch: it stores the setting and sets byte +0x170 of
+//    NotificationButton (element 63, menu method +0x40) to !on. The show method 0x9788f4 (method 3) calls it with the
+//    current setting; after it, +0x170 is set the same way from the town's Setting_EnforceGridType (1 = restricted,
+//    the store card's ON).
+//  - its press: the press method 0x978d3c (method 32; thunk 0x979198) takes the button id in w1; 0x8148 (its jump
+//    table's entry 1) is Notifications. That press queues MiscScripts:UnlockGridType, the script the store's Gridtype
+//    card runs (flip the variable, "restart the app" message, back to town), and leaves Options with the game's own
+//    back press (id 0x7e1, what method 39 0x9791a0 sends), as the store's sort button leaves the store.
+// ARC_OPTIONS_GRIDTYPE=0 keeps the game's Notifications row.
+namespace {
+
+constexpr uint32_t kOptionsNotifyButtonId = 0x8148;
+constexpr uint32_t kOptionsBackId = 0x7e1;
+
+bool OptionsGridOn() {
+  static const bool on = !SettingOff("ARC_OPTIONS_GRIDTYPE");
+  return on;
+}
+
+// The town's grid rule as the store card shows it: on unless the variable reads 0.
+bool GridTypeRestricted() { return GameVar("Setting_EnforceGridType", 1) != 0; }
+
+// Queue a game script by name with the script manager, as the game runs a script by name (0x1265884).
+bool QueueGameScript(const char* qualified, const char* bare) {
+  const uint64_t sm = Ptr(At(0x1adf7e8));
+  static char names[2][64];
+  std::snprintf(names[0], sizeof names[0], "%s", qualified);
+  std::snprintf(names[1], sizeof names[1], "%s", bare);
+  uint64_t script = 0;
+  for (auto& nm : names)
+    if ((script = Call(0x106def8, {Addr(nm)}).x0) != 0) break;
+  if (!sm || !script) return false;
+  static uint64_t vars[3];
+  vars[0] = vars[1] = vars[2] = 0;
+  Call(0xf76960, {Addr(vars), 0});
+  Call(0xf78110, {sm, script, 0, Addr(vars), 0, 1, 0, 0});
+  Call(0xf77088, {Addr(vars)});
+  return true;
+}
+
+void OptionsTextHook(Hooked& h) {
+  const uint64_t len_out = h.X(4);
+  h.Original();
+  if (!OptionsGridOn()) return;
+  static char key[] = "UI_OptionsNotifications";
+  static uint64_t notify_words = 0;
+  if (!notify_words) notify_words = Call(0xe24a7c, {Addr(key), 0}).x0;
+  if (!notify_words || h.X(0) != notify_words) return;
+  static char words[] = "Grid Type";
+  h.SetX(0, Addr(words));
+  if (len_out && Readable(len_out, 4)) Ref<int32_t>(len_out) = static_cast<int32_t>(sizeof words - 1);
+}
+
+void OptionsShowHook(Hooked& h) {
+  h.Original();
+  if (!OptionsGridOn()) return;
+  const uint64_t mgr = Ptr(At(detail::kMenuManager));
+  const uint64_t menu = mgr ? Ptr(mgr + 0x80 + 36 * 8) : 0;
+  const uint64_t get = menu ? Ptr(Ptr(menu) + 0x40) : 0;
+  const uint64_t button = get ? CallAt(get, Regs{menu, 0, 63}).x0 : 0;
+  const bool restricted = GridTypeRestricted();
+  if (button && Readable(button + 0x170, 1)) Ref<uint8_t>(button + 0x170) = restricted ? 0 : 1;
+  Log("[options] Notifications row shown as Grid Type: %s%s\n", restricted ? "ON" : "OFF",
+      button ? "" : " (NotificationButton not found; ticks left as the game set them)");
+}
+
+void OptionsPressHook(Hooked& h) {
+  if (!OptionsGridOn() || static_cast<uint32_t>(h.X(1)) != kOptionsNotifyButtonId) {
+    h.Original();
+    return;
+  }
+  const bool was = GridTypeRestricted();
+  const bool queued = QueueGameScript("MiscScripts:UnlockGridType", "UnlockGridType");
+  Log("[options] Grid Type pressed (was %s): %s\n", was ? "ON" : "OFF",
+      queued ? "queued UnlockGridType, Options left by its back press" : "UnlockGridType NOT found; nothing changed");
+  if (!queued) return;
+  h.SetX(1, kOptionsBackId);
+  h.Original();
+}
+
+}  // namespace
+
 // The store's own scroll (2026-11-30; CODE-MAP "Store on resize", MuMu notes). The store menu (CustomStoreMenus) keeps
 // its store object at +0x2e0; the store's current category is at store +0x1a8, its cards at category +0x18 / +0x20
 // (8-byte entries) and its focus index at category +0x98. Method 40 of the menu (0xc03590) returns the first visible
@@ -570,6 +665,11 @@ void InstallStore() {
   Hook(0x99d1b8, StoreBuildHook);
   Hook(0xc0146c, StoreMenuBuildHook);
   Hook(0x8f6374, StorePressHook);
+  Hook(0x979360, OptionsTextHook);   // Options: text by element (method 36)
+  Hook(0x9794ac, OptionsTextHook);   //   the same through its thunk (a direct branch to 0x979360)
+  Hook(0x9788f4, OptionsShowHook);   // Options: show (method 3)
+  Hook(0x978d3c, OptionsPressHook);  // Options: press (method 32)
+  Hook(0x979198, OptionsPressHook);  //   the same through its thunk (x0 - 0x30, a direct branch to 0x978d3c)
 }
 
 // Kwik-E-Mart without the wait (2026-11-30, Nick: "cut out all the logic of checking the store"). The store's

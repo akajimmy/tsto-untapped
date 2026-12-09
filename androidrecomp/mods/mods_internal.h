@@ -164,6 +164,15 @@ float WordsHeight(uint64_t e);  // the laid-out words' height, before any scale 
 // hook applies it). Filters are bits, kept as one set for the whole store and saved in settings.ini (StoreFilters,
 // StoreSort) by the F1 panel's writer.
 constexpr int kBarHideLocked = 1, kBarAfford = 2, kBarNew = 4, kBarLimited = 8, kBarCash = 16, kBarDonuts = 32;
+// The kind chips (Nick 2026-12-08: Characters / Buildings / Decorations as chips, not column rows): a card is kept when
+// it is in the game's own category of any chip that is on (store +0x1f8, +0x200, +0x208).
+constexpr int kBarCharacters = 64, kBarBuildings = 128, kBarDecorations = 256;
+constexpr int kBarKinds = kBarCharacters | kBarBuildings | kBarDecorations;
+constexpr int kBarFilterCount = 9;  // bits 0 .. 8
+// Which of the three fixed categories hold the card's item (bit 0 Characters, 1 Buildings, 2 Decorations), from their
+// card lists as read by the last StoreKindsRefresh (made once per list built).
+void StoreKindsRefresh();
+int StoreKindMask(uint64_t card);
 constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSortName = 4, kSortCashHour = 5,
               kSortXpHour = 6, kSortCount = 7;
 bool StoreBarOn();         // the bar is shown (the grid page with its own cards)

@@ -8,7 +8,7 @@
 #   app\                      everything else: the stable build with the Visual C++ runtime DLLs beside it, the
 #                             shipped game library, the content (core, dlc, audio, dexopt) in an empty state folder,
 #                             the init text, the Android certificate store, the mods overlay, play.ps1,
-#                             run-tsto.bat, profiles (Project Springfield only), settings.ini, the icon. Logs go here.
+#                             run-tsto.bat, profiles (Project Springfield only), settings-default.ini, the icon. Logs go here.
 # NOT copied, on purpose: anything personal or local. No login records, tokens, prefs, saves or logs from
 # work-springfield, no local server. The player signs in with their own email.
 # -BuildDir takes the game exe from another folder than stable (a test of a build not yet promoted).
@@ -58,7 +58,7 @@ if ((Get-FileHash "$BuildDir\arc_boot.exe").Hash -ne (Get-FileHash "$A\stable\ar
 Note ("  build: {0}" -f (Get-Content "$A\stable\BUILD.txt"))
 
 Note "2/6 scripts and settings"
-foreach ($f in "play.ps1", "run-tsto.bat", "settings.ini", "tsto.ico") { Copy-Item "$T\$f" "$A\" }
+foreach ($f in "play.ps1", "run-tsto.bat", "settings-default.ini", "tsto.ico") { Copy-Item "$T\$f" "$A\" }
 New-Item -ItemType Directory "$A\profiles" | Out-Null
 Copy-Item "$T\profiles\profiles.ps1", "$T\profiles\springfield.ini" "$A\profiles\"
 Set-Content -Path "$A\profiles\current.txt" -Value "springfield" -Encoding ascii

@@ -43,7 +43,11 @@ if ($envs.Contains("ARC_INIT_META") -and -not [IO.Path]::IsPathRooted($envs.ARC_
 }
 if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PROBE = "1"; $envs.ARC_TRACE_PLAYERID = "1" }
 # Port settings (2026-12-01): settings.ini beside this script, "Key = yes / no" lines, the same for every server
-# profile. A missing file or key leaves the port's own default.
+# profile. A missing key leaves the port's own default. settings.ini is the player's own and not in git: the first
+# start makes it from settings-default.ini.
+if (-not (Test-Path "$T\settings.ini") -and (Test-Path "$T\settings-default.ini")) {
+    Copy-Item "$T\settings-default.ini" "$T\settings.ini"
+}
 $settings = @{}
 if (Test-Path "$T\settings.ini") {
     foreach ($line in Get-Content "$T\settings.ini") {

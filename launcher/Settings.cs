@@ -117,6 +117,7 @@ class SettingsForm : Form
     }
 
     string SettingsPath { get { return Path.Combine(app, "settings.ini"); } }
+    string DefaultsPath { get { return Path.Combine(app, "settings-default.ini"); } }
 
     void ShowServerInfo()
     {
@@ -139,7 +140,7 @@ class SettingsForm : Form
         server.SelectedIndex = i >= 0 ? i : (ids.Count > 0 ? 0 : -1);
         server.Enabled = ids.Count > 1;
         ShowServerInfo();
-        var s = Port.ReadIni(SettingsPath);
+        var s = Port.ReadIni(File.Exists(SettingsPath) ? SettingsPath : DefaultsPath);
         string v;
         shrink.Checked = !(s.TryGetValue("ShrinkIndicatorsWithZoom", out v) && v.Equals("no", StringComparison.OrdinalIgnoreCase));
         int f = 2;
@@ -155,7 +156,9 @@ class SettingsForm : Form
         {
             if (server.SelectedIndex >= 0)
                 File.WriteAllText(Path.Combine(app, "profiles", "current.txt"), ids[server.SelectedIndex] + "\r\n");
-            var lines = File.Exists(SettingsPath) ? File.ReadAllLines(SettingsPath).ToList() : new List<string>();
+            // No settings.ini yet (nothing played so far): start from the shipped defaults, as play.ps1 does.
+            string from = File.Exists(SettingsPath) ? SettingsPath : DefaultsPath;
+            var lines = File.Exists(from) ? File.ReadAllLines(from).ToList() : new List<string>();
             // custom (the F1 panel's Customize, by icon group) is kept while the box stays ticked.
             bool custom = lines.Any(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s*ShrinkIndicatorsWithZoom\s*=\s*custom\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
             SetKey(lines, "ShrinkIndicatorsWithZoom", shrink.Checked ? (custom ? "custom" : "yes") : "no");

@@ -1368,6 +1368,25 @@ void GridPanel(uint64_t menu) {
   for (int i : {24, 35, 38, 41, 44}) move(i, dr, dt);
   for (int i : {46, 48, 49, 50, 52, 53, 54, 55, 64}) follow(i, dl, dt);
   move(122, dr, dt);
+  // The buttons under the store (Nick 2026-12-08): the Store button (group 114, the HUD's build button) is hidden,
+  // it does nothing with the store open; Inventory (group 106, button 112) goes first, its left edge on the frame's
+  // left edge (piece 4), and Character Sets (group 98, button 104) after it, the game's own spacing between the two
+  // (156 at 2560x1440: 104 at x 11, 112 at x 167). The groups sit at 0,0 on the root, so their buttons' x are the
+  // root's.
+  {
+    const uint64_t cs = PageElement(menu, 0, 98), inv = PageElement(menu, 0, 106), corner = PageElement(menu, 0, 4);
+    const uint64_t cs_b = PageElement(menu, 0, 104), inv_b = PageElement(menu, 0, 112);
+    if (const uint64_t store_b = PageElement(menu, 0, 114)) Hide(store_b);
+    if (cs && inv && corner && cs_b && inv_b) {
+      const int32_t left = ElementX(corner), cs_x = ElementX(cs_b), inv_x = ElementX(inv_b);
+      const int32_t step = std::abs(inv_x - cs_x);
+      CallHooked(kMoveBy, Regs{inv}.S(0, static_cast<float>(left - inv_x)).S(1, 0.0f).S(2, 0.0f));
+      CallHooked(kMoveBy, Regs{cs}.S(0, static_cast<float>(left + step - cs_x)).S(1, 0.0f).S(2, 0.0f));
+      if (g_log)
+        Log("[store-src] Grid buttons: store hidden, inventory %d -> %d, character sets %d -> %d (frame left %d)\n", inv_x,
+            ElementX(inv) + ElementX(inv_b), cs_x, ElementX(cs) + ElementX(cs_b), left);
+    }
+  }
   if (g_log)
     Log("[store-src] Grid panel: screen %.0fx%.0f, edges moved left %d right %d top %d bottom %d\n", sw, sh, dl, dr, dt, db);
   if (g_log)
@@ -2370,6 +2389,34 @@ void GridCards(uint64_t menu, uint64_t arg) {
   }
 
   for (const uint64_t t : late_touch) AddToRoot(menu, t);
+  // The gear on a category page (Nick 2026-12-08: the gear and the camera on every page; store.cpp StoreMenuBuildHook
+  // shows the button). Its pictures (AboutButtonBase 36 and Highlight 37) are elements the page's provider fills,
+  // and off the front page it leaves them empty; the button (AboutButton 38, a touch area) draws its idle and held
+  // pictures from +0x138 and +0x140. Here both are the cog file the gear shows (ico_cog.rgb, 36 x 38), made as the
+  // column's pictures are, in the layout's colours for 36 and 37, where 36 sits.
+  // Off unless ARC_STORE_GEAR_COG=1: the gear turned out to be drawn under the camera, not missing (store.cpp moves it).
+  if (mock && !FrontPage(Ptr(menu + kMenuCategory)) && SettingIs("ARC_STORE_GEAR_COG", '1')) {
+    const uint64_t base = PageElement(menu, 0, 36), gear = PageElement(menu, 0, 38);
+    if (base && gear) {
+      static const char kCog[] = "ICO_Cog.rgb";
+      const uint32_t colours[2] = {Get<uint32_t>(Ptr(At(0x1abcf88))), Get<uint32_t>(Ptr(At(0x1abeb10)))};
+      int made = 0;
+      for (int k = 0; k < 2; ++k) {
+        const uint64_t pic = CallHooked(0x127f050, Regs{menu, Ptr(menu + kMenuBlock), Ptr(menu + 0x38), Addr(kCog), 0, 0, 0, 0}
+                                                     .S(0, 0.0f).S(1, 0.0f)).x0;
+        if (!pic) continue;
+        CallHookedAt(Ptr(Ptr(pic) + 0x80), Regs{pic, colours[k]});
+        CallHooked(kSetPosition, Regs{pic}.S(0, Get<float>(base + 0x14)).S(1, Get<float>(base + 0x24)).S(2, 0.0f));
+        // in the tree under the button (its position is the button's own frame, as 36's), the held one hidden until
+        // the button shows it
+        CallHookedAt(Ptr(Ptr(gear) + 0xb0), Regs{gear, pic});
+        if (k) CallHooked(kSetVisible, Regs{pic, 0});
+        Set<uint64_t>(gear + (k ? 0x140 : 0x138), pic);
+        ++made;
+      }
+      if (g_log) Log("[store-src] Grid gear: %d cog pictures on the gear at %.0f,%.0f\n", made, Get<float>(base + 0x14), Get<float>(base + 0x24));
+    }
+  }
   // The bar runs to the panel's right edge, over the pane too (Nick 2026-12-08: the count and the sort ran into the pane).
   if (bar_on)
     GridBar(menu, arg, static_cast<float>(ElementX(area) + column_w), static_cast<float>(ElementX(area) + width), y, bar_h,
@@ -5662,6 +5709,7 @@ void PictureNameHook(Hooked& h) {
 int StoreGridCols() { return GridOn() ? g_grid_cols : 0; }
 int StoreGridRows() { return GridOn() ? g_grid_rows : 0; }
 bool StoreGridFeatured() { return GridOn() && g_grid_panel && g_grid_featured && g_glue_source; }
+bool StoreGridFramed() { return GridOn() && g_grid_panel; }
 // Featured's rows (FeaturedRows): the first card of the row `delta` rows on from the one the page starts at, held so
 // the last page is full of rows; -1 when the page is not Featured with its groups.
 int32_t StoreGridFeaturedStep(uint64_t menu, int32_t cur, int32_t delta) {

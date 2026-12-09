@@ -424,11 +424,33 @@ void StoreMenuBuildHook(Hooked& h) {
   const uint64_t menu = h.X(0);
   detail::StoreBuildSource(h);  // the build from source (store_src.cpp), or the game's own with ARC_SRC_STORE=0
   g_sort_button = 0;
-  static const bool on = !SettingOff("ARC_STORE_SORT_BUTTON");
-  if (!on) return;
   const uint64_t cam = StoreElement(menu, 41), gear = StoreElement(menu, 38), btn = StoreElement(menu, 44),
                  campic = StoreElement(menu, 39), pic = StoreElement(menu, 42), pic_hl = StoreElement(menu, 43);
   if (!cam || !gear || !btn || !campic || !pic || !pic_hl) return;
+  // The new store (Nick 2026-12-08: the gear and the camera "should persist through the whole store experience"; the
+  // sort button "can be removed, it is now redundant with the new top bar"): on every page in its frame the gear
+  // (AboutButton 38) and the camera (ReplayVideoButton 41) are shown as on the front page, and the X (CloseButton 44,
+  // in the gear's spot) is hidden as it is there. Leaving the store is the back arrow or Esc, as from Featured.
+  // ARC_STORE_HEADER_ICONS=0 leaves the game's choice.
+  if (detail::StoreGridFramed()) {
+    static const bool icons = !SettingOff("ARC_STORE_HEADER_ICONS");
+    if (icons) {
+      const bool changed = !Ref<uint8_t>(cam + 0xd1) || !Ref<uint8_t>(gear + 0xd1) || Ref<uint8_t>(btn + 0xd1);
+      // The layout puts the gear almost under the camera (x 1781 and 1796, run store-header-icons); the build moves
+      // the shown one of gear and X to the top-right spot. On a page that showed the X, the gear takes its spot.
+      if (changed && Ref<uint8_t>(btn + 0xd1)) {
+        Ref<float>(gear + 0x14) = Ref<float>(btn + 0x14);
+        Ref<float>(gear + 0x24) = Ref<float>(btn + 0x24);
+      }
+      for (const uint64_t e : {cam, gear}) Ref<uint8_t>(e + 0xcd) = 1, Ref<uint8_t>(e + 0xd1) = 1;
+      Ref<uint8_t>(btn + 0xcd) = 0, Ref<uint8_t>(btn + 0xd1) = 0;
+      static int logged = 0;
+      if (changed && logged++ < 6) Log("[store] header: gear and camera shown, X hidden (a category page)\n");
+    }
+    return;  // no sort button in the new store
+  }
+  static const bool on = !SettingOff("ARC_STORE_SORT_BUTTON");
+  if (!on) return;
   if (!Ref<uint8_t>(cam + 0xd1) || Ref<uint8_t>(btn + 0xd1)) return;
   const uint64_t mgr = Ptr(At(detail::kMenuManager));
   if (!mgr) return;

@@ -1572,6 +1572,25 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     if (g_log) Log("[store-src] Bar chip: %s %s at %.0f,%.0f %.0fx%.0f, id %#x\n", s, on ? "on" : "off", x, cy, w, ch, id);
     x += w + gap;
   };
+  // A chip showing the game's currency picture in place of its word (Nick 2026-12-08: "use donut and cash icons
+  // instead of text on filter chips"): the menu atlas's sprite by name (0x127eb54, as the pane's earnings line),
+  // 0.7 of the chip's height, drawn from its top-left corner. Falls back to the word if the sprite is not made.
+  const auto icon_chip = [&](const char* s, const char* sprite, bool on, int32_t id) {
+    const uint64_t g = CallHooked(0x127eb54, Regs{menu, Addr(sprite), 0}).x0;
+    const float gw = g ? static_cast<float>(ElementW(g)) : 0.0f, gh = g ? static_cast<float>(ElementH(g)) : 0.0f;
+    if (gw <= 0.0f || gh <= 0.0f) return chip(s, on, id);
+    const float gs = std::round(ch * 0.7f) / gh, iw = std::round(gw * gs);
+    const float w = iw + 2.0f * pad + 2.0f * std::round(3.0f * k);  // (a little wider than the picture: the mockup's 28 px)
+    if (on) pill(0xffd640ffu, false, x, cy, w, ch);
+    else pill(0x555555ffu, true, x, cy, w, ch);
+    CallHooked(0x13fb5b4, Regs{g}.S(0, gs).S(1, gs));
+    CallHooked(kSetPosition, Regs{g}.S(0, std::round(x + (w - iw) * 0.5f)).S(1, std::round(cy + (ch - gh * gs) * 0.5f)).S(2, 0.0f));
+    AddToRoot(menu, g);
+    ++pictures;
+    touch(id, x, cy, w, ch);
+    if (g_log) Log("[store-src] Bar chip: %s (picture %s) %s at %.0f,%.0f %.0fx%.0f, id %#x\n", s, sprite, on ? "on" : "off", x, cy, w, ch, id);
+    x += w + gap;
+  };
   const int f = g_bar_filters;
   chip("Hide locked", f & detail::kBarHideLocked, kIdBarChip + 0);
   chip("Can afford", f & detail::kBarAfford, kIdBarChip + 1);
@@ -1584,8 +1603,8 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
     x += px + std::round(2.0f * k) + gap;
   }
   chip("Any", !(f & (detail::kBarCash | detail::kBarDonuts)), kIdBarChip + 4);
-  chip("Cash", f & detail::kBarCash, kIdBarChip + 5);
-  chip("Donuts", f & detail::kBarDonuts, kIdBarChip + 6);
+  icon_chip("Cash", "ICO_GENR_Money_XS", f & detail::kBarCash, kIdBarChip + 5);
+  icon_chip("Donuts", "ICO_GENR_Donut_XS", f & detail::kBarDonuts, kIdBarChip + 6);
   {  // the separator again, then the kind chips (toggles; with more than one on, a card in either is kept)
     x += std::round(2.0f * k);
     const float sh = std::round(18.0f * k);
@@ -1613,7 +1632,8 @@ void GridBar(uint64_t menu, uint64_t arg, float x0, float x1, float y, float h, 
   if (count == 0 && f) {
     const Words a = words("Nothing matches these filters.", 0xeeeeeeffu, true, 16.0f);
     const Words b = words("Clear a filter or pick another category.", 0x9a9a9affu, false);
-    const float mid = (x0 + x1) * 0.5f, ty = y + h + std::round(120.0f * k);
+    // centred over the rows: the bar now also spans the pane (the 0.22 of the panel's width, 1200 k)
+    const float mid = (x0 + x1 - std::round(1200.0f * k * 0.22f)) * 0.5f, ty = y + h + std::round(120.0f * k);
     place(a, mid - a.w * 0.5f, ty, a.h);
     place(b, mid - b.w * 0.5f, ty + a.h + std::round(4.0f * k), b.h);
   }
@@ -1884,13 +1904,14 @@ void GridCards(uint64_t menu, uint64_t arg) {
       for (int32_t i = 0; i < column_n; ++i)
         file_row(i + 1, kInvIcons[i], static_cast<uint32_t>(0xa954 + i), title_of(column_cat(i)), kInvSizes[i][0], kInvSizes[i][1]);
     } else if (lead) {
-      // The Featured row: the game's store icon (the file the store's own bottom button uses). On a category page it
-      // carries the back arrow's id (2020): the game's own way back to the front page. On Featured itself it takes no
-      // press.
-      // All above it takes kIdAll (none while All is showing).
+      // The Featured row: on a category page it carries the back arrow's id (2020): the game's own way back to the
+      // front page. On Featured itself it takes no press. All above it takes kIdAll (none while All is showing).
+      // Icons (Nick 2026-12-08, from docs\mockups\all-icon-options.png): All has the game's store icon (the file the
+      // store's own bottom button uses), Featured the Characters category's family picture.
       static const std::string kAllName = "All", kFeaturedName = "Featured";
-      file_row(0, "ICO_STOR_CharacterSets_SM.rgb", AllShowing(current) ? 0u : static_cast<uint32_t>(kIdAll), kAllName, 104, 96);
-      file_row(1, "ICO_STOR_Store_SM.rgb", FrontPage(current) ? 0u : 2020u, kFeaturedName, 104, 96);
+      // (sizes: the .rgb headers, width and height as 16-bit words at bytes 4 and 6)
+      file_row(0, "ICO_STOR_Store_SM.rgb", AllShowing(current) ? 0u : static_cast<uint32_t>(kIdAll), kAllName, 104, 96);
+      file_row(1, "ICO_STOR_Characters.rgb", FrontPage(current) ? 0u : 2020u, kFeaturedName, 124, 154);
     }
     if (base_n) {
       // Characters, Buildings, Decorations: the icons and titles mainstoremenu.xml gives the three categories, the
@@ -2184,9 +2205,10 @@ void GridCards(uint64_t menu, uint64_t arg) {
     g_grid_strip_w = mw * static_cast<float>(cols);
     g_grid_pane_built = false;
     if (built > 0) {
-      const uint64_t e = one(sel - first, per_page, pane_w, static_cast<float>(height), true);
+      // Under the bar (Nick 2026-12-08: the bar runs across the rows and the pane, the pane's top moves down by it).
+      const uint64_t e = one(sel - first, per_page, pane_w, rows_h, true);
       if (e) {
-        CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + width) - pane_w).S(1, y).S(2, 0.0f));
+        CallHooked(kSetPosition, Regs{e}.S(0, static_cast<float>(ElementX(area) + width) - pane_w).S(1, ry).S(2, 0.0f));
         AddToRoot(menu, e);
         g_grid_pane_built = true;
         pane_scale = 1.0f;
@@ -2348,9 +2370,9 @@ void GridCards(uint64_t menu, uint64_t arg) {
   }
 
   for (const uint64_t t : late_touch) AddToRoot(menu, t);
+  // The bar runs to the panel's right edge, over the pane too (Nick 2026-12-08: the count and the sort ran into the pane).
   if (bar_on)
-    GridBar(menu, arg, static_cast<float>(ElementX(area) + column_w),
-            static_cast<float>(ElementX(area) + width) - std::round(static_cast<float>(width) * 0.22f) - 4.0f, y, bar_h,
+    GridBar(menu, arg, static_cast<float>(ElementX(area) + column_w), static_cast<float>(ElementX(area) + width), y, bar_h,
             count, bar_k);
   Hide(PageElement(menu, 0, 0x1d));  // the two scroll arrows: they scroll the list, which is not shown
   Hide(PageElement(menu, 0, 0x18));

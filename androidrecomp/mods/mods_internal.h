@@ -95,6 +95,7 @@ int StoreGridCols();
 int StoreGridRows();
 bool StoreGridFeatured();  // the front page is laid out as a grid page (Featured)
 bool StoreGridFramed();    // the page being built is a grid page in the new store's own frame
+bool KwikPopupHidden();    // store.cpp: a popup opened now is one the Kwik-E-Mart wait cut hides (no warning sound)
 bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again (a card was selected)
 // store_src.cpp, once a frame: a drag of the rows held at the list's ends; on release, rows to step (+1 later cards,
 // -1 earlier, 0 none; the rows glide back to rest when the drag was short).

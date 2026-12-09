@@ -701,11 +701,15 @@ void InstallStore() {
 // later. The failure routine is called at once (reason "Timeout", the game's own string at 0x3aabb1); it sets
 // failed (+0xab) and clears waiting (+0xac) and the game goes on as after the timeout. ARC_STORE_WAIT=1 keeps the
 // wait.
+// While the cut below runs, the error popup it causes is opened and answered in the same call.
+bool g_kwik_cutting = false;
 bool KwikWaitFrame() {
   static const bool keep_wait = SettingIs("ARC_STORE_WAIT", '1');
   if (keep_wait) return true;
   const uint64_t ctrl = Ptr(At(0x1adf388));
   if (!ctrl || !Readable(ctrl + 0xab, 2) || !Ref<uint8_t>(ctrl + 0xac) || Ref<uint8_t>(ctrl + 0xab)) return true;
+  g_kwik_cutting = true;
+  struct Clear { ~Clear() { g_kwik_cutting = false; } } clear;
   Result fc = Call(0xd8efa8, {ctrl, At(0x3aabb1)});  // "Timeout"
   Log("[store] Kwik-E-Mart catalogue wait cut: failure path 0xd8efa8 called: %s\n", fc.ok ? "done" : "FAILED");
   // The failure path opens "D'oh! A connection problem occurred." (0xd900b0); its OK callback 0xd963f8 closes that
@@ -716,6 +720,18 @@ bool KwikWaitFrame() {
     Log("[store] connection-error popup answered with its OK callback 0xd963f8: %s\n", fc.ok ? "done" : "FAILED");
   }
   return fc.ok;
+}
+
+// The popups the cut above hides (Nick 2026-12-08: the warning sound on Currency, the Inventory button and the
+// Scratch-R; he chose "only hidden popups"): the "Retrieving items" wait popup, opened while the controller is
+// waiting (+0xac) and has not failed (+0xab), and the connection-error popup, opened inside the cut. Never with
+// ARC_STORE_WAIT=1, where both are left on screen.
+bool KwikPopupHidden() {
+  static const bool keep_wait = SettingIs("ARC_STORE_WAIT", '1');
+  if (keep_wait) return false;
+  if (g_kwik_cutting) return true;
+  const uint64_t ctrl = Ptr(At(0x1adf388));
+  return ctrl && Readable(ctrl + 0xab, 2) && Ref<uint8_t>(ctrl + 0xac) && !Ref<uint8_t>(ctrl + 0xab);
 }
 
 // The store open (menu 91, CustomStoreMenus): wheel notches scroll its cards with the store's own routine (StoreShow),

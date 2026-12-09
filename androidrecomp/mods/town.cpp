@@ -117,11 +117,30 @@ void CharacterPanelHook(Hooked& h) {
   if (said++ < 20) Log("[joblist] character panel with no job to show: list scroll %.0f,%.0f -> %.0f,0\n", sx, sy, sx);
 }
 
+// The warning sound (2026-12-08, Nick: "when i hit the inventory button it works just fine but i hear the error
+// noise"). 0x724abc plays the sound named uiwarning (the sound table 0x10a1420 maps it to 03_warning_open.wav), the
+// same way 0x72497c plays uibutton: look the name up in the sound set and hand it to 0x7263b0. Its direct callers:
+// 0xbbff14 (the need-more-money popup), 0x82a100 (group storage ungroup confirmation), 0x8b12d4, 0x88d764 and
+// 0x9d0b60 (a Get More button, through a vtable). Each call is logged with its caller.
+// Not played for the popups the port hides (Nick 2026-12-08, "only hidden popups"): the Kwik-E-Mart wait and
+// connection-error popups (store.cpp KwikPopupHidden); every popup that is seen keeps its sound.
+// ARC_WARNING_SOUND=0 skips it everywhere, =1 plays it everywhere.
+void WarningSoundHook(Hooked& h) {
+  const uint64_t from = h.X(30) - Base();
+  static const bool off = SettingOff("ARC_WARNING_SOUND"), on = SettingIs("ARC_WARNING_SOUND", '1');
+  const bool skip = off || (!on && detail::KwikPopupHidden());
+  static int said = 0;
+  if (said++ < 200)
+    Log("[sound] uiwarning from %#llx%s\n", static_cast<unsigned long long>(from), off ? " (not played: switched off)" : skip ? " (not played: a hidden popup)" : "");
+  if (!skip) h.Original();
+}
+
 }  // namespace
 
 namespace detail {
 
 void InstallTown() {
+  Hook(0x724abc, WarningSoundHook);
   Hook(0x805a04, BuildingStateUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
   Hook(0x891a10, CharacterPanelHook);

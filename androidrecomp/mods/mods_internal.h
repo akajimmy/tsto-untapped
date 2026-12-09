@@ -164,7 +164,8 @@ float WordsHeight(uint64_t e);  // the laid-out words' height, before any scale 
 // hook applies it). Filters are bits, kept as one set for the whole store and saved in settings.ini (StoreFilters,
 // StoreSort) by the F1 panel's writer.
 constexpr int kBarHideLocked = 1, kBarAfford = 2, kBarNew = 4, kBarLimited = 8, kBarCash = 16, kBarDonuts = 32;
-constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSortName = 4;
+constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSortName = 4, kSortCashHour = 5,
+              kSortXpHour = 6, kSortCount = 7;
 bool StoreBarOn();         // the bar is shown (the grid page with its own cards)
 bool StoreInventoryCat(uint64_t cat);  // an inventory page's category (Inventory, Inventory_Characters, ...)
 double StoreGameVar(const char* name);  // store.cpp: a game script variable (0 when never set or not readable yet)
@@ -173,6 +174,12 @@ int StoreBarSort();
 bool StoreBarTakeReset();  // a chip was pressed since the last build: the list starts at its first card (once)
 std::string StoreCardName(uint64_t card);
 bool StoreCardLocked(uint64_t card);
+// The card's price tab shows an amount (cash, donuts, another currency); false for "Go to", "View", "Use", "Free".
+bool StoreCardShowsAmount(uint64_t card);
+// Featured with its group headings: the first card of the row delta rows on from card cur's (-1: not that page).
+int32_t StoreGridFeaturedStep(uint64_t menu, int32_t cur, int32_t delta);
+// A building's cash and XP per hour from its job (false: it earns nothing, or is not a building).
+bool StoreCardEarnings(uint64_t card, double* cash_hour, double* xp_hour);
 // A quest's or job's "Go to" opened a category at a card (store.cpp's display builder hook, explicit target): the
 // grid page selects that card, so the detail pane shows it (store_src.cpp). index = place in the display list.
 void StoreGridSelect(uint64_t cat, int32_t index);

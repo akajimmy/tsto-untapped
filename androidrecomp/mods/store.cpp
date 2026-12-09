@@ -129,16 +129,48 @@ double GameVar(const char* name, double fallback) {
 //   (both on: either); Cash keeps cards with no donut price, Donuts those with one.
 //   sorts: store order; price low to high and high to low (SortKey's cheap and expensive keys: locked cards after
 //   the rest, by level then quest); newest first (new, then limited time, then the rest, each in store order); name.
-//   The front page (Featured) is filtered, never sorted.
+//   Price sorts (Nick 2026-12-08, from his Featured page: "Go to" and mystery boxes first, then 15,000 cash, 50
+//   donuts, 21,500 cash): cards without an amount ("Go to", "View", "Use") first in store order, then cash, then
+//   donuts (high to low: donuts, then cash), then other currencies, and locked cards last (by level, then quest).
+//   The front page (Featured) is sorted too, within its groups (Nick: "featured is supposed to have groups. if groups
+//   are present it should be sorted within the group"; mockup C's sections): limited time, then new, then the rest
+//   (recommended). Store order keeps the game's own order (on Featured, within the groups: store_src.cpp draws a
+//   heading over each group and starts it on a new row).
+uint64_t BarPriceKey(uint64_t card, int mode) {
+  const uint64_t base = SortKey(card, mode);
+  const uint64_t g = base >> 48, v = base & 0xffffffffffffull;
+  uint64_t group, value = v;
+  if (detail::StoreCardLocked(card)) group = g == 3 ? 6 : 5;  // level-locked, then quest-locked (or unknown)
+  else if (!detail::StoreCardShowsAmount(card)) group = 0, value = 0;
+  else if (g >= 2) group = 4;  // a requirement not met, though the card does not show it as locked
+  else {
+    const uint64_t cost = Call(0x94c6f8, Regs{card}).x0;
+    const bool other = cost && Get<int32_t>(cost + 8) <= 0 && Get<int32_t>(cost + 0xc) <= 0 && Get<int32_t>(cost + 0x10);
+    group = other ? 3 : 1 + g;  // g: cash / donuts in SortKey's order for this mode
+  }
+  return (group << 48) | value;
+}
+
+// Cash per hour and XP per hour (Nick 2026-12-08): the same "Go to" / "View" first and locked last as the price
+// sorts; between them the buildings that earn, the most per hour first, then the cards that earn nothing (store order).
+uint64_t BarEarningsKey(uint64_t card, bool xp) {
+  if (detail::StoreCardLocked(card)) return (3ull << 48) | (BarPriceKey(card, 2) & 0xffffffffffffull);
+  if (!detail::StoreCardShowsAmount(card)) return 0;
+  double cash = 0, xph = 0;
+  if (!detail::StoreCardEarnings(card, &cash, &xph) || (xp ? xph : cash) <= 0) return 2ull << 48;
+  const uint64_t v = static_cast<uint64_t>((xp ? xph : cash) * 100.0 + 0.5);
+  return (1ull << 48) | (0xffffffffffffull - std::min<uint64_t>(v, 0xffffffffffffull));
+}
+
 void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
   const uint64_t b = Ptr(cat + 0x18), e = Ptr(cat + 0x20);
   const size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
   if (n == 0) return;
   const int filters = detail::StoreBarFilters();
-  const int sort = front ? detail::kSortStore : detail::StoreBarSort();
+  const int sort = detail::StoreBarSort();
   const uint64_t player = (filters & detail::kBarAfford) ? Call(0x110e0f0, Regs{}).x0 : 0;
   const int64_t donuts_held = player ? Get<int32_t>(player + 0xc0) : 0, cash_held = player ? Get<int32_t>(player + 0xc4) : 0;
-  struct Item { uint64_t key; std::string name; uint64_t card; };
+  struct Item { uint64_t key; std::string name; uint64_t card; int section; };
   std::vector<Item> kept;
   kept.reserve(n);
   for (size_t i = 0; i < n; ++i) {
@@ -166,9 +198,11 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
     }
     if ((filters & detail::kBarCash) && donut) continue;
     if ((filters & detail::kBarDonuts) && !donut) continue;
-    Item it{i, std::string(), card};
-    if (sort == detail::kSortLow) it.key = SortKey(card, 2);
-    else if (sort == detail::kSortHigh) it.key = SortKey(card, 1);
+    Item it{i, std::string(), card, front ? (limited ? 0 : is_new ? 1 : 2) : 0};
+    if (sort == detail::kSortLow) it.key = BarPriceKey(card, 2);
+    else if (sort == detail::kSortHigh) it.key = BarPriceKey(card, 1);
+    else if (sort == detail::kSortCashHour || sort == detail::kSortXpHour)
+      it.key = BarEarningsKey(card, sort == detail::kSortXpHour);
     else if (sort == detail::kSortNewest) it.key = (static_cast<uint64_t>(is_new ? 0 : limited ? 1 : 2) << 48) | i;
     else if (sort == detail::kSortName) {
       it.name = detail::StoreCardName(card);
@@ -177,9 +211,18 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
     kept.push_back(std::move(it));
   }
   if (sort == detail::kSortName)
-    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) { return x.name < y.name; });
-  else if (sort != detail::kSortStore)
-    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) { return x.key < y.key; });
+    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) {
+      return x.section != y.section ? x.section < y.section : x.name < y.name;
+    });
+  else if (sort != detail::kSortStore || front)  // (Featured in store order: its groups, the game's order in each)
+    std::stable_sort(kept.begin(), kept.end(), [](const Item& x, const Item& y) {
+      return x.section != y.section ? x.section < y.section : x.key < y.key;
+    });
+  if (trace)
+    for (size_t i = 0; i < kept.size() && i < 60; ++i)
+      Log("[store] bar order %zu: section %d group %llu value %llu %s\n", i, kept[i].section,
+          static_cast<unsigned long long>(kept[i].key >> 48),
+          static_cast<unsigned long long>(kept[i].key & 0xffffffffffffull), detail::StoreCardName(kept[i].card).c_str());
   for (size_t i = 0; i < kept.size(); ++i) Ref<uint64_t>(b + i * 8) = kept[i].card;
   Ref<uint64_t>(cat + 0x20) = b + kept.size() * 8;
   static int last_filters = -1, last_sort = -1;
@@ -490,6 +533,11 @@ bool StoreShow(uint64_t menu, int delta, bool* moved) {
     const long last = cards > per_page ? (cards - per_page + grid_cols - 1) / grid_cols * grid_cols : 0;
     want = cur / grid_cols * grid_cols + delta * grid_cols;
     if (want > last) want = last;
+    // Featured with its group headings: each group starts a new row, so a row is not every grid_cols-th card.
+    if (front) {
+      const int32_t step = detail::StoreGridFeaturedStep(menu, static_cast<int32_t>(cur), delta);
+      if (step >= 0) want = step;
+    }
   }
   if (want < 0) want = 0;
   if (delta != 0 && want == cur) return true;  // already at that end

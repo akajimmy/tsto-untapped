@@ -112,3 +112,24 @@ view.ini
 docs/mockups/store-data.js
 docs/mockups/icons/
 docs/mockups/pictures/
+
+# State folders of the server profiles: login, prefs and saves. Personal, never committed.
+work-*/
+# Towns, device copies and other backups
+backups/
+_town-from-*/
+# Copied from a device or the game, or fetched from a server
+cacerts-android/
+reference/mumu/
+reference/port/
+springfield-config/gameplayconfig.*
+# Keys and certificates, whatever folder they are in
+*.pem
+*.key
+*.p12
+tlstest/
+# Python environments, builds, screenshots and tool caches
+.venv-*/
+build-*/
+shots/
+tools/re_cache.json

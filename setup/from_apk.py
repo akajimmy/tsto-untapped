@@ -1,10 +1,12 @@
 """from_apk.py APK [--root DIR] [--content FOLDER] [--lift DIR] -- everything the port takes out of the player's own APK.
 
 Checks that the APK holds the one game build the port is made for (SHA-256 of its libscorpio.so), then writes into
-DIR (default: this repository's folder):
+DIR (default: this repository's folder). That build is EA's last version, 4.69.5. Two APKs have it: Project
+Springfield's, which calls itself 4.70.5, and EA's own, taken only with --vanilla (for the local server; see vanilla()).
 
     lib-shipped\\arm64-v8a\\       the three libraries the game loads
-    work\\lib\\arm64-v8a\\         the libraries the lifter reads
+    work\\lib\\arm64-v8a\\         the libraries the lifter reads; libopenal.so in openal\\ below it, because the port loads
+                                 any library it finds beside the game's and has its own sound instead of that one
     work\\assets\\                 core, audio and dexopt, the content the APK carries
     work-springfield\\init-meta.txt  the settings Android hands the game (the manifest's meta-data)
     tsto.ico                     the window icon, from the APK's launcher icon
@@ -29,15 +31,18 @@ import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The library the hooks and mods belong to (androidrecomp\mods\mods.cpp KnownLibrary): Tapped Out 4.70.5, arm64.
+# The library the hooks and mods belong to (androidrecomp\mods\mods.cpp KnownLibrary), arm64.
 LIBRARY = "libscorpio.so"
-LIBRARY_SHA256 = "162772cd6ec9d6e9ac1bc55995c357888d918d21e80541b0ecde470b4132cf64"
+LIBRARY_SHA256 = "162772cd6ec9d6e9ac1bc55995c357888d918d21e80541b0ecde470b4132cf64"  # Project Springfield's APK
+EA_SHA256 = "8137faf7a4349043e6e0b0516249c673eb402cf96012c87d805c969cdccae3c2"       # EA's APK, 4.69.5
+LOCAL_SHA256 = "ae7c33fa363f0ca4fa85fd6cc60560f2b1a46386dce2492d3fa8a0da713c648e"    # what vanilla() makes of it
+EA_CONTENT = b"http://oct2018-4-35-0-uam5h44a.tstodlc.eamobile.com/netstorage/gameasset/direct/simpsons/"
+LOCAL_CONTENT = b"http://127.0.0.1:".ljust(73, b"0") + b"9000/gameassets/"
 LIB_DIR = "lib/arm64-v8a/"
 SHIPPED = (LIBRARY, "libNimble.so", "libc++_shared.so")
 LIFTED = SHIPPED + ("libopenal.so",)
 CONTENT = ("core", "audio", "dexopt")
-ICON = "res/drawable-xxxhdpi/ic_launcher.png"
-ATTR_NAME, ATTR_VALUE = 0x01010003, 0x01010024
+ATTR_ICON, ATTR_NAME, ATTR_VALUE = 0x01010002, 0x01010003, 0x01010024
 
 
 class Problem(Exception):
@@ -78,8 +83,9 @@ def chunks(b, at, end):
         at += size
 
 
-def default_strings(arsc):
-    """Resource number -> text, for the string and whole-number resources in the default language."""
+def default_strings(arsc, variants=None):
+    """Resource number -> text, for the string and whole-number resources in the default language. variants (a dict)
+    gets every text of every resource, whatever its language or screen: the files of a picture."""
     out = {}
     head = struct.unpack_from("<H", arsc, 2)[0]
     pool = []
@@ -94,7 +100,8 @@ def default_strings(arsc):
                     continue
                 type_id, flags = arsc[a2 + 8], arsc[a2 + 9]
                 count, start, config = struct.unpack_from("<III", arsc, a2 + 12)
-                if any(arsc[a2 + 24:a2 + 20 + config]):  # a language, screen or version variant
+                default = not any(arsc[a2 + 24:a2 + 20 + config])  # else a language, screen or version variant
+                if not default and variants is None:
                     continue
                 for i in range(count):
                     if flags & 1:
@@ -109,16 +116,20 @@ def default_strings(arsc):
                     if eflags & 1:  # a style or an array
                         continue
                     vtype, data = struct.unpack_from("<xxxBI", arsc, e + esize)
-                    if vtype == 3:
-                        out[package << 24 | type_id << 16 | index] = pool[data]
-                    elif vtype == 0x10:
-                        out[package << 24 | type_id << 16 | index] = str(data)
+                    number = package << 24 | type_id << 16 | index
+                    if vtype == 3 and variants is not None:
+                        variants.setdefault(number, []).append(pool[data])
+                    if default and vtype == 3:
+                        out[number] = pool[data]
+                    elif default and vtype == 0x10:
+                        out[number] = str(data)
     return out
 
 
 def manifest_meta(axml, strings):
-    """(name, value) of each <meta-data> directly under <application> that has a value, in file order."""
-    pool, ids, path, out = [], [], [], []
+    """(name, value) of each <meta-data> directly under <application> that has a value, in file order; and the
+    resource number of the application's icon."""
+    pool, ids, path, out, icon = [], [], [], [], 0
     for kind, head, at, size in chunks(axml, struct.unpack_from("<H", axml, 2)[0], len(axml)):
         if kind == 0x0001:
             pool = string_pool(axml, at)
@@ -129,12 +140,15 @@ def manifest_meta(axml, strings):
         elif kind == 0x0102:
             name, astart, asize, acount = struct.unpack_from("<4xIHHH", axml, at + head)
             path.append(pool[name])
-            if path != ["manifest", "application", "meta-data"]:
+            if path not in (["manifest", "application"], ["manifest", "application", "meta-data"]):
                 continue
             got = {}
             for i in range(acount):
                 _, aname, _, vtype, data = struct.unpack_from("<III3xBI", axml, at + head + astart + asize * i)
                 attr = ids[aname] if aname < len(ids) else 0
+                if len(path) == 2:
+                    icon = data if attr == ATTR_ICON and vtype == 1 else icon
+                    continue
                 if vtype == 3:
                     text = pool[data]
                 elif vtype == 1:
@@ -150,7 +164,7 @@ def manifest_meta(axml, strings):
                 got[attr] = text
             if ATTR_VALUE in got:
                 out.append((got[ATTR_NAME], got[ATTR_VALUE]))
-    return out
+    return out, icon
 
 
 # --- Certificates ----------------------------------------------------------------------------------------------------
@@ -230,7 +244,21 @@ class Writer:
         self.wrote += 1
 
 
-def open_apk(path):
+def vanilla(lib):
+    """EA's library as the port runs it: byte for byte the copy its tests use. Two places change. The content address
+    becomes the local server's (EA's is gone), and at 0x72bce8, where the download list is made, a package is no longer
+    queued again because its check failed (tbnz w19, #0 becomes b, to the same place)."""
+    if lib.count(EA_CONTENT + b"\0") != 1 or lib[0x72BCE8:0x72BCEC] != bytes.fromhex("f3130037"):
+        raise Problem("the game library in this APK is not the expected one")
+    lib = bytearray(lib.replace(EA_CONTENT, LOCAL_CONTENT))
+    lib[0x72BCE8:0x72BCEC] = bytes.fromhex("9f000014")
+    if hashlib.sha256(lib).hexdigest() != LOCAL_SHA256:
+        raise Problem("the game library could not be prepared")
+    return bytes(lib)
+
+
+def open_apk(path, want_vanilla):
+    """(the APK, its game library as the port uses it)"""
     try:
         z = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile):
@@ -238,16 +266,31 @@ def open_apk(path):
     names = set(z.namelist())
     if LIB_DIR + LIBRARY not in names:
         raise Problem("this APK does not hold the 64-bit version of The Simpsons: Tapped Out")
-    sha = hashlib.sha256(z.read(LIB_DIR + LIBRARY)).hexdigest()
+    lib = z.read(LIB_DIR + LIBRARY)
+    sha = hashlib.sha256(lib).hexdigest()
+    if want_vanilla:
+        if sha == EA_SHA256:
+            return z, vanilla(lib)
+        if sha == LIBRARY_SHA256:
+            raise Problem("this is Project Springfield's APK; the offline version needs EA's own, version 4.69.5")
+        raise Problem("this is another version of the game. The offline version needs EA's version 4.69.5; this APK's "
+                      "game library is %s..." % sha[:12])
+    if sha == EA_SHA256:
+        raise Problem("this is EA's original APK. To play on Project Springfield, use the APK from their site "
+                      "(teamtsto.org), version 4.70.5")
     if sha != LIBRARY_SHA256:
         raise Problem("this is another version of the game. The port needs version 4.70.5 from Project Springfield "
                       "(teamtsto.org); this APK's game library is %s..." % sha[:12])
-    return z
+    return z, lib
 
 
-def icon_bytes(png):
+def icon_bytes(z, files):
+    """The .ico from the largest of the app icon's pictures (their names in the APK can be shortened ones)."""
     from PIL import Image
-    img = Image.open(io.BytesIO(png)).convert("RGBA")
+    images = [Image.open(io.BytesIO(z.read(n))) for n in files if n.endswith(".png") and n in z.namelist()]
+    if not images:
+        raise Problem("the game's icon was not found in the APK")
+    img = max(images, key=lambda i: i.size[0]).convert("RGBA")
     if max(img.size) < 256:
         img = img.resize((256, 256), Image.LANCZOS)
     out = io.BytesIO()
@@ -263,28 +306,32 @@ def main():
     ap.add_argument("--lift")
     ap.add_argument("--replace", action="store_true")
     ap.add_argument("--check", action="store_true", help="only say whether this APK is the right one")
+    ap.add_argument("--vanilla", action="store_true", help="take EA's own APK, for the local server")
     a = ap.parse_args()
-    z = open_apk(a.apk)
+    z, library = open_apk(a.apk, a.vanilla)
+    read_lib = lambda n: library if n == LIBRARY else z.read(LIB_DIR + n)  # noqa: E731
     print("the APK holds the right game version", flush=True)
     if a.check:
         return 0
     w = Writer(a.root, a.replace)
     for lib in SHIPPED:
-        w.put("lib-shipped/arm64-v8a/" + lib, z.read(LIB_DIR + lib))
+        w.put("lib-shipped/arm64-v8a/" + lib, read_lib(lib))
     lift = Writer(a.lift, a.replace) if a.lift else w
     for lib in LIFTED:
-        lift.put(("" if a.lift else "work/lib/arm64-v8a/") + lib, z.read(LIB_DIR + lib))
+        place = "" if a.lift else "work/lib/arm64-v8a/" + ("openal/" if lib not in SHIPPED else "")
+        lift.put(place + lib, read_lib(lib))
     print("libraries done", flush=True)
     for n in z.namelist():
         parts = n.split("/")
         if len(parts) > 2 and parts[0] == "assets" and parts[1] in CONTENT and parts[-1] and ".." not in parts:
             w.put(a.content + "/" + n, z.read(n))
     print("content done", flush=True)
-    meta = manifest_meta(z.read("AndroidManifest.xml"), default_strings(z.read("resources.arsc")))
+    files = {}
+    meta, icon = manifest_meta(z.read("AndroidManifest.xml"), default_strings(z.read("resources.arsc"), files))
     if not any(k == "MayhemServerURL" for k, _ in meta):
         raise Problem("the APK's settings could not be read")
     w.put("work-springfield/init-meta.txt", "".join("%s=%s\n" % e for e in meta).encode("utf-8"))
-    w.put("tsto.ico", icon_bytes(z.read(ICON)))
+    w.put("tsto.ico", icon_bytes(z, files.get(icon, [])))
     if not os.path.isdir(os.path.join(a.root, "cacerts-android")):
         count = {}
         for der in root_certificates():

@@ -5,5 +5,5 @@ setlocal
 call "%~dp0_env.cmd"
 cd /d "%~dp0androidrecomp"
 set L=..\work\lib\arm64-v8a
-python -u tools\lifter.py %L%\libscorpio.so %L%\libc++_shared.so %L%\libopenal.so %L%\libNimble.so --out generated --shards 64 > "%~dp0_lift.log" 2>&1
+python -u tools\lifter.py %L%\libscorpio.so %L%\libc++_shared.so %L%\openal\libopenal.so %L%\libNimble.so --out generated --shards 64 > "%~dp0_lift.log" 2>&1
 echo === exit %ERRORLEVEL% >> "%~dp0_lift.log"

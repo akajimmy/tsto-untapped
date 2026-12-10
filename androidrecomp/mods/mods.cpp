@@ -38,7 +38,8 @@ bool Showing(uint64_t menu) { return menu && Get<uint8_t>(menu + 0xa5) != 0; }
 }  // namespace detail
 
 const char* KnownLibrary(const char* sha256_hex) {
-  // libscorpio.so of The Simpsons: Tapped Out 4.70.5 (Project Springfield's APK), arm64-v8a. The two copies differ
+  // libscorpio.so of The Simpsons: Tapped Out 4.70.5 (Project Springfield's APK), arm64-v8a. It is EA's last version,
+  // 4.69.5, with 84 bytes changed; setup\from_apk.py --vanilla makes the second copy from EA's APK. The two copies differ
   // in 42 bytes at file offset 0x373234: the content address, which the host rewrites in memory anyway
   // (ARC_CONTENT_URL). A new game version means: re-lift, re-check every address, then add its hash here.
   static const struct { const char* sha; const char* name; } kKnown[] = {

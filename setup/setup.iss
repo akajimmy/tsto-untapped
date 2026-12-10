@@ -127,7 +127,10 @@ begin
   else
     VersionPage.SelectedValueIndex := 0;
 
-  ApkPage := CreateInputFilePage(VersionPage.ID, 'Your game file', 'Where is the APK file of the game?', '');
+  { Made with the longer of the two texts CurPageChanged puts there: the page leaves room for the text it starts with. }
+  ApkPage := CreateInputFilePage(VersionPage.ID, 'Your game file', 'Where is the APK file of the game?',
+    'Choose EA''s own APK of the game, version 4.69.5. Project Springfield''s APK and other versions do not work for ' +
+    'the offline version. The setup only reads the file.');
   ApkPage.Add('APK file:', 'Android app (*.apk)|*.apk|All files (*.*)|*.*', '.apk');
 
   TownPage := CreateInputFilePage(ApkPage.ID, 'Your town', 'Start a new town, or bring one you have?',

@@ -201,6 +201,8 @@ void Log(const char* fmt, ...) {
 }
 
 long FrameNumber() { return arc::ShimFrameNumber(); }
+void WatchFree(uint64_t addr, uint64_t tag) { arc::ShimWatchFree(addr, tag); }
+long FreedAt(uint64_t addr) { return arc::ShimFreedAt(addr); }
 
 bool SaveTextFile(const std::string& path, const std::string& text) {
   const std::string tmp = path + ".tmp";

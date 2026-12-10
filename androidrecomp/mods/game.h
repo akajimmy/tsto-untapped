@@ -166,6 +166,11 @@ void Log(const char* fmt, ...)
 // The number of frames the game has drawn.
 long FrameNumber();
 
+// Free watch (the runtime's, shim.cpp): a free of an armed block is logged with its tag and the host call chain;
+// FreedAt says at which frame an armed block was freed, or -1.
+void WatchFree(uint64_t addr, uint64_t tag);
+long FreedAt(uint64_t addr);
+
 // ---- files ----------------------------------------------------------------------------------------------------------
 
 // Replace a small text file whole (written beside it first, then moved over it, so a crash never leaves half).

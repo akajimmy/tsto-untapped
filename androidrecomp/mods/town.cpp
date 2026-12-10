@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 #include "game.h"
@@ -15,6 +16,36 @@ namespace mods {
 using namespace game;
 
 namespace {
+
+// BGSprite draw probe (tests only, ARC_SPRITE_PROBE=1; 2026-12-10). The clean-Windows sandbox crashed while Nick zoomed
+// out to 0.3 in the tutorial: BGSprite's draw (class 8BGSprite method 3, 0x1439acc, through BGSceneSpriteNode's draw
+// 0x1158f6c) called its frame draw 0x1439cf0, which reads sprite +0x60 (the animation), its +8 (the frames, one
+// pointer per frame) and the frame at index sprite +0x80; that pointer was garbage (0xd47b315f1197c70a, frame 750).
+// Static reading, not yet shown in a run: the animation or its frame list was freed while the sprite still drew it.
+// The probe arms both blocks of every sprite it sees for frees, and reports a sprite that draws from a freed one,
+// with the frame of the free; the free itself is logged with the call chain ([freewatch], tag = the sprite).
+void SpriteDrawProbeHook(Hooked& h) {
+  const uint64_t s = h.X(0);
+  const uint64_t anim = Readable(s + 0x60, 8) ? Ptr(s + 0x60) : 0;
+  const uint64_t frames = anim && Readable(anim + 8, 8) ? Ptr(anim + 8) : 0;
+  static std::unordered_map<uint64_t, std::array<uint64_t, 2>> armed;  // sprite -> the blocks armed for it
+  static std::unordered_map<uint64_t, bool> told;
+  static long draws = 0;
+  if (++draws == 1 || draws % 200000 == 0)
+    Log("[spriteprobe] %ld sprite draws, %zu sprites seen (frame %ld)\n", draws, armed.size(), FrameNumber());
+  const long fa = anim ? FreedAt(anim) : -1, ff = frames ? FreedAt(frames) : -1;
+  if ((fa >= 0 || ff >= 0) && !told[s]) {
+    told[s] = true;
+    Log("[spriteprobe] frame %ld: BGSprite %#llx draws freed data: animation %#llx (freed at frame %ld), frames %#llx "
+        "(freed at frame %ld), frame index %u\n", FrameNumber(), static_cast<unsigned long long>(s),
+        static_cast<unsigned long long>(anim), fa, static_cast<unsigned long long>(frames), ff,
+        Readable(s + 0x80, 4) ? Get<uint32_t>(s + 0x80) : 0u);
+  }
+  auto& a = armed[s];
+  if (anim && a[0] != anim) { WatchFree(anim, s); a[0] = anim; }
+  if (frames && a[1] != frames) { WatchFree(frames, s | 1); a[1] = frames; }
+  h.Original();
+}
 
 // GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
 // vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (2026-12-01).
@@ -144,6 +175,7 @@ void InstallTown() {
   Hook(0x805a04, BuildingStateUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
   Hook(0x891a10, CharacterPanelHook);
+  if (SettingIs("ARC_SPRITE_PROBE", '1')) Hook(0x1439acc, SpriteDrawProbeHook);
 }
 
 // Wheel mode (2026-11-30): zoom (a two-finger pinch) when the town is what is on screen -- the MenuManager shows only

@@ -295,12 +295,33 @@ begin
 end;
 
 { An empty folder, or one this setup made for the same version: the uninstaller deletes the folders build and app in it. }
+{ True when a file can be made in Dir. A folder made only for the test is removed again. }
+function CanWrite(Dir: String): Boolean;
+var
+  Made: Boolean;
+begin
+  Made := not DirExists(Dir);
+  Result := ForceDirectories(Dir) and SaveStringToFile(Dir + '.setup-write-test', 'x', False);
+  DeleteFile(Dir + '.setup-write-test');
+  if Made then
+    RemoveDir(Dir);
+end;
+
 function CheckFolder: Boolean;
 var
   Dir: String;
   Found: TFindRec;
 begin
   Dir := AddBackslash(WizardDirValue);
+  { The setup runs without administrator rights, so Program Files and the like are closed to it; say so here, not after
+    Install. Nick chose Program Files as a test, 2026-12-10 (it worked only because the sandbox user is an administrator). }
+  if not CanWrite(Dir) then begin
+    SuppressibleMsgBox('The setup cannot write to this folder: it needs administrator rights there, and the game ' +
+      'keeps its settings and your town in its own folder. Choose a folder of your own, such as the one suggested.',
+      mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
   if (Offline and DirExists(Dir + 'app\work-springfield')) or (not Offline and DirExists(Dir + 'app\towns')) then begin
     SuppressibleMsgBox('This folder holds the other version of the game. Choose another folder for this one.',
       mbError, MB_OK, IDOK);

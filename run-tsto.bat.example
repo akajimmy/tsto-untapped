@@ -36,21 +36,47 @@ rem leaves status Unknown, which the title reports as "Unknown NimbleNexus
 rem error" and turns into its own error screen. --args=self: names which
 rem component the call is about, because the native side asks Java that rather
 rem than being told.
-if not defined ARC_ROOT set ARC_ROOT=G:\recomp\androidrecomp
-if not defined WORK set WORK=G:\recomp\tstorecomp\work
-cd /d %ARC_ROOT%
+rem Both default to folders beside this script (2026-12-01), so a copy of
+rem the game in another folder or on another PC runs as it is.
+if not defined ARC_ROOT set ARC_ROOT=%~dp0androidrecomp
+if not defined WORK set WORK=%~dp0work
+rem The window's title and icon (2026-12-01). The icon is made from the APK by tools\make_icon.py.
+if not defined ARC_WINDOW_TITLE set ARC_WINDOW_TITLE=The Simpsons: Tapped Out: Untapped
+if not defined ARC_WINDOW_ICON if exist "%~dp0tsto.ico" set ARC_WINDOW_ICON=%~dp0tsto.ico
+rem The window as it was at the last close (fullscreen, maximized, size, place), written by the game (2026-12-01).
+if not defined ARC_WINDOW_STATE set ARC_WINDOW_STATE=%~dp0window.ini
+rem No _env.cmd here (local, 2026-11-29): it runs vcvars64, 3.8 s per run, and the exe needs none of it --
+rem SDL2.dll and libz.dll sit beside it. ARC_BUILD picks the build: build-opt (optimised) when it has an exe.
+if not defined ARC_BUILD if exist "%ARC_ROOT%\build-opt\arc_boot.exe" set ARC_BUILD=build-opt
+if not defined ARC_BUILD set ARC_BUILD=build-lifted
+rem A packaged copy has no androidrecomp folder; ARC_BUILD is then a full path (play.ps1 sets it).
+if exist "%ARC_ROOT%\" cd /d "%ARC_ROOT%"
 set B=Java_com_bight_android_jni_BGCoreJNIBridge
 set J=Java_com_ea_simpsons_ScorpioJNI
 set N=com.ea.nimble.cpp
 
 rem Where the sidecar is. ARC_SERVER is what the engine is told to use; the
 rem redirect catches the addresses it was built with and never asks us about.
-set ARC_SERVER=http://127.0.0.1:9000
-set ARC_SERVER_REDIRECT=127.0.0.1:9000
+rem Local, 2026-11-30: a server profile (profiles\*.ini, through play.ps1) can set its own ARC_SERVER and ARC_NO_REDIRECT=1.
+rem Unset, both stay on the local sidecar as before.
+if not defined ARC_SERVER set ARC_SERVER=http://127.0.0.1:9000
+if not defined ARC_NO_REDIRECT set ARC_SERVER_REDIRECT=127.0.0.1:9000
+
+rem The game's own curl/OpenSSL trusts Android's /system/etc/security/cacerts; cacerts-android stands in for
+rem that store (setup\from_apk.py makes it). Only matters for https, i.e. a real server.
+if not defined ARC_PATH_MAP set ARC_PATH_MAP=/system/etc/security/cacerts=%~dp0cacerts-android
+
+rem The asset tier (local, 2026-11-30). The engine reads the device object's screenOverride as a forced asset
+rem tier; the runtime answers 0, which is the lowest (iphone menus, -25 art). The DLC copied from the emulator is
+rem the ipad3 / -100 tier, so force 3: the client then asks for exactly the installed packs, and menus and sprites
+rem come out at the size their art was made for. (Serving ipad3 files under iphone names drew everything at the
+rem wrong size and position.)
+if not defined ARC_FIELD_screenOverride set ARC_FIELD_screenOverride=3
 
 rem The version the title claims to be. Not cosmetic: the DLC index lists one
 rem entry per client version, and 1.0.0 selects none of them.
-set ARC_APP_VERSION=4.69.0
+rem A profile can claim another (Springfield: 4.70.5, the version of the APK this library comes from).
+if not defined ARC_APP_VERSION set ARC_APP_VERSION=4.69.0
 
 rem The EA identity the sidecar validates against.
 set ARC_JNI_getSellId=857120
@@ -63,9 +89,14 @@ rem is read back from there on the next run.
 set ARC_PREF_androidId=a1b2c3d4e5f60718
 set ARC_PREF_platform=android
 set ARC_PREF_systemVersion=9
+rem The six settings below are ones the real app gives the game in its init text (the APK manifest's meta-data, see
+rem ARC_INIT_META further down and tools\make_init_meta.py). With ARC_INIT_META set the game has the real ones and
+rem these invented stand-ins are left out (2026-12-01).
+if defined ARC_INIT_META goto after_invented_prefs
 set ARC_PREF_ServerEnvironment=prod
-set ARC_PREF_MHClientVersion=4.69.0
-set ARC_PREF_ServerAPIVersion=1.0.0
+rem A profile can set its own.
+if not defined ARC_PREF_MHClientVersion set ARC_PREF_MHClientVersion=4.69.0
+if not defined ARC_PREF_ServerAPIVersion set ARC_PREF_ServerAPIVersion=1.0.0
 set ARC_PREF_Region=US
 set ARC_PREF_SubPlatform=android
 rem SellId (2026-12-04): the game keeps a shop item only if it has a product id for this store id, read once
@@ -73,13 +104,14 @@ rem through getSharedPreference("SellId"). Unanswered, every item was dropped (t
 rem product lookup then ran with an empty list and read past it: the fault ARC_JNI_ABSENT was added to hide.
 rem The same value as ARC_JNI_getSellId above; the real app has it in its init text.
 set ARC_PREF_SellId=857120
+:after_invented_prefs
 
 rem How long to wait before retrying a request. Unanswered this reads as zero,
 rem and the title retries with no delay at all: about a thousand requests a
 rem second, each one a curl handle and two threads it never stops. Twenty
 rem thousand threads later the machine stops responding -- not the port, the
 rem machine. With a real number here the same boot makes eighteen threads.
-set ARC_PREF_NetworkRetryTimerMS=5000
+if not defined ARC_INIT_META set ARC_PREF_NetworkRetryTimerMS=5000
 
 rem Each of the four knobs below changes what the engine does, not just what it
 rem reports, so each one is a suspect whenever the port and a real device
@@ -114,6 +146,40 @@ rem cutoff keys off the load being finished rather than off a frame, leaking
 rem for the whole run is the safe default.
 rem
 rem set ARC_LEAK_UNTIL=600
+rem
+rem Local, 2026-11-30: ARC_LEAK_AFTER_LOAD keys the cutoff off the load instead -- recycling resumes that many
+rem frames after the game logs "Load Completed". Measured on a level 11 town (optimised build): leaking for the
+rem whole run grew 2.1 GB a minute in town (13 GB after 5.5 min); ending it 300 frames after the load held the
+rem process at 4.2-4.8 GB over the same span, no faults.
+if not defined ARC_NO_LEAK_AFTER_LOAD if not defined ARC_LEAK_AFTER_LOAD set ARC_LEAK_AFTER_LOAD=300
+
+rem Local, 2026-12-02: no title screen. The mods (mods\title.cpp, linked into arc_boot.exe) ask the game's front end
+rem to continue as soon as the TapToContinue state starts, the game's own no-tap path, so nothing taps. An exe
+rem built before that (no "title skip" string in it) and ARC_SKIP_TITLE=0 keep the title and the old taps below.
+set SKIP_TITLE=0
+if not "%ARC_SKIP_TITLE%"=="0" findstr /m /c:"title skip: continue requested" "%ARC_BUILD%\arc_boot.exe" > nul 2> nul && set SKIP_TITLE=1
+set TITLE_TAPS=
+if "%SKIP_TITLE%"=="1" set ARC_NO_AUTO_CONTINUE=1
+rem Local, 2026-11-30 (only without the skip): tap once, 30 frames after the title screen's TapToContinue state
+rem starts. The frame-70 tap lands before the title screen when the full DLC set is installed.
+if "%SKIP_TITLE%"=="0" set TITLE_TAPS=--entry=%B%_pointerPressed --args=640,360,0 --entry-at=frame:70 --entry=%B%_pointerReleased --args=640,360,0 --entry-at=frame:72
+echo title screen: skip %SKIP_TITLE%
+if not defined ARC_NO_AUTO_CONTINUE if not defined ARC_AUTO_CONTINUE set ARC_AUTO_CONTINUE=30
+
+rem Local, 2026-11-30: run the game's own font rebuild once after "Load Completed". DLCTask remounts core/res-core
+rem after the first fonts are opened and leaves the font file cache pointing into the closed pack; without the
+rem rebuild Helvetica (server CustomFontEnabled=0, the phone's look) crashes when the Daily Task menu opens.
+if not defined ARC_NO_FONT_REBUILD if not defined ARC_FONT_REBUILD_AFTER_LOAD set ARC_FONT_REBUILD_AFTER_LOAD=1
+
+rem Local, 2026-11-30: sound and music on. The game reads them as Android preferences play_music and play_sfx
+rem with a default of false; the port's preference store (work\assets\prefs.txt) has never held them, so the game
+rem muted itself (listener and music gain 0). These are defaults only: a value the game stores itself wins.
+if not defined ARC_PREF_play_music set ARC_PREF_play_music=true
+if not defined ARC_PREF_play_sfx set ARC_PREF_play_sfx=true
+rem The two volume sliders (getFloatPreference slider_music / slider_sfx): full volume unless the game has stored
+rem a value of its own.
+if not defined ARC_PREF_slider_music set ARC_PREF_slider_music=1.0
+if not defined ARC_PREF_slider_sfx set ARC_PREF_slider_sfx=1.0
 
 rem Hand back zeroed memory.
 rem
@@ -144,11 +210,32 @@ rem the path a device without billing takes and the one that matters here: the
 rem store is not on the way into the town.
 if not defined ARC_NO_JNI_ABSENT set ARC_JNI_ABSENT=retrieveSkuInformation
 
-build-lifted\arc_boot.exe --window --loop --assets=%WORK%\assets ^
+rem Screen size (local, 2026-11-30): ARC_SCREEN_W / ARC_SCREEN_H, one value for the window, the GL surface the
+rem engine is told about, and the device object's width/height fields. Default 1920x1080, what an emulator runs at:
+rem with the ipad3 tier, 1280x720 drew menus ~1.5x too big with their edges off-screen.
+if not defined ARC_SCREEN_W set ARC_SCREEN_W=1920
+if not defined ARC_SCREEN_H set ARC_SCREEN_H=1080
+rem A window size given from outside wins (tests, 2026-12-02); the game still starts at ARC_SCREEN_W x H unless
+rem the window is bigger (arc_boot then starts it at the window's size).
+if not defined ARC_WINDOW set ARC_WINDOW=%ARC_SCREEN_W%x%ARC_SCREEN_H%
+set ARC_FIELD_width=%ARC_SCREEN_W%
+set ARC_FIELD_height=%ARC_SCREEN_H%
+
+rem The game library (local, 2026-12-01, server profiles): ARC_LIBRARY picks the libscorpio.so to load (its
+rem libNimble.so and libc++_shared.so beside it); unset, it is the one in WORK as before.
+if not defined ARC_LIBRARY set ARC_LIBRARY=%WORK%\lib\arm64-v8a\libscorpio.so
+echo using %ARC_BUILD%\arc_boot.exe at %ARC_WINDOW%
+rem What ScorpioJNI.init is given (local, 2026-12-01). On Android it is the app's manifest meta-data as key=value
+rem lines (ScorpioJNI.start in the APK's Java); ARC_INIT_META names a file holding that text (made by
+rem tools\make_init_meta.py from the decoded APK). Without it the old argument is passed: the work folder path,
+rem which the game cannot read any setting from.
+set INIT_ARG=str:%WORK%
+if defined ARC_INIT_META set INIT_ARG=strfile:%ARC_INIT_META%
+"%ARC_BUILD%\arc_boot.exe" --window --loop "--assets=%WORK%\assets" ^
  --entry=%B%_init --args=obj ^
- --entry=%B%_OGLESInit --args=1280,720 ^
- --entry=%B%_OGLESResize --args=1280,720 ^
- --entry=%J%_init --args=str:%WORK% ^
+ --entry=%B%_OGLESInit --args=%ARC_SCREEN_W%,%ARC_SCREEN_H% ^
+ --entry=%B%_OGLESResize --args=%ARC_SCREEN_W%,%ARC_SCREEN_H% ^
+ --entry=%J%_init "--args=%INIT_ARG%" ^
  --entry=%J%_LifecycleOnCreate ^
  --entry=%J%_LifecycleStart --args=1 ^
  --entry=%J%_LifecycleResume ^
@@ -169,6 +256,5 @@ build-lifted\arc_boot.exe --window --loop --assets=%WORK%\assets ^
  --entry=0x17dd934 --args=self:%N%.nexusservice ^
  --entry=0x17dd934 --args=self:%N%.authenticator.anonymous ^
  --entry=0x17dd934 --args=self:%N%.trackingservice ^
- --entry=%B%_pointerPressed  --args=640,360,0 --entry-at=frame:70 ^
- --entry=%B%_pointerReleased --args=640,360,0 --entry-at=frame:72 ^
- %WORK%\lib\arm64-v8a\libscorpio.so %*
+ %TITLE_TAPS% ^
+ %ARC_RUN_ARGS% "%ARC_LIBRARY%" %*

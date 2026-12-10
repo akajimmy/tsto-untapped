@@ -8,6 +8,12 @@ param([string]$Profile = "", [switch]$DryRun)
 $ErrorActionPreference = "Stop"
 $T = $PSScriptRoot
 . "$T\profiles\profiles.ps1"
+# Python: the copy the setup puts in python\ (it also holds what the local server needs), or else the py launcher and
+# the server's own environment.
+$ownPython = "$T\python\python.exe"
+$py = $(if (Test-Path $ownPython) { $ownPython } else { "py" })
+$pyCommand = $(if ($py -eq "py") { "py" } else { '"' + $py + '"' })
+$serverPython = $(if (Test-Path $ownPython) { $ownPython } else { "$T\.venv-server\Scripts\python.exe" })
 if (-not $Profile) { $Profile = Get-CurrentServerProfileId }
 $p = Read-ServerProfile $Profile
 
@@ -152,7 +158,7 @@ if (-not $DryRun) {
         # Never stops the launch: Python's warnings on stderr would be errors under "Stop" in PowerShell 5.1, and a
         # missing Python is reported by the box below like any other failure.
         $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-        try { $out = & py -I "$T\tools\mod_scripts.py" $dir @flags --new-scripts-only "--assets=$work\assets" 2>&1 }
+        try { $out = & $py -I "$T\tools\mod_scripts.py" $dir @flags --new-scripts-only "--assets=$work\assets" 2>&1 }
         catch { $out = "could not run Python: $_" }
         $ErrorActionPreference = $eap
         $out | Out-File -Encoding utf8 "$T\_mod_update.log"
@@ -178,7 +184,7 @@ if ($settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes" -and (Te
 # seconds on the loading screen, once per revision). Output: _mod_update_live.log.
 if ($envs.ARC_ASSET_OVERLAY) {
     $liveFlags = if ($envs.ARC_ASSET_OVERLAY -like "*overlay-nowinter") { "--store-settings --no-winter" } else { "--store-settings" }
-    $envs.ARC_OVERLAY_REFRESH_CMD = "py -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
+    $envs.ARC_OVERLAY_REFRESH_CMD = "$pyCommand -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
     $envs.ARC_OVERLAY_REFRESH_LOG = "$T\_mod_update_live.log"
 }
 
@@ -190,7 +196,7 @@ if ($DryRun) {
     Write-Host "  log: $log"
     exit 0
 }
-if (-not (Test-Path "$T\stable\arc_boot.exe")) { throw "no stable build in $T\stable -- run promote-stable.cmd first" }
+if (-not (Test-Path "$T\stable\arc_boot.exe")) { throw "the game is not built yet: there is no arc_boot.exe in $T\stable (run the setup)" }
 if (-not (Test-Path $work)) { throw "the profile's state folder $work does not exist" }
 
 if ($p.LocalServer -eq "yes") {
@@ -198,7 +204,7 @@ if ($p.LocalServer -eq "yes") {
     try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 3 | Out-Null; $up = $true } catch {}
     if (-not $up) {
         Write-Host "starting the local server..."
-        Start-Process -FilePath "$T\.venv-server\Scripts\python.exe" -ArgumentList "-u", "tsto_server.py" `
+        Start-Process -FilePath $serverPython -ArgumentList "-u", "tsto_server.py" `
             -WorkingDirectory "$T\server" -WindowStyle Hidden `
             -RedirectStandardOutput "$T\_server-play.log" -RedirectStandardError "$T\_server-play.err"
         Start-Sleep -Seconds 4

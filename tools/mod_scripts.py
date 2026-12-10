@@ -87,7 +87,8 @@ ZOOM_BAR = """\tStdLayer "set canvas screen", {0,0,0,0}
 # in a menu package; ours are mods\art\store_icon_*.png (tools\mock_store_icons.py), packed into the scripts
 # package as mod_ico_store_*.rgb.
 STORE_SETTINGS = [
-    ("MOD_StoreSortOff", "Sort by price", False, "price"),        # ON while MOD_StoreSortOff is 0
+    # Was MOD_StoreSortOff (ON while 0) until 2026-12-09; Nick: the default order "should be store".
+    ("MOD_StoreSortPrice", "Sort by price", True, "price"),
     ("MOD_StoreSortExpensive", "Most expensive first", True, "expensive"),
     ("MOD_StoreHideLocked", "Hide locked items", True, "locked"),
     ("MOD_StoreHideDonuts", "Hide donut items", True, "donuts"),

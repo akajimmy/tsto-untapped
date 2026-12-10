@@ -251,8 +251,10 @@ void StoreBuildHook(Hooked& h) {
   const long before = cat ? static_cast<long>((Ptr(cat + 0x20) - Ptr(cat + 0x18)) / 8) : -1;
   const uint64_t a0 = h.X(0), a1 = h.X(1), a2 = h.X(2);
   detail::StoreDisplaySource(h);  // the list from source (store_src.cpp), or the game's own with ARC_SRC_STORE=0
-  // Sort (Nick's MuMu sort): ARC_STORE_SORT = cheap (default: cash, donuts, level-locked, quest-locked, each low to
-  // high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
+  // Sort (Nick's MuMu sort), off until the player turns Sort by price on (Nick, 2026-12-09: the default "should be
+  // store"). ARC_STORE_SORT, when set, wins over the player's cards: cheap (cash, donuts, level-locked,
+  // quest-locked, each low to high), expensive (donuts, cash, level, quest, high to low) or off. Not the front page (kind +0x70 == 0).
+  static const bool env_sort = Setting("ARC_STORE_SORT") != nullptr;
   static const int env_sort_mode = [] {
     const char* e = Setting("ARC_STORE_SORT");
     if (!e) return 2;
@@ -261,22 +263,22 @@ void StoreBuildHook(Hooked& h) {
     return 0;
   }();
   // The store's Settings page (2026-12-01): cards added by tools\mod_scripts.py flip the game script variables
-  // MOD_StoreSortOff, MOD_StoreSortExpensive, MOD_StoreHideLocked and MOD_StoreHideDonuts with the game's own
+  // MOD_StoreSortPrice, MOD_StoreSortExpensive, MOD_StoreHideLocked and MOD_StoreHideDonuts with the game's own
   // setVariable action; they are read here with GameVar on every category page (not the front page). A variable that
   // is 0 (or was never set) leaves the ARC_STORE_* setting as it is.
   // The front page (kind +0x70 == 0; 2026-12-06, Nick: the filters should apply there too): the two filters apply,
   // the sort does not, so what is left keeps the game's own order.
   const bool page = a0 && Readable(a0 + 0x70, 4);
   const bool front = page && Ref<int32_t>(a0 + 0x70) == 0;
-  int sort_mode = env_sort_mode;
+  int sort_mode = env_sort ? env_sort_mode : 0;
   bool var_hide_locked = false, var_no_donuts = false;
   if (page) {
-    const bool off = GameVar("MOD_StoreSortOff", 0) != 0;
+    const bool by_price = GameVar("MOD_StoreSortPrice", 0) != 0;
     const bool expensive = GameVar("MOD_StoreSortExpensive", 0) != 0;
     var_hide_locked = GameVar("MOD_StoreHideLocked", 0) != 0;
     var_no_donuts = GameVar("MOD_StoreHideDonuts", 0) != 0;
-    if (off || front) sort_mode = 0;
-    else if (expensive) sort_mode = 1;
+    if (!env_sort && by_price) sort_mode = expensive ? 1 : 2;
+    if (front) sort_mode = 0;
     static int last = -1;
     const int now = sort_mode | (var_hide_locked ? 4 : 0) | (var_no_donuts ? 8 : 0) | (front ? 16 : 0);
     if (now != last) {

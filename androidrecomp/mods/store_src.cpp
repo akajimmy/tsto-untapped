@@ -1220,8 +1220,8 @@ const char* CatName(uint64_t cat);         // (further down, with the state log)
 // for the whole store, kept for the session and saved to settings.ini (StoreFilters, StoreSort) as it changes;
 // read at start from ARC_STORE_FILTERS (a comma list: locked, afford, new, limited, cash, donuts) and
 // ARC_STORE_SORT_BY (store, low, high, newest, name), else from the MuMu settings (ARC_STORE_HIDE_LOCKED=1,
-// ARC_STORE_NO_DONUTS=1, ARC_STORE_SORT cheap / expensive / off; cheap when unset). store.cpp applies them to the
-// display list (BarSortAndFilter). ARC_STORE_BAR=0: no bar (the MuMu sort and filters as before).
+// ARC_STORE_NO_DONUTS=1, ARC_STORE_SORT cheap / expensive / off; store order when unset). store.cpp applies
+// them to the display list (BarSortAndFilter). ARC_STORE_BAR=0: no bar (the MuMu sort and filters as before).
 constexpr int32_t kIdBarChip = 0xa9c1;     // + 0 .. 6: Hide locked, Can afford, New, Limited time, Any, Cash, Donuts
 constexpr int32_t kIdBarClear = 0xa9c8;
 constexpr int32_t kIdBarSort = 0xa9c9;     // opens / closes the list of sorts
@@ -1239,7 +1239,7 @@ bool g_all_on = false;
 uint64_t g_all_host = 0;
 bool AllShowing(uint64_t cat) { return g_all_on && cat && cat == g_all_host; }
 bool g_bar = true;
-int g_bar_filters = 0, g_bar_sort = 1;
+int g_bar_filters = 0, g_bar_sort = detail::kSortStore;
 bool g_bar_loaded = false, g_bar_open = false, g_bar_reset = false;
 const char* const kSortWords[kSortCount] = {"Store order", "Price low to high", "Price high to low", "Newest first",
                                             "Name", "Cash per hour", "XP per hour"};
@@ -1267,10 +1267,8 @@ void BarLoad() {
       if (strcmp(s, kSortKeys[i]) == 0) g_bar_sort = i;
   } else if (const char* s = Setting("ARC_STORE_SORT")) {
     g_bar_sort = strcmp(s, "expensive") == 0 ? detail::kSortHigh : strcmp(s, "cheap") == 0 ? detail::kSortLow : detail::kSortStore;
-  } else if (detail::StoreGameVar("MOD_StoreSortOff") != 0) {
-    g_bar_sort = detail::kSortStore;
-  } else if (detail::StoreGameVar("MOD_StoreSortExpensive") != 0) {
-    g_bar_sort = detail::kSortHigh;
+  } else if (detail::StoreGameVar("MOD_StoreSortPrice") != 0) {  // the town's Sort by price card is ON
+    g_bar_sort = detail::StoreGameVar("MOD_StoreSortExpensive") != 0 ? detail::kSortHigh : detail::kSortLow;
   }
   Log("[store-src] Bar: filters %#x, sort %s\n", g_bar_filters, kSortWords[g_bar_sort]);
 }

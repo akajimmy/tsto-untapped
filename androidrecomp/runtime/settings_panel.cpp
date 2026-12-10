@@ -20,6 +20,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if defined(ARC_HAVE_SDL2)
@@ -75,26 +76,29 @@ struct Choice {
   const char* env;  // the live value; "" = unset
   const wchar_t* text;
 };
-const Choice kFonts[] = {{"helvetica", "helvetica", L"Helvetica"},
+constexpr Choice kFonts[] = {{"helvetica", "helvetica", L"Helvetica"},
                          {"game", "game", L"Simpsons cartoon"},
                          {"server", "", L"Let the server decide"}};
 // Zoom limits (Nick, 2026-12-03: "vanilla, recommended, custom. recommended is what i have now. vanilla is the stock
 // game values. custom shows two controls for entry of numbers"). Vanilla is the camera init's 0.6 / 1.4.
-const Choice kZooms[] = {{"vanilla", "", L"Vanilla (0.6 to 1.4)"},
+constexpr Choice kZooms[] = {{"vanilla", "", L"Vanilla (0.6 to 1.4)"},
                          {"recommended", "", L"Recommended (0.3 to 1.5)"},
                          {"custom", "", L"Custom"}};
 // Keep Icons in Proportion (Nick, 2026-12-05: "all/none/customize", and under customize an on / off each for
 // quest icons, job completion, building rewards and pickups on the ground). The ini words yes and no are the old
 // toggle's, so an older settings.ini still reads right.
-const Choice kIcons[] = {{"yes", "1", L"All"}, {"no", "0", L"None"}, {"custom", "custom", L"Customize"}};
+constexpr Choice kIcons[] = {{"yes", "1", L"All"}, {"no", "0", L"None"}, {"custom", "custom", L"Customize"}};
 // Smooth Edges (2026-12-05): the game drawn into a larger target of the port's own and scaled down (shim_gl.cpp,
 // ARC_RENDER_SCALE).
-const Choice kScales[] = {{"off", "1", L"Off"}, {"1.5", "1.5", L"1.5x"}, {"2", "2", L"2x (smoothest)"}};
+constexpr Choice kScales[] = {{"off", "1", L"Off"}, {"1.5", "1.5", L"1.5x"}, {"2", "2", L"2x (smoothest)"}};
 // Mouse wheel zoom speed (Nick, 2026-12-05): what one wheel notch multiplies the zoom by (mods/camera.cpp, ARC_ZOOM_SPEED).
-const Choice kSpeeds[] = {{"slow", "1.05", L"Slow"}, {"normal", "1.1", L"Normal"}, {"fast", "1.2", L"Fast"}};
+constexpr Choice kSpeeds[] = {{"slow", "1.05", L"Slow"}, {"normal", "1.1", L"Normal"}, {"fast", "1.2", L"Fast"}};
 // Store UI Size (Nick, 2026-12-08: "make that a tweakable setting (Store UI Size, scales the whole thing)"): the new
 // store's whole screen scaled about the centre (mods/store_src.cpp StoreUiSize, ARC_STORE_UI_SIZE, percent).
-const Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"}, {"70", "70", L"70%"}};
+constexpr Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"}, {"70", "70", L"70%"}};
+// New Store (Nick, 2026-12-09: "Add the switch"): a toggle whose settings.ini words are these, off then on. play.ps1
+// turns enhanced into ARC_STORE_GRID; the store's hooks go in while the game loads, so it is for the next start.
+constexpr Choice kStoreLayouts[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -109,36 +113,42 @@ struct Item {
   When when;
   bool def;     // a toggle's value when settings.ini and the environment say nothing; a choice's default index
   int depends;  // the toggle that must be on for this one to mean anything, -1 none
-  const Choice* choices;
+  const Choice* choices;  // a toggle with choices writes their words (off, on) in place of no and yes
   int nchoices;
   int def_choice;
   int under = -1;       // a row shown only while the choice row with this index has the value under_value
   int under_value = 0;
 };
 
+// Rows other rows point at (depends, under). The static_asserts after the table keep them right when a row is added.
+constexpr int kRowIcons = 1, kRowNewStore = 8, kRowMouse = 10;
+
 // Nick's wording (2026-12-03).
-const Item kItems[] = {
+constexpr Item kItems[] = {
     {L"APPEARANCE", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!",
      L"No snow; grass + greenery", kNext, false, -1, nullptr, 0, 0},
     {L"APPEARANCE", false, kChoice, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
      L"Icons shrink as you zoom out instead of towering over buildings", kNow, false, -1, kIcons, 3, 0},
     {L"APPEARANCE", true, kToggle, "IconsQuest", "ARC_INDICATOR_SCALE_QUEST", L"Quest icons", nullptr, kNow, true,
-     -1, nullptr, 0, 0, 1, 2},
+     -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", true, kToggle, "IconsJob", "ARC_INDICATOR_SCALE_JOB", L"Job completion (thumbs up)", nullptr,
-     kNow, true, -1, nullptr, 0, 0, 1, 2},
+     kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", true, kToggle, "IconsBuilding", "ARC_INDICATOR_SCALE_BUILDING", L"Building rewards", nullptr,
-     kNow, true, -1, nullptr, 0, 0, 1, 2},
+     kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
-     kNow, true, -1, nullptr, 0, 0, 1, 2},
+     kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
     {L"APPEARANCE", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",
      L"Draws the town at a higher resolution, then scales it down", kNow, false, -1, kScales, 3, 0},
+    {L"APPEARANCE", false, kToggle, "StoreLayout", nullptr, L"New Store",
+     L"Category column, a grid of cards and a detail pane", kNext, false, -1, kStoreLayouts, 2, 0},
     {L"APPEARANCE", false, kChoice, "StoreUISize", "ARC_STORE_UI_SIZE", L"Store UI Size",
-     L"Scales the whole new store; shows the next time a store page opens", kNow, false, -1, kStoreSizes, 4, 0},
+     L"Scales the whole new store; shows the next time a store page opens", kNow, false, kRowNewStore, kStoreSizes,
+     4, 0},
     {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
-     L"Right click a building or decoration to pick it up", kNow, true, 8, nullptr, 0, 0},
+     L"Right click a building or decoration to pick it up", kNow, true, kRowMouse, nullptr, 0, 0},
     {L"CONTROLS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning", L"W A S D and the arrow keys move the town",
      kNow, true, -1, nullptr, 0, 0},
     {L"ZOOM", false, kChoice, "ZoomLimits", "ARC_ZOOM_MIN", L"Zoom Limits", nullptr, kNow, false, -1, kZooms, 3, 1},
@@ -156,6 +166,9 @@ const Item kItems[] = {
      true, -1, nullptr, 0, 0},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
+static_assert(std::string_view(kItems[kRowIcons].key) == "ShrinkIndicatorsWithZoom");
+static_assert(std::string_view(kItems[kRowNewStore].key) == "StoreLayout");
+static_assert(std::string_view(kItems[kRowMouse].key) == "MouseStraightToUI");
 
 bool IsZoom(int i) { return kItems[i].choices == kZooms; }
 bool IsFont(int i) { return kItems[i].choices == kFonts; }
@@ -242,6 +255,8 @@ void Load() {
         g_zoom[1] = ClampIn(hi);
       }
       g_value[i] = idx;
+    } else if (it.choices) {
+      g_value[i] = IniValue(lines, it.key, &v) ? _stricmp(v.c_str(), it.choices[1].ini) == 0 : it.def;
     } else if (IniValue(lines, it.key, &v)) {
       g_value[i] = _stricmp(v.c_str(), "yes") == 0 ? 1 : _stricmp(v.c_str(), "no") == 0 ? 0 : (it.def ? 1 : 0);
     } else if (it.env && getenv(it.env)) {
@@ -313,9 +328,9 @@ void Apply(int i) {
     }
     shown = it.choices[g_value[i]].ini;
   } else {
-    kv = {{it.key, g_value[i] ? "yes" : "no"}};
+    shown = it.choices ? it.choices[g_value[i] ? 1 : 0].ini : g_value[i] ? "yes" : "no";
+    kv = {{it.key, shown}};
     if (it.env) SetLive(it.env, g_value[i] ? "1" : "0");
-    shown = g_value[i] ? "yes" : "no";
   }
   const bool saved = SaveKeys(kv);
   fprintf(stderr, "[panel] %s = %s (%s%s)\n", it.key, shown.c_str(), it.env && it.when != kNext ? "applied now" : "next start",

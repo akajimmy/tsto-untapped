@@ -330,7 +330,8 @@ def main():
     meta, icon = manifest_meta(z.read("AndroidManifest.xml"), default_strings(z.read("resources.arsc"), files))
     if not any(k == "MayhemServerURL" for k, _ in meta):
         raise Problem("the APK's settings could not be read")
-    w.put("work-springfield/init-meta.txt", "".join("%s=%s\n" % e for e in meta).encode("utf-8"))
+    if not a.vanilla:  # only the Project Springfield profile hands these to the game (ARC_INIT_META)
+        w.put("work-springfield/init-meta.txt", "".join("%s=%s\n" % e for e in meta).encode("utf-8"))
     w.put("tsto.ico", icon_bytes(z, files.get(icon, [])))
     if not os.path.isdir(os.path.join(a.root, "cacerts-android")):
         count = {}

@@ -64,8 +64,10 @@ Name: "{autodesktop}\{#Short}"; Filename: "{app}\Tapped Out.exe"; WorkingDir: "{
 Filename: "{app}\Tapped Out.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#Short}}"; Flags: nowait postinstall skipifsilent unchecked
 
 [Messages]
+WelcomeLabel1=Welcome to the setup of [name]
 WelcomeLabel2=This builds [name] on your PC from your own copy of the Android game.%n%nYou need the game's APK file from Project Springfield (teamtsto.org), version 4.70.5.
 FinishedLabel=The game is ready.%n%nIts first start asks to download the rest of the game, about 4 GB. After that it starts much faster.
+ReadyLabel2a=Click Install to build the game. This takes about 15 minutes on a fast PC and can take an hour on a slower one.
 ReadyLabel2b=Click Install to build the game. This takes about 15 minutes on a fast PC and can take an hour on a slower one.
 
 [Code]
@@ -234,6 +236,8 @@ begin
   BuildPage.SetText('Getting ready...', '');
   BuildPage.SetProgress(0, 10000);
   BuildPage.Show;
+  { Show switches the wizard window off, which would leave Stop unclickable; only the Stop button is meant to work. }
+  WizardForm.Enabled := True;
   try
     try
       Prepare;

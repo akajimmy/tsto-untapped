@@ -11,6 +11,11 @@ if(MSVC)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-Wall -Wextra)
+  if(MINGW)
+    # llvm-mingw, what the setup builds with: the same Windows settings as above, and __try / __except.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    add_compile_options(-fms-extensions)
+  endif()
 endif()
 
 # The reusable half: loader, Bionic/Android shims, host window. A port links
@@ -41,7 +46,12 @@ if(UNIX AND NOT APPLE)
 endif()
 if(WIN32)
   # xaudio2 + ole32: the OpenAL implementation in shim_audio.cpp (local, 2026-11-30).
-  target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32 bcrypt)
+  # (llvm-mingw names the Windows 10 XAudio2 library by its version.)
+  if(MINGW)
+    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2_9 ole32 bcrypt)
+  else()
+    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32 bcrypt)
+  endif()
   # Media Foundation: cutscene video decoding in video.cpp (local, 2026-12-02).
   target_link_libraries(androidrecomp PUBLIC mfplat mfreadwrite mfuuid)
   # GDI+: the F1 settings panel's card (settings_panel.cpp, local, 2026-12-03).
@@ -133,13 +143,24 @@ if(ARC_LIFTED_DIR)
   target_link_libraries(arc_boot PRIVATE androidrecomp)
   # ARC_BOOT_OPT (local, 2026-11-29): the optimisation flag for arc_boot's lifted code. /Od by default as
   # upstream; an optimised build goes in its own build directory, e.g. -DARC_BOOT_OPT=/O2 in build-opt.
-  set(ARC_BOOT_OPT "/Od" CACHE STRING "optimisation flag for arc_boot (MSVC/clang-cl)")
+  if(MSVC)
+    set(ARC_BOOT_OPT "/Od" CACHE STRING "optimisation flag for arc_boot (MSVC/clang-cl)")
+  else()
+    set(ARC_BOOT_OPT "-O0" CACHE STRING "optimisation flag for arc_boot")
+  endif()
   if(MSVC)
     target_compile_options(arc_boot PRIVATE ${ARC_BOOT_OPT} /MP)
     # A map file, because a Release build has no PDB and the lifted functions
     # are not exported: without it a fault in this executable can only be
     # reported as an offset. /MAP costs a relink, not a rebuild.
     target_link_options(arc_boot PRIVATE /MAP)
+  elseif(MINGW)
+    target_compile_options(arc_boot PRIVATE ${ARC_BOOT_OPT})
+    target_link_options(arc_boot PRIVATE -static "-Wl,-Map=$<TARGET_FILE_DIR:arc_boot>/arc_boot.map")
+  else()
+    target_compile_options(arc_boot PRIVATE -O0)
+  endif()
+  if(WIN32)
     # ARC_EXE_ICON (local, 2026-12-03): the .ico built into arc_boot.exe as its first icon. Windows 11's taskbar
     # showed a generic icon although the window had been sent the icon at runtime (WM_SETICON; the title bar had
     # it, Nick). SDL gives its window class the exe's first icon (ExtractIconEx), and the taskbar and Explorer use
@@ -156,7 +177,5 @@ if(ARC_LIFTED_DIR)
     else()
       message(STATUS "arc_boot icon: none (${ARC_EXE_ICON} not found)")
     endif()
-  else()
-    target_compile_options(arc_boot PRIVATE -O0)
   endif()
 endif()

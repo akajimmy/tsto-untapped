@@ -738,6 +738,10 @@ Where things are, how to build, the server profiles, the friend package.
 
 - **stable\**: the build Nick plays. play-native.cmd runs stable\arc_boot.exe and prints stable\BUILD.txt (when it was promoted, from which androidrecomp commit). It changes only through promote-stable.cmd, on Nick's word; demote-stable.cmd puts the previous one (stable-prev\) back.
 
+- **Building with llvm-mingw (2026-12-09, confirmed in hidden runs: the quick set, video-smooth, close-save, fault-exit)**: the port also builds with clang, its linker and the mingw-w64 headers alone, no Visual Studio (androidrecomp\CMakeLists.txt, the MINGW branches; -fms-extensions for __try, xaudio2_9, -O2 through ARC_BOOT_OPT). The generated code from a clean clone and the APK is identical to the one in use.
+
+- **Normal exit (2026-12-09)**: main leaves with _exit after the saves. Returning ran the static destructors, which unmap the library while the game's threads still run; a thread then faulted now and then (runs hud9, tm-on, mingw1).
+
 - **androidrecomp\build-opt**: the test build. _build_opt.cmd rebuilds it; _run.cmd always runs it.
 
 - **testruns\**: test-run logs (NAME.log), last-frame screenshots (shots\NAME.ppm) and the copy of the town kept during a run. Test runs are muted, off-screen, and put the town back when they end.

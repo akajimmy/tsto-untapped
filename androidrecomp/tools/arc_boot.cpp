@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <functional>
 #include <set>
+#include <cmath>
 #include <ctime>
 #include <chrono>
 #include <thread>
@@ -6169,5 +6170,9 @@ int main(int argc, char** argv) {
       _exit(2);
     }
   }
-  return 0;
+  // The normal exit leaves the same way: returning from main unmaps the game's memory while its threads still run, and
+  // now and then one faulted there after everything was saved (runs hud9, tm-on, and mingw1 with the llvm-mingw build).
+  fflush(stdout);
+  fflush(stderr);
+  _exit(0);
 }

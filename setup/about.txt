@@ -1,18 +1,24 @@
-The Simpsons: Tapped Out: Untapped runs Tapped Out natively on Windows, connected to the Project Springfield community server.
+The Simpsons: Tapped Out: Untapped runs Tapped Out natively on Windows, in one of two versions.
 
-WHAT YOU NEED
-- The game's APK file from Project Springfield (https://teamtsto.org/), version 4.70.5. This setup contains no game files.
-- A Project Springfield account.
+ONLINE, ON PROJECT SPRINGFIELD
+- Your town is on the Project Springfield community server.
+- You need their APK file (https://teamtsto.org/), version 4.70.5, and a Project Springfield account.
+- The game's first start downloads the rest of its content from them, about 4 GB.
+
+OFFLINE, ON THIS PC
+- Your town stays on this PC, on a small server that starts and stops with the game. No account, and no internet once it is set up.
+- You need EA's own APK file of the game, version 4.69.5.
+- The setup downloads the game's content from EA's content server, about 3.4 GB, while EA still offers it.
+- The server is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server. The setup downloads it from there.
+
+WHAT YOU NEED FOR BOTH
 - Windows 10 (version 1809 or later) or Windows 11, 64-bit.
-- About 6.5 GB of free space and an internet connection.
+- About 6.5 GB of free space (10 GB for the offline version) and an internet connection while setting up.
 
 WHAT THE SETUP DOES
-- It takes the game's code and pictures out of your APK.
+- It takes the game's code and pictures out of your APK. This setup contains no game files.
 - It downloads free tools (a compiler and a few libraries, about 240 MB), and checks each one.
 - It converts the game's code and builds it on your PC. This takes about 15 minutes on a fast PC and can take an hour on a slower one.
 - Everything stays in the folder you choose. It needs no administrator rights.
-
-THE FIRST START
-The game then asks to download the rest of its content, about 4 GB.
 
 This is a free fan project. It is not made, endorsed or supported by Electronic Arts, Disney or Project Springfield. The Simpsons and Tapped Out belong to their owners.

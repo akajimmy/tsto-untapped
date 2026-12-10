@@ -1,0 +1,31 @@
+{
+ "commit": "7b369a4446d5d690f2194bcb38b166073f9d95a8",
+ "files": {
+  "README.md": "069cc4c05ef669b261bebfdf07e52527e7473c4830b0e67919da85428df45cbd",
+  "auth_manager.py": "1e146797b2fa8010b96eb184603b143bce29ffa23796f3e1a1da354db972ca94",
+  "config.json": "392616fc508ab201ed83293658a86dce9e870ae5986170754156acf421295461",
+  "proto/AuthData_pb2.py": "09471779865cb3826f93417dae5d674c5080d64cf1e89a2bac10d13f6580b591",
+  "proto/ClientConfigData_pb2.py": "291803a0163d9c4f0f1e45a957bb299d3d9ec0646a3ec218827a37d69f5f2e15",
+  "proto/ClientLog_pb2.py": "12b53d28b53e69684304e6debdd013d0726647b1625321525b561f25e6c5eb08",
+  "proto/ClientMetrics_pb2.py": "e26da749a590b3b8f941807fec56ae392a706dcbc10a3751041d996027f4266d",
+  "proto/ClientTelemetry_pb2.py": "ca975659aba82a561c3aabd992211cd20202d9011e42afa4a5f1101c9504c501",
+  "proto/Common_pb2.py": "4460afd0ab27d45e428e93a265c4a3c9c5a8e359438dcc9efd01ff50553c217c",
+  "proto/CustomerServiceData_pb2.py": "4601be81a84e6be990fcac1e8068222b358f3379482d8b38ff734e9eac9b138a",
+  "proto/Error_pb2.py": "51ed70be9984bbe9de0af1704e503ba9c1cb14c6db5c9ed622f49219e784d919",
+  "proto/GambleData_pb2.py": "ae37a8139bedf50e327d9930380a04ae03ed6d5e01ed4c1036db228c319b9f15",
+  "proto/GameplayConfigData_pb2.py": "16f67ee842cb3de1bbb01290534d5253c805d8336c2a4aa582a68d234b18f610",
+  "proto/GetFriendData_pb2.py": "f91782ebced289fba31fc05f51d495015363da2ae9b7c4b6144488fc6d11dc97",
+  "proto/LandData_pb2.py": "414de409d0de06e79b6ccb2fff1e384bf386b0e12089ae843fc0559f61d11774",
+  "proto/MatchmakingData_pb2.py": "1ef3af43f45152eafaa51271d58694b96969fa374ed49f901e6aaa15a2cd2483",
+  "proto/OffersData_pb2.py": "48747e3810b867fcf6cac527bf1e4d058ccd508291d868a83bb71f4ec7bbccfd",
+  "proto/PurchaseData_pb2.py": "e249ab7f7a3d9594b69ecbafd10aaf8a6000a3818b8a31b7592d6a89b12a5508",
+  "proto/WholeLandTokenData_pb2.py": "5a366f13156fa5afc9ed2be3334377db0427dcf05e93322d5988b051f4dbb919",
+  "proto/__init__.py": "ea077732f119786f8a01473e4cbc72864488c075c8ffc240f32bf5378f60b1fc",
+  "requirements.txt": "3410e6a273ce6da1568fce661d6419463381ef9ac069cf26aecb279a59745346",
+  "templates/base.html": "ebe9866725ba598405fe66a58c313b0c9d53f9a1b2e028a42ab547d13fb46080",
+  "templates/dashboard.html": "31f25a45f313aa5549f6c92b490bfccd8d27cdc019305b230dd6ad9335ff9573",
+  "tsto_admin.py": "dc98dab9a275940671eb0d1ff34d37423bb87be1b37c7ccfb82a43668a7a061d",
+  "tsto_server.py": "04242b7674c77473e14a173c033fdbaf1cb5beaf0b6d0b19ef173b9d5e036e97"
+ },
+ "repository": "sp00nznet/tsto-springfield"
+}

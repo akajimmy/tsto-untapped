@@ -12,8 +12,17 @@ It can be run again at any time, after a stop or for an update: finished steps a
 shortcuts where --shortcuts says so.
 
 The tools come from the addresses in TOOLS, each file checked against the checksum written here. --downloads names a
-folder that may already hold them; --offline refuses to download anything. The 4 GB of game content is not fetched
-here: the game downloads it at its first start.
+folder that may already hold them; --offline refuses to download anything.
+
+Two versions (--server):
+    springfield  Project Springfield's APK (4.70.5) and their online server. The 4 GB of game content is not fetched
+                 here: the game downloads it from them at its first start.
+    local        EA's own APK (4.69.5) and a server on this PC, fully offline. The server is sp00nznet's tsto-springfield
+                 at the commit in server_files.json, downloaded from GitHub and checked file by file (it has no licence,
+                 so it is never part of this project). Its libraries come from PyPI like the others. The game's content,
+                 3.4 GB, comes from EA's own content server (ea_content.py) into app\\content, which the local server
+                 serves. The town is app\\towns\\mytown; --town FILE starts from that file (a town backup) instead of a
+                 new town.
 
 Exit code 0 done, 1 a problem the player can read (the last line, "PROBLEM: ..."), 2 a fault in this script.
 """
@@ -23,7 +32,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -64,12 +75,45 @@ TOOLS = {
                 "certifi-2026.11.20-py3-none-any.whl",
                 127913, "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"),
 }
+# The local server's libraries: the versions its tests ran with (2026-12-09/10).
+SERVER_TOOLS = {
+    "blinker": (PYPI + "10/cb/f2ad4230dc2eb1a74edf38f1a38b9b52277f75bef262d8908e60d957e13c/blinker-1.9.0-py3-none-any.whl",
+                8458, "ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc"),
+    "click": (PYPI + "31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl",
+              126163, "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"),
+    "flask": (PYPI + "7f/9c/34f6962f9b9e9c71f6e5ed806e0d0ff03c9d1b0b2340088a0cf4bce09b18/flask-3.1.3-py3-none-any.whl",
+              103424, "f4bcbefc124291925f1a26446da31a5178f9483862233b23c0c96a20701f670c"),
+    "flask-inflate": (PYPI + "a3/1c/197d7c92a64e202f65fd641e366b961ab2079aa90a68b2a88208d1280114/"
+                      "Flask_Inflate-0.3-py3-none-any.whl",
+                      2860, "18543cf2b65a96f1479a90e7017a57555e36b14e9f08f1f632df04e83d791313"),
+    "itsdangerous": (PYPI + "04/96/92447566d16df59b2a776c0fb82dbc4d9e07cd95062562af01e408583fc4/"
+                     "itsdangerous-2.2.0-py3-none-any.whl",
+                     16234, "c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef"),
+    "jinja2": (PYPI + "62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+               134899, "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"),
+    "markupsafe": (PYPI + "6f/36/163da64de88a13db79214ef75fa041be7fa13bdb42261cf5b7484de14bfb/"
+                   "markupsafe-3.0.4-cp313-cp313-win_amd64.whl",
+                   14313, "1f1f9477e174582b0a1b583d60b66e1f2cf5d3fe12cee985e4aedf44766600e5"),
+    "protobuf": (PYPI + "8a/55/b77bda4e5e5f5971fb51b07663694690e9afdb9402136c16a522bd621cad/"
+                 "protobuf-7.36.2-cp310-abi3-win_amd64.whl",
+                 456514, "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353"),
+    "pyjwt": (PYPI + "50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl",
+              33860, "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193"),
+    "werkzeug": (PYPI + "a1/38/df03f564f43cec2684823f3cccae1a652ee7face1cbaa76fb223096e64d7/werkzeug-3.1.9-py3-none-any.whl",
+                 228700, "6392e50c78460ba618e5b21f08a71f59c99ce99cdc6cf6e3dd7e6ccca8754fab"),
+}
+with open(os.path.join(HERE, "server_files.json"), encoding="utf-8") as _f:
+    SERVER_FILES = json.load(_f)
+SERVER_ARCHIVE = ("https://codeload.github.com/%s/zip/%s" % (SERVER_FILES["repository"], SERVER_FILES["commit"]), 80520)
 WHEELS = ("pyelftools", "capstone", "pillow", "certifi")
 STEPS = ["Checking this PC and the APK", "Getting the tools", "Taking the game out of the APK",
          "Converting the game's code", "Building the game", "Putting the game together"]
+LOCAL_STEPS = STEPS[:5] + ["Setting up the server on this PC", STEPS[5], "Downloading the game's content from EA"]
+TOWN = "mytown"
 LIFT_LIBRARIES = ("libscorpio.so", "libc++_shared.so", "libopenal.so", "libNimble.so")
 LIFTED_MB = 498        # what the converter writes, for its progress
 BUILD_MB, CONTENT_MB = 2000, 4500
+EA_CONTENT_MB = 3500  # the packages, beside the 4500 the game unpacks them into
 QUIET = build_game.QUIET
 
 
@@ -78,9 +122,9 @@ class Problem(Exception):
 
 
 class Report:
-    def __init__(self, folder, lines=False):
+    def __init__(self, folder, lines=False, steps=STEPS):
         os.makedirs(folder, exist_ok=True)
-        self.lines = lines
+        self.lines, self.steps = lines, steps
         self.file = open(os.path.join(folder, "setup.log"), "a", encoding="utf-8", errors="replace")
         self.status = os.path.join(folder, "progress.txt")
         self.step, self.shown, self.lock = 0, None, threading.Lock()
@@ -95,7 +139,7 @@ class Report:
     def begin(self, number):
         self.end()
         self.step, self.shown, self.step_start = number, None, time.monotonic()
-        self.log("--- step %d: %s" % (number, STEPS[number - 1]))
+        self.log("--- step %d: %s" % (number, self.steps[number - 1]))
         self.progress(0)
 
     def end(self):
@@ -108,11 +152,11 @@ class Report:
         if percent == self.shown:
             return
         self.shown = percent
-        line = "%d %d %d %s" % (self.step, len(STEPS), percent, STEPS[self.step - 1])
+        line = "%d %d %d %s" % (self.step, len(self.steps), percent, self.steps[self.step - 1])
         if self.lines:
             print("@" + line, flush=True)
         elif percent % 10 == 0:
-            print("[%d/%d] %s: %d%%" % (self.step, len(STEPS), STEPS[self.step - 1], percent), flush=True)
+            print("[%d/%d] %s: %d%%" % (self.step, len(self.steps), self.steps[self.step - 1], percent), flush=True)
         self.write_status(line)
 
     def write_status(self, line):
@@ -174,6 +218,10 @@ class Install:
         self.generated = os.path.join(self.build, "generated")
         self.lift_libs = os.path.join(self.build, "libraries")
         self.python = os.path.join(self.app, "python", "python.exe")
+        self.local = a.server == "local"
+        self.tools_list = dict(TOOLS, **(SERVER_TOOLS if self.local else {}))
+        self.wheels = WHEELS + (tuple(SERVER_TOOLS) if self.local else ())
+        self.content = "work" if self.local else "work-springfield"
 
     def check(self):
         if sys.platform != "win32" or sys.getwindowsversion().build < 17763:
@@ -185,7 +233,9 @@ class Install:
         self.report.log("Windows %d, %d processors, memory %d MB (%d free), disk %d MB free" % (
             sys.getwindowsversion().build, os.cpu_count() or 0, total, free, disk))
         need = (0 if os.path.exists(os.path.join(self.build, "game", "arc_boot.exe")) else BUILD_MB)
-        need += 0 if os.path.isdir(os.path.join(self.app, "work-springfield", "assets", "dlc")) else CONTENT_MB
+        need += 0 if os.path.isdir(os.path.join(self.app, self.content, "assets", "dlc")) else CONTENT_MB
+        if self.local and not os.path.exists(os.path.join(self.app, "content", "complete.txt")):
+            need += EA_CONTENT_MB
         if disk < need:
             raise Problem("there is not enough room on this drive: the game needs %.1f GB and %.1f GB is free" % (
                 need / 1024, disk / 1024))
@@ -199,16 +249,21 @@ class Install:
                     if not left:
                         raise Problem("the game is running; close it and start the setup again")
                     time.sleep(0.5)
-        run(self.report, [sys.executable, os.path.join(HERE, "from_apk.py"), self.a.apk, "--check"],
-            "the APK could not be read")
+        run(self.report, [sys.executable, os.path.join(HERE, "from_apk.py"), self.a.apk, "--check"]
+            + (["--vanilla"] if self.local else []), "the APK could not be read")
+        if self.a.town and not os.path.isfile(self.a.town):
+            raise Problem("the town file %s is not there" % self.a.town)
 
     # Tools
 
-    def fetch(self, name, done, total):
-        url, size, want = TOOLS[name]
-        path = os.path.join(self.downloads, url.rsplit("/", 1)[1])
+    def fetch(self, name, done, total, url=None, size=None, good=None, file=None):
+        """A tool from TOOLS, or (url, size, good(path), file name) for one that is checked another way."""
+        if url is None:
+            url, size, want = self.tools_list[name]
+            good = lambda p: sha256(p) == want  # noqa: E731
+        path = os.path.join(self.downloads, file or url.rsplit("/", 1)[1])
         if os.path.exists(path):
-            if sha256(path) == want:
+            if good(path):
                 self.report.log("%s: already downloaded" % name)
                 return path
             self.report.log("%s: the file there is not the right one, downloading it again" % name)
@@ -229,7 +284,7 @@ class Install:
                         f.write(block)
                         got += len(block)
                         self.report.progress(0.7 * (done + got) / total)
-                if sha256(part) == want:
+                if good(part):
                     patiently(os.replace, part, path)
                     return path
                 self.report.log("%s: the download does not have the right checksum (%d bytes)" % (name, got))
@@ -270,11 +325,11 @@ class Install:
         self.report.log("unpacked %s" % what)
 
     def get_tools(self):
-        names = [n for n in TOOLS if not (self.a.python and n in ("python",) + WHEELS)]
-        total, done, got = sum(TOOLS[n][1] for n in names), 0, {}
+        names = [n for n in self.tools_list if not (self.a.python and n in ("python",) + self.wheels)]
+        total, done, got = sum(self.tools_list[n][1] for n in names), 0, {}
         for n in names:
             got[n] = self.fetch(n, done, total)
-            done += TOOLS[n][1]
+            done += self.tools_list[n][1]
             self.report.progress(0.7 * done / total)
         # The compiler also holds the parts for other processors; only the ones for this game are unpacked.
         others = re.compile(r"^(aarch64|arm64ec|armv7|i686)-w64-mingw32/|^python/|^share/")
@@ -295,7 +350,7 @@ class Install:
         """app\\python: Python with the four packages, for the converter here and the game's script mods later."""
         folder = os.path.dirname(self.python)
         stamp = os.path.join(folder, "setup-made.txt")
-        what = "\n".join(os.path.basename(got[n]) for n in ("python",) + WHEELS)
+        what = "\n".join(os.path.basename(got[n]) for n in ("python",) + self.wheels) + ("\nserver" if self.local else "")
         try:
             with open(stamp, encoding="utf-8") as f:
                 if f.read() == what:
@@ -304,14 +359,15 @@ class Install:
             pass
         new = folder + ".new"
         remove_tree(new, self.app)
-        for n in ("python",) + WHEELS:
+        for n in ("python",) + self.wheels:
             with zipfile.ZipFile(got[n]) as z:
                 z.extractall(new if n == "python" else os.path.join(new, "packages"))
         pth = [n for n in os.listdir(new) if n.endswith("._pth")]
         if len(pth) != 1:
             raise Problem("the Python package is not the one this setup knows")
         with open(os.path.join(new, pth[0]), "a", encoding="ascii") as f:
-            f.write("\npackages\n")
+            # This Python leaves out the folder of the script it runs, and the server imports its own files from there.
+            f.write("\npackages\n" + ("..\\server\n" if self.local else ""))
         with open(os.path.join(new, "setup-made.txt"), "w", encoding="utf-8") as f:
             f.write(what)
         remove_tree(folder, self.app)
@@ -322,8 +378,8 @@ class Install:
 
     def from_apk(self):
         run(self.report, [self.python, os.path.join(HERE, "from_apk.py"), self.a.apk, "--root", self.app,
-                          "--content", "work-springfield", "--lift", self.lift_libs, "--replace"],
-            "the game could not be taken out of the APK")
+                          "--content", self.content, "--lift", self.lift_libs, "--replace"]
+            + (["--vanilla"] if self.local else []), "the game could not be taken out of the APK")
 
     def convert(self):
         tools = os.path.join(SOURCE, "androidrecomp", "tools")
@@ -372,7 +428,10 @@ class Install:
         self.put(src("run-tsto.bat.example"), "app", "run-tsto.bat")
         self.put(src("settings-default.ini"), "app", "settings-default.ini")
         self.put(src("profiles", "profiles.ps1"), "app", "profiles", "profiles.ps1")
-        self.put(src("profiles", "springfield.ini"), "app", "profiles", "springfield.ini")
+        if self.local:
+            self.local_profile()
+        else:
+            self.put(src("profiles", "springfield.ini"), "app", "profiles", "springfield.ini")
         self.put(src("tools", "mod_scripts.py"), "app", "tools", "mod_scripts.py")
         for n in os.listdir(src("mods", "art")):
             if n.endswith(".png"):
@@ -383,7 +442,7 @@ class Install:
         current = os.path.join(self.app, "profiles", "current.txt")
         if not os.path.exists(current):
             with open(current, "w", encoding="ascii") as f:
-                f.write("springfield\n")
+                f.write("local\n" if self.local else "springfield\n")
         # The game's scripts are not here yet. With this folder there, play.ps1 and the game add the mods to them
         # as they arrive.
         os.makedirs(os.path.join(self.app, "mods", "overlay", "dlc"), exist_ok=True)
@@ -421,9 +480,112 @@ class Install:
             run(self.report, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
                 "the shortcuts could not be made")
 
+    # The local version
+
+    def server_config(self, new):
+        """The server's settings: the player's own when there are some (their port and town), else the server's
+        defaults from new, set up for this PC."""
+        path = os.path.join(self.app, "server", "config.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        with open(os.path.join(new, "config.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        port = free_port()
+        config.update({
+            "listening_ip": "127.0.0.1",  # only this PC
+            "listening_port": port,
+            "server_url": "http://127.0.0.1:%d" % port,
+            "dlc_dir": os.path.join("..", "content"),
+            "towns_dir": os.path.join("..", "towns"),
+            "active_town": TOWN,
+            "secret_key": secrets.token_hex(32),  # its own, never the one in the server's repository
+        })
+        # The game's own font draws its labels wrong in the port; the local tests ran with it off (2026-12-09).
+        for entry in config.get("protoClientConfig", []):
+            if str(entry[1]).startswith("CustomFontEnabled."):
+                entry[2] = "0"
+        return config
+
+    def server(self):
+        url, size = SERVER_ARCHIVE
+        commit, files = SERVER_FILES["commit"], SERVER_FILES["files"]
+        top = "tsto-springfield-%s/" % commit
+
+        def good(path):
+            try:
+                with zipfile.ZipFile(path) as z:
+                    return all(hashlib.sha256(z.read(top + n)).hexdigest() == h for n, h in files.items())
+            except (OSError, KeyError, zipfile.BadZipFile):
+                return False
+        archive = self.fetch("server", 0, size, url, size, good, "tsto-springfield-%s.zip" % commit[:12])
+        self.report.progress(0.5)
+        folder, new = os.path.join(self.app, "server"), os.path.join(self.app, "server.new")
+        remove_tree(new, self.app)
+        with zipfile.ZipFile(archive) as z:
+            for n in files:
+                path = os.path.join(new, *n.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(z.read(top + n))
+        config = self.server_config(new)
+        with open(os.path.join(new, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2)
+        with open(os.path.join(new, "FROM.txt"), "w", encoding="utf-8") as f:
+            f.write("https://github.com/%s at %s, set up by the Tapped Out Untapped setup. Its own README says whose "
+                    "it is.\n" % (SERVER_FILES["repository"], commit))
+        remove_tree(folder, self.app)
+        patiently(os.replace, new, folder)
+        towns = os.path.join(self.app, "towns")
+        os.makedirs(towns, exist_ok=True)
+        town = os.path.join(towns, config.get("active_town") or TOWN)
+        if self.a.town:
+            if not os.path.exists(town):
+                shutil.copyfile(self.a.town, town)
+                self.report.log("the town starts from %s" % self.a.town)
+            elif sha256(town) != sha256(self.a.town):
+                raise Problem("this game already has a town; the setup does not replace it with %s"
+                              % os.path.basename(self.a.town))
+        self.report.log("local server: port %s, town %s" % (config["listening_port"], "there" if os.path.exists(town)
+                                                           else "new at the first start"))
+
+    def local_profile(self):
+        with open(os.path.join(self.app, "server", "config.json"), encoding="utf-8") as f:
+            port = json.load(f)["listening_port"]
+        address = "127.0.0.1:%d" % port
+        path = os.path.join(self.app, "profiles", "local.ini")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.write("# Made by the setup. The server on this PC (app\\server), with your town in app\\towns.\n"
+                    "Name = On this PC\nDescription = Your own town on this PC, fully offline.\n"
+                    "Server = http://%s\nContent = http://%s/gameassets/\nLocalServer = yes\nRedirect = %s\n"
+                    "Allow =\nWork = work\nLog = _play.log\nTraceNet = no\n" % (address, address, address))
+        patiently(os.replace, path + ".new", path)
+
+    def get_content(self):
+        folder = os.path.join(self.app, "content")
+        done = os.path.join(folder, "complete.txt")
+        if os.path.exists(done):
+            self.report.log("the content is already there")
+            return
+        import ea_content
+        c = ea_content.Content(folder, self.a.content_from, self.report.log, self.report.progress)
+        try:
+            count = c.all()
+        except ea_content.Gone as e:
+            raise Problem("%s. The offline version cannot get the game's content without it" % e)
+        except OSError as e:
+            raise Problem("the game's content could not be downloaded completely (%s); start the setup again to go on"
+                          % e)
+        with open(done, "w", encoding="utf-8") as f:
+            f.write("%d files from EA's content server, %s\n" % (count, time.strftime("%Y-%m-%d %H:%M")))
+
     def all(self):
-        for number, step in enumerate((self.check, self.get_tools, self.from_apk, self.convert, self.compile,
-                                       self.assemble), 1):
+        steps = [self.check, self.get_tools, self.from_apk, self.convert, self.compile, self.assemble]
+        if self.local:
+            steps[5:5] = [self.server]  # before assemble, which writes the profile
+            steps.append(self.get_content)
+        for number, step in enumerate(steps, 1):
             self.report.begin(number)
             step()
         self.report.end()
@@ -448,6 +610,18 @@ def watch(report, stop_file):
     threading.Thread(target=look, daemon=True).start()
 
 
+def free_port():
+    """The first free port from 9000 on, for the local server."""
+    for port in range(9000, 9100):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass
+    raise Problem("no free network port was found for the local server (9000 to 9099 are all in use)")
+
+
 def remove_tree(path, inside):
     """Deletes a folder this script made, and only inside the folder it belongs to."""
     path, inside = os.path.abspath(path), os.path.abspath(inside)
@@ -468,13 +642,22 @@ def main():
     ap.add_argument("--shortcuts", action="append", default=[], metavar="FOLDER", help="also put shortcuts there")
     ap.add_argument("--stop-file", help="stop when this file appears, or when the program that started this ends")
     ap.add_argument("--lines", action="store_true", help="print each progress line, with an @ in front (for the wizard)")
+    ap.add_argument("--server", choices=("springfield", "local"), default="springfield",
+                    help="springfield: Project Springfield's APK and server; local: EA's APK and a server on this PC")
+    ap.add_argument("--town", help="local: start from this town file (a backup) instead of a new town")
+    ap.add_argument("--content-from", help="local: take the game's content from this folder where it is already")
     a = ap.parse_args()
     a.apk = os.path.abspath(a.apk)
+    if (a.town or a.content_from) and a.server != "local":
+        ap.error("--town and --content-from are for --server local")
+    a.town = a.town and os.path.abspath(a.town)
+    a.content_from = a.content_from and os.path.abspath(a.content_from)
     dest = os.path.abspath(a.dest)
     if os.path.isdir(dest) and os.listdir(dest) and not os.path.isdir(os.path.join(dest, "build")):
         print("PROBLEM: %s already holds other files; choose an empty folder" % dest)
         return 1
-    report = Report(os.path.join(dest, "build"), a.lines)
+    steps = LOCAL_STEPS if a.server == "local" else STEPS
+    report = Report(os.path.join(dest, "build"), a.lines, steps)
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # the PC does not go to sleep meanwhile
     if a.stop_file:
         watch(report, a.stop_file)
@@ -482,7 +665,7 @@ def main():
         report.log("the tools could not be tied to the setup; after a stop they may run on for a moment")
     try:
         Install(a, report).all()
-        report.write_status("%d %d 100 Done" % (len(STEPS), len(STEPS)))
+        report.write_status("%d %d 100 Done" % (len(steps), len(steps)))
         report.log("done in %.0f s" % (time.monotonic() - report.start))
         print("done: %s" % os.path.join(dest, "Tapped Out.exe"))
         return 0
@@ -494,7 +677,7 @@ def main():
         report.log(traceback.format_exc())
         text, code = "the setup failed (%s: %s)" % (type(e).__name__, e), 2
     report.log("PROBLEM: " + text)
-    report.write_status("%d %d -1 %s" % (report.step, len(STEPS), text))
+    report.write_status("%d %d -1 %s" % (report.step, len(steps), text))
     print("PROBLEM: %s\nDetails: %s" % (text, report.file.name), flush=True)
     return code
 

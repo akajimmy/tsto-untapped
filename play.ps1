@@ -209,15 +209,23 @@ if ($DryRun) {
 if (-not (Test-Path "$T\stable\arc_boot.exe")) { throw "the game is not built yet: there is no arc_boot.exe in $T\stable (run the setup)" }
 if (-not (Test-Path $work)) { throw "the profile's state folder $work does not exist" }
 
+# The local server: started here when it is not answering on the profile's address, and stopped again when the game
+# ends (it writes the town on every save, before it answers, so nothing is lost). One that was already running is left
+# alone (2026-12-10: the setup's offline version picks its own port, so the address comes from the profile).
+$startedServer = $null
 if ($p.LocalServer -eq "yes") {
     $up = $false
-    try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 3 | Out-Null; $up = $true } catch {}
+    try { Invoke-WebRequest -UseBasicParsing "$($p.Server.TrimEnd('/'))/probe" -TimeoutSec 3 | Out-Null; $up = $true } catch {}
     if (-not $up) {
         Write-Host "starting the local server..."
-        Start-Process -FilePath $serverPython -ArgumentList "-u", "tsto_server.py" `
-            -WorkingDirectory "$T\server" -WindowStyle Hidden `
+        $startedServer = Start-Process -FilePath $serverPython -ArgumentList "-u", "tsto_server.py" `
+            -WorkingDirectory "$T\server" -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput "$T\_server-play.log" -RedirectStandardError "$T\_server-play.err"
-        Start-Sleep -Seconds 4
+        foreach ($i in 1..30) {
+            Start-Sleep -Milliseconds 500
+            try { Invoke-WebRequest -UseBasicParsing "$($p.Server.TrimEnd('/'))/probe" -TimeoutSec 2 | Out-Null; break } catch {}
+            if ($startedServer.HasExited) { throw "the local server stopped at once; see $T\_server-play.err" }
+        }
     }
 }
 
@@ -230,4 +238,10 @@ Write-Host "starting the game (log: $($p.Log))..."
 # The game's own exit code (0 closed normally, 2 a fault), for Tapped Out.exe to report (2026-12-01).
 $code = $LASTEXITCODE
 Write-Host "the game ended (exit $code)"
+if ($startedServer -and -not $startedServer.HasExited) {
+    # The server's Python can start a second one (a virtual environment's does); both go.
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$($startedServer.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Process -Id $startedServer.Id -Force -ErrorAction SilentlyContinue
+    Write-Host "the local server was stopped"
+}
 exit $code

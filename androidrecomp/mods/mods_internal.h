@@ -223,6 +223,7 @@ bool WeatherGridSource(game::Hooked& h);
 bool WeatherUpdateSource(game::Hooked& h, uint64_t (*grid_for)(uint64_t tile));
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
+void InstallDownload();  // download.cpp: the dialog for content downloads of 100 MB or more (ARC_LARGE_DOWNLOAD)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)
 
 bool TownShowing(uint64_t mgr);                                         // town.cpp

@@ -71,6 +71,7 @@ void Install() {
   detail::InstallIndicators();
   detail::InstallTown();
   detail::InstallTitle();
+  detail::InstallDownload();
   detail::InstallTap();
 }
 

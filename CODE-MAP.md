@@ -740,6 +740,8 @@ Where things are, how to build, the server profiles, the friend package.
 
 - **Building with llvm-mingw (2026-12-09, confirmed in hidden runs: the quick set, video-smooth, close-save, fault-exit)**: the port also builds with clang, its linker and the mingw-w64 headers alone, no Visual Studio (androidrecomp\CMakeLists.txt, the MINGW branches; -fms-extensions for __try, xaudio2_9, -O2 through ARC_BOOT_OPT). The generated code from a clean clone and the APK is identical to the one in use.
 
+- **The setup script (2026-12-09, run once from the APK to a game that passed hidden runs)**: setup\install.py drives from_apk.py, the lifter, setup\build_game.py (compiles with llvm-mingw without CMake; its settings have to follow the MINGW branches of androidrecomp\CMakeLists.txt) and the launcher programs. An installed copy has the game in app\ and only the springfield profile.
+
 - **Normal exit (2026-12-09)**: main leaves with _exit after the saves. Returning ran the static destructors, which unmap the library while the game's threads still run; a thread then faulted now and then (runs hud9, tm-on, mingw1).
 
 - **androidrecomp\build-opt**: the test build. _build_opt.cmd rebuilds it; _run.cmd always runs it.

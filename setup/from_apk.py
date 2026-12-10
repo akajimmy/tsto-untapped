@@ -1,4 +1,4 @@
-"""from_apk.py APK [--root DIR] -- everything the port takes out of the player's own APK.
+"""from_apk.py APK [--root DIR] [--content FOLDER] [--lift DIR] -- everything the port takes out of the player's own APK.
 
 Checks that the APK holds the one game build the port is made for (SHA-256 of its libscorpio.so), then writes into
 DIR (default: this repository's folder):
@@ -9,6 +9,9 @@ DIR (default: this repository's folder):
     work-springfield\\init-meta.txt  the settings Android hands the game (the manifest's meta-data)
     tsto.ico                     the window icon, from the APK's launcher icon
     cacerts-android\\             certificate authorities under the file names the game's OpenSSL looks for
+
+--content names another folder than work for the content, --lift another place for the lifter's libraries (install.py
+uses both).
 
 Files that are already there and equal are left alone; one that differs is an error unless --replace is given. Needs
 Pillow for the icon, otherwise only Python itself. All of the output is game data or made on this PC: never commit it.
@@ -22,6 +25,7 @@ import re
 import ssl
 import struct
 import sys
+import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -175,10 +179,13 @@ def subject_hash_old(der):
 
 
 def root_certificates():
-    """The Mozilla list that comes with Python's pip, plus the roots Windows trusts for web servers."""
+    """Mozilla's list (the certifi package, or the copy in pip), plus the roots Windows trusts for web servers."""
     ders = {}
     try:
-        from pip._vendor import certifi
+        try:
+            import certifi  # the setup's own Python has it as a package
+        except ImportError:
+            from pip._vendor import certifi
         text = open(certifi.where(), encoding="ascii", errors="ignore").read()
         for body in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", text, re.S):
             ders[base64.b64decode(body)] = 1
@@ -192,6 +199,16 @@ def root_certificates():
 
 
 # --- The steps -------------------------------------------------------------------------------------------------------
+
+def patiently(action, *args):
+    """A virus scanner can still hold a new file open, and Windows then refuses to rename it: try for a minute."""
+    for _ in range(120):
+        try:
+            return action(*args)
+        except PermissionError:
+            time.sleep(0.5)
+    return action(*args)
+
 
 class Writer:
     def __init__(self, root, replace):
@@ -209,7 +226,7 @@ class Writer:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".part", "wb") as f:
             f.write(data)
-        os.replace(path + ".part", path)
+        patiently(os.replace, path + ".part", path)
         self.wrote += 1
 
 
@@ -242,6 +259,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("apk")
     ap.add_argument("--root", default=ROOT)
+    ap.add_argument("--content", default="work")
+    ap.add_argument("--lift")
     ap.add_argument("--replace", action="store_true")
     ap.add_argument("--check", action="store_true", help="only say whether this APK is the right one")
     a = ap.parse_args()
@@ -252,13 +271,14 @@ def main():
     w = Writer(a.root, a.replace)
     for lib in SHIPPED:
         w.put("lib-shipped/arm64-v8a/" + lib, z.read(LIB_DIR + lib))
+    lift = Writer(a.lift, a.replace) if a.lift else w
     for lib in LIFTED:
-        w.put("work/lib/arm64-v8a/" + lib, z.read(LIB_DIR + lib))
+        lift.put(("" if a.lift else "work/lib/arm64-v8a/") + lib, z.read(LIB_DIR + lib))
     print("libraries done", flush=True)
     for n in z.namelist():
         parts = n.split("/")
         if len(parts) > 2 and parts[0] == "assets" and parts[1] in CONTENT and parts[-1] and ".." not in parts:
-            w.put("work/" + n, z.read(n))
+            w.put(a.content + "/" + n, z.read(n))
     print("content done", flush=True)
     meta = manifest_meta(z.read("AndroidManifest.xml"), default_strings(z.read("resources.arsc")))
     if not any(k == "MayhemServerURL" for k, _ in meta):
@@ -270,7 +290,8 @@ def main():
         for der in root_certificates():
             h = subject_hash_old(der)
             count[h] = count.get(h, -1) + 1
-            w.put("cacerts-android/%s.%d" % (h, count[h]), ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
+            w.put("cacerts-android.new/%s.%d" % (h, count[h]), ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
+        patiently(os.replace, os.path.join(a.root, "cacerts-android.new"), os.path.join(a.root, "cacerts-android"))
         print("certificates done (%d)" % sum(n + 1 for n in count.values()), flush=True)
     print("from the APK: %d files written, %d already there" % (w.wrote, w.same), flush=True)
     return 0

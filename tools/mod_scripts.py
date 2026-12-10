@@ -634,12 +634,13 @@ def mod_one(script_dir, menu, out_root, store_settings):
     added["mod_ico_sortfilter.rgb"] = png_to_rgb(sf, premultiply=True)
     added.update(bar_piece_files())
     write_package(scripts[0], out_root, changed, added)
-    stale = os.path.join(out_root, os.path.relpath(menu[0], ASSETS))
-    for f in ("0", "1"):
-        p = os.path.join(stale, f)
-        if os.path.exists(p):
-            os.remove(p)
-            print(f"removed stale overlay copy {p}")
+    for m in menu:  # none yet while a new player's content is still downloading
+        stale = os.path.join(out_root, os.path.relpath(m, ASSETS))
+        for f in ("0", "1"):
+            p = os.path.join(stale, f)
+            if os.path.exists(p):
+                os.remove(p)
+                print(f"removed stale overlay copy {p}")
     return 0
 
 

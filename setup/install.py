@@ -35,6 +35,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -115,6 +116,17 @@ LIFTED_MB = 498        # what the converter writes, for its progress
 BUILD_MB, CONTENT_MB = 2000, 4500
 EA_CONTENT_MB = 3500  # the packages, beside the 4500 the game unpacks them into
 QUIET = build_game.QUIET
+
+
+def https_context():
+    """Windows' own certificates plus certifi's from beside python.exe (the setup puts it there). A new Windows has
+    only a few root certificates until something asks Windows for one, and Python's downloads do not: GitHub was
+    refused in Windows Sandbox, 2026-12-10. Windows' own stay in, for certificates a company adds."""
+    context = ssl.create_default_context()
+    pem = os.path.join(os.path.dirname(sys.executable), "cacert.pem")
+    if os.path.exists(pem):
+        context.load_verify_locations(cafile=pem)
+    return context
 
 
 class Problem(Exception):
@@ -276,7 +288,7 @@ class Install:
             try:
                 request = urllib.request.Request(url, headers={"User-Agent": "tsto-untapped-setup"})
                 got = 0
-                with urllib.request.urlopen(request, timeout=60) as r, open(part, "wb") as f:
+                with urllib.request.urlopen(request, timeout=60, context=https_context()) as r, open(part, "wb") as f:
                     while got <= size:
                         block = r.read(1 << 18)
                         if not block:

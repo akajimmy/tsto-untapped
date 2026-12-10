@@ -52,6 +52,7 @@ ExtraDiskSpaceRequired=6815744000
 [Files]
 Source: "{#Stage}\source.zip"; Flags: dontcopy
 Source: "{#Stage}\{#PythonZip}"; Flags: dontcopy nocompression
+Source: "{#Stage}\cacert.pem"; Flags: dontcopy
 
 ; The folder is made before Inno gets to it, so it has to be told to remove it.
 [Dirs]
@@ -197,6 +198,10 @@ begin
   ExtractTemporaryFile('{#PythonZip}');
   ExtractArchive(ExpandConstant('{tmp}\{#PythonZip}'), ExpandConstant('{tmp}\python'), '', True, nil);
   ExtractArchive(ExpandConstant('{tmp}\source.zip'), ExpandConstant('{tmp}\source'), '', True, nil);
+  { Beside python.exe, where install.py's downloads look for it. }
+  ExtractTemporaryFile('cacert.pem');
+  if not CopyFile(ExpandConstant('{tmp}\cacert.pem'), ExpandConstant('{tmp}\python\cacert.pem'), False) then
+    RaiseException('the certificates could not be unpacked');
   Ready := True;
 end;
 

@@ -60,6 +60,17 @@ def main():
             urllib.request.urlretrieve(url, python)
         if install.sha256(python) != want:
             sys.exit("the Python package does not have the right checksum")
+        # certifi's certificates, for the setup's own downloads (see install.https_context).
+        url, _, want = install.TOOLS["certifi"]
+        wheel = os.path.join(os.path.dirname(a.python_zip), url.rsplit("/", 1)[1]) if a.python_zip else ""
+        if not os.path.exists(wheel):
+            import urllib.request
+            wheel = os.path.join(stage, url.rsplit("/", 1)[1])
+            urllib.request.urlretrieve(url, wheel)
+        if install.sha256(wheel) != want:
+            sys.exit("the certifi package does not have the right checksum")
+        with zipfile.ZipFile(wheel) as z, open(os.path.join(stage, "cacert.pem"), "wb") as f:
+            f.write(z.read("certifi/cacert.pem"))
         os.makedirs(a.out, exist_ok=True)
         subprocess.run([a.iscc, "/Qp", "/DVersion=" + a.version, "/DStage=" + stage, "/DPythonZip=" + name,
                         "/DOut=" + os.path.abspath(a.out), os.path.join(HERE, "setup.iss")], check=True)

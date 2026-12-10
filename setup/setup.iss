@@ -81,7 +81,7 @@ var
   ApkPage, TownPage: TInputFileWizardPage;
   BuildPage: TOutputProgressWizardPage;
   StopButton: TNewButton;
-  Problem, StopFile, ShownFor: String;
+  Problem, StopFile, ShownFor, InnoDiskText: String;
   Stopping, Ready: Boolean;
 
 function Build(const Path: String): String;
@@ -169,10 +169,20 @@ begin
     if ApkPage.Values[0] = '' then
       ApkPage.Values[0] := GetPreviousData('Apk-' + ServerName, '');
   end;
+  { Inno's figure is ExtraDiskSpaceRequired, the online version's; the offline one also keeps EA's content (3.4 GB). }
+  if CurPageID = wpSelectDir then begin
+    if InnoDiskText = '' then
+      InnoDiskText := WizardForm.DiskSpaceLabel.Caption;
+    if Offline then
+      WizardForm.DiskSpaceLabel.Caption := 'At least 9.8 GB of free disk space is required.'
+    else
+      WizardForm.DiskSpaceLabel.Caption := InnoDiskText;
+  end;
   if CurPageID = wpFinished then
     if Offline then
       WizardForm.FinishedLabel.Caption := 'The game is ready. It plays offline, with your town on this PC.' + #13#10#13#10 +
-        'Its first start unpacks the game''s content, which takes a few minutes once. After that it starts much faster.'
+        'Its first start asks to download about 3 GB: choose Allow. That comes from this PC and takes a few minutes ' +
+        'once. After that it starts much faster.'
     else
       WizardForm.FinishedLabel.Caption := 'The game is ready.' + #13#10#13#10 + 'Its first start asks to download ' +
         'the rest of the game from Project Springfield, about 4 GB. After that it starts much faster.';

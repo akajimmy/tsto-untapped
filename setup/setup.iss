@@ -48,6 +48,10 @@ ExtraDiskSpaceRequired=6815744000
 Source: "{#Stage}\source.zip"; Flags: dontcopy
 Source: "{#Stage}\{#PythonZip}"; Flags: dontcopy nocompression
 
+; The folder is made before Inno gets to it, so it has to be told to remove it.
+[Dirs]
+Name: "{app}"; Flags: uninsalwaysuninstall
+
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 

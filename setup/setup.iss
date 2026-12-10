@@ -179,7 +179,7 @@ begin
     else
       WizardForm.DiskSpaceLabel.Caption := InnoDiskText;
   end;
-  if CurPageID = wpFinished then
+  if CurPageID = wpFinished then begin
     if Offline then
       WizardForm.FinishedLabel.Caption := 'The game is ready. It plays offline, with your town on this PC.' + #13#10#13#10 +
         'Its first start asks to download about 3 GB: choose Allow. That comes from this PC and takes a few minutes ' +
@@ -187,6 +187,11 @@ begin
     else
       WizardForm.FinishedLabel.Caption := 'The game is ready.' + #13#10#13#10 + 'Its first start asks to download ' +
         'the rest of the game from Project Springfield, about 4 GB. After that it starts much faster.';
+    { Inno sized the label and placed the Launch box for the one-line text; the box covered the last line (seen in
+      Windows Sandbox, 2026-12-10). }
+    WizardForm.FinishedLabel.AdjustHeight;
+    WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(12);
+  end;
 end;
 
 { Python and the port's source in the setup's own temporary folder, for checking the APK. }

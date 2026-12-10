@@ -36,7 +36,7 @@ InfoBeforeFile=about.txt
 UninstallFilesDir={app}\uninstall
 UninstallDisplayName={#Name}
 UninstallDisplayIcon={app}\Tapped Out.exe
-ArchiveExtraction=enhanced/nopassword
+ArchiveExtraction=full
 Compression=lzma2
 SolidCompression=no
 OutputDir={#Out}
@@ -75,6 +75,13 @@ var
 function Build(const Path: String): String;
 begin
   Result := AddBackslash(WizardDirValue) + 'build\' + Path;
+end;
+
+function RemovePeriod(const S: String): String;
+begin
+  Result := S;
+  while (Result <> '''') and (Result[Length(Result)] = '.') do
+    SetLength(Result, Length(Result) - 1);
 end;
 
 procedure InitializeWizard;
@@ -160,7 +167,7 @@ begin
     Prepare;
     Result := RunPython(AddQuotes(ExpandConstant('{tmp}\source\setup\from_apk.py')) + ' ' + AddQuotes(ApkPage.Values[0]) + ' --check');
   except
-    Problem := GetExceptionMessage;
+    Problem := RemovePeriod(GetExceptionMessage);
   finally
     WizardForm.NextButton.Enabled := True;
   end;
@@ -242,7 +249,7 @@ begin
         ' --stop-file ' + AddQuotes(StopFile) + ' --lines --jobs ' + ExpandConstant('{param:JOBS|0}');
       Result := RunPython(Params);
     except
-      Problem := GetExceptionMessage;
+      Problem := RemovePeriod(GetExceptionMessage);
     end;
   finally
     BuildPage.Hide;

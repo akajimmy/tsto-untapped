@@ -7,7 +7,7 @@ if "%J%"=="" set J=6
 cd /d "%~dp0androidrecomp"
 (
   echo === configure
-  cmake -S . -B build-lifted -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated -DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN% -DVCPKG_TARGET_TRIPLET=x64-windows
+  cmake -S . -B build-lifted -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN%" -DVCPKG_TARGET_TRIPLET=x64-windows
   echo === build
   cmake --build build-lifted --target arc_boot -j %J%
   echo === exit %ERRORLEVEL%

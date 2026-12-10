@@ -191,10 +191,14 @@ class Install:
                 need / 1024, disk / 1024))
         exe = os.path.join(self.app, "stable", "arc_boot.exe")
         if os.path.exists(exe):
-            try:
-                open(exe, "r+b").close()
-            except PermissionError:
-                raise Problem("the game is running; close it and start the setup again")
+            for left in range(20, -1, -1):  # Windows can hold the file for a few seconds after the game has closed
+                try:
+                    open(exe, "r+b").close()
+                    break
+                except PermissionError:
+                    if not left:
+                        raise Problem("the game is running; close it and start the setup again")
+                    time.sleep(0.5)
         run(self.report, [sys.executable, os.path.join(HERE, "from_apk.py"), self.a.apk, "--check"],
             "the APK could not be read")
 

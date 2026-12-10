@@ -285,18 +285,24 @@ function InitializeUninstall: Boolean;
 var
   Exe: String;
   F: TFileStream;
+  I: Integer;
 begin
   Result := True;
   Exe := ExpandConstant('{app}\app\stable\arc_boot.exe');
   if not FileExists(Exe) then
     exit;
-  try
-    F := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
-    F.Free;
-  except
-    SuppressibleMsgBox('The game is running. Close it and try again.', mbError, MB_OK, IDOK);
-    Result := False;
+  { Windows can hold the file for a few seconds after the game has closed. }
+  for I := 1 to 20 do begin
+    try
+      F := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
+      F.Free;
+      exit;
+    except
+      Sleep(500);
+    end;
   end;
+  SuppressibleMsgBox('The game is running. Close it and try again.', mbError, MB_OK, IDOK);
+  Result := False;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -324,7 +330,7 @@ begin
         if (Found.Name <> '.') and (Found.Name <> '..') and (CompareText(Found.Name, 'work-springfield') <> 0) and
             (CompareText(Found.Name, 'settings.ini') <> 0) and (CompareText(Found.Name, 'view.ini') <> 0) and
             (CompareText(Found.Name, 'window.ini') <> 0) then
-          DelTree(App + Found.Name, True, True, True);
+          DelTree(App + Found.Name, Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0, True, True);
       until not FindNext(Found);
     finally
       FindClose(Found);

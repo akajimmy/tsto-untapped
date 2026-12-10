@@ -1,0 +1,18 @@
+The Simpsons: Tapped Out: Untapped runs Tapped Out natively on Windows, connected to the Project Springfield community server.
+
+WHAT YOU NEED
+- The game's APK file from Project Springfield (https://teamtsto.org/), version 4.70.5. This setup contains no game files.
+- A Project Springfield account.
+- Windows 10 (version 1809 or later) or Windows 11, 64-bit.
+- About 6.5 GB of free space and an internet connection.
+
+WHAT THE SETUP DOES
+- It takes the game's code and pictures out of your APK.
+- It downloads free tools (a compiler and a few libraries, about 240 MB), and checks each one.
+- It converts the game's code and builds it on your PC. This takes about 15 minutes on a fast PC and can take an hour on a slower one.
+- Everything stays in the folder you choose. It needs no administrator rights.
+
+THE FIRST START
+The game then asks to download the rest of its content, about 3 GB.
+
+This is a free fan project. It is not made, endorsed or supported by Electronic Arts, Disney or Project Springfield. The Simpsons and Tapped Out belong to their owners.

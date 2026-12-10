@@ -18,6 +18,7 @@ here: the game downloads it at its first start.
 Exit code 0 done, 1 a problem the player can read (the last line, "PROBLEM: ..."), 2 a fault in this script.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -77,8 +78,9 @@ class Problem(Exception):
 
 
 class Report:
-    def __init__(self, folder):
+    def __init__(self, folder, lines=False):
         os.makedirs(folder, exist_ok=True)
+        self.lines = lines
         self.file = open(os.path.join(folder, "setup.log"), "a", encoding="utf-8", errors="replace")
         self.status = os.path.join(folder, "progress.txt")
         self.step, self.shown, self.lock = 0, None, threading.Lock()
@@ -107,7 +109,9 @@ class Report:
             return
         self.shown = percent
         line = "%d %d %d %s" % (self.step, len(STEPS), percent, STEPS[self.step - 1])
-        if percent % 10 == 0:
+        if self.lines:
+            print("@" + line, flush=True)
+        elif percent % 10 == 0:
             print("[%d/%d] %s: %d%%" % (self.step, len(STEPS), STEPS[self.step - 1], percent), flush=True)
         self.write_status(line)
 
@@ -420,6 +424,25 @@ class Install:
         self.report.end()
 
 
+def watch(report, stop_file):
+    """Ends the setup when the wizard asks for it (stop_file appears) or is gone. Every step stands a hard stop, and the
+    tools end with this process (stop_children_with_us)."""
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    parent = k.OpenProcess(0x00100000, False, os.getppid())  # SYNCHRONIZE
+
+    def look():
+        while True:
+            time.sleep(0.5)
+            gone = parent and k.WaitForSingleObject(parent, 0) == 0
+            if gone or os.path.exists(stop_file):
+                report.log("stopped: " + ("the setup window is gone" if gone else "asked by the player"))
+                print("PROBLEM: the setup was stopped", flush=True) if not gone else None
+                os._exit(1)
+    threading.Thread(target=look, daemon=True).start()
+
+
 def remove_tree(path, inside):
     """Deletes a folder this script made, and only inside the folder it belongs to."""
     path, inside = os.path.abspath(path), os.path.abspath(inside)
@@ -438,13 +461,18 @@ def main():
     ap.add_argument("--python", help="use this Python, which has the packages, instead of making app\\python")
     ap.add_argument("--jobs", type=int, default=0, help="files compiled at a time (default: by processors and memory)")
     ap.add_argument("--shortcuts", action="append", default=[], metavar="FOLDER", help="also put shortcuts there")
+    ap.add_argument("--stop-file", help="stop when this file appears, or when the program that started this ends")
+    ap.add_argument("--lines", action="store_true", help="print each progress line, with an @ in front (for the wizard)")
     a = ap.parse_args()
     a.apk = os.path.abspath(a.apk)
     dest = os.path.abspath(a.dest)
     if os.path.isdir(dest) and os.listdir(dest) and not os.path.isdir(os.path.join(dest, "build")):
         print("PROBLEM: %s already holds other files; choose an empty folder" % dest)
         return 1
-    report = Report(os.path.join(dest, "build"))
+    report = Report(os.path.join(dest, "build"), a.lines)
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # the PC does not go to sleep meanwhile
+    if a.stop_file:
+        watch(report, a.stop_file)
     if not build_game.stop_children_with_us():
         report.log("the tools could not be tied to the setup; after a stop they may run on for a moment")
     try:

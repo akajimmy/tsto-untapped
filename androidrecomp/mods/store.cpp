@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -650,6 +651,7 @@ void OptionsPressHook(Hooked& h) {
 // (8-byte entries) and its focus index at category +0x98. Method 40 of the menu (0xc03590) returns the first visible
 // card. show_category (0x8f0d28; store, category, 0, 0) is what a tab switch calls: it re-lays out the page at the
 // current screen size and starts it at the focus index.
+uint64_t g_store_mgr = 0;  // the menu manager while the store is open (StoreFrame)
 // StoreShow(menu, delta): first visible card + delta (clamped so four cards stay in view), then show_category. delta 0
 // re-shows in place (a resize). Returns false if a game call failed.
 bool StoreShow(uint64_t menu, int delta, bool* moved) {
@@ -686,11 +688,18 @@ bool StoreShow(uint64_t menu, int delta, bool* moved) {
   if (delta != 0 && want == cur) return true;  // already at that end
   Ref<int32_t>(cat + 0x98) = static_cast<int32_t>(want);
   Ref<uint8_t>(cat + 0xc9) = 1;  // selected, as the game's own category switch sets it
+  detail::StoreGridKeepSelection(true);
+  const auto t0 = std::chrono::steady_clock::now();
   g_store_focus = static_cast<int>(want);  // the display builder hook keeps this card (not "open at left")
-  const Result s = Call(0x8f0d28, {store, cat, 0, front ? 1ull : 0ull});
+  const Result s = [&] {
+    ReadableOnce once;
+    return Call(0x8f0d28, {store, cat, 0, front ? 1ull : 0ull});
+  }();
   g_store_focus = -1;
-  Log("[store] show_category%s: first card %ld -> %ld of %ld: %s\n", front ? " (front page)" : "", cur, want, cards,
-      s.ok ? "done" : "FAILED");
+  detail::StoreGridKeepSelection(false);
+  Log("[store] show_category%s: first card %ld -> %ld of %ld: %s (%.1f ms)\n", front ? " (front page)" : "", cur, want,
+      cards, s.ok ? "done" : "FAILED",
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
   *moved = true;
   return s.ok;
 }
@@ -704,6 +713,19 @@ uint64_t StoreElement(uint64_t menu, int idx) {
 }
 
 bool StoreReshow(uint64_t store_menu, bool* reshown) { return StoreShow(store_menu, 0, reshown); }
+
+bool StoreDragStart(int x, int y) {
+  const uint64_t mgr = g_store_mgr, sm = mgr ? detail::Menu(mgr, 91) : 0;
+  if (!sm || !detail::Showing(sm)) return false;
+  // Only the store and the HUD's menus (75, the currencies, stays up with it); any other is a popup over the store.
+  for (int id = 0; id < detail::kMenuCount; ++id) {
+    if (id == 91 || id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75) continue;
+    if (const uint64_t m = detail::Menu(mgr, id); m && detail::Showing(m)) return false;
+  }
+  return detail::StoreGridPullStart(sm, x, y);
+}
+void StoreDragTo(int y) { detail::StoreGridPullTo(y); }
+void StoreDragEnd() { detail::StoreGridPullEnd(); }
 
 namespace detail {
 
@@ -781,6 +803,7 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
   const uint64_t sm = Menu(mgr, 91);
   const bool open = sm && Readable(sm, 0xa8) && Ref<uint8_t>(sm + 0xa5) && Ref<uint64_t>(sm) == At(0x1a08098);
   out->store_open = open;
+  g_store_mgr = open ? mgr : 0;
   if (!open) {
     g_store_last_cat = 0;  // the next category built is a fresh open (open at left)
     g_sort_button = 0;     // no button is ours

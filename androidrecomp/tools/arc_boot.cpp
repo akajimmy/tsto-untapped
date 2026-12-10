@@ -3154,6 +3154,7 @@ int main(int argc, char** argv) {
         uint64_t button = 0;  // the button held by the mouse, 0 when none
         int down_x = 0, down_y = 0;
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
+        bool store = false;   // the drag is the store's rows or scrollbar (mods::StoreDragStart): no touch
         bool miss = false;    // a press held back from touch: left on no button, or any right press
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
         bool list = false;    // the held button is in a popup or other non-HUD menu (kept for logging and later use)
@@ -3670,6 +3671,14 @@ int main(int argc, char** argv) {
           fprintf(stderr, "[mouseui] press button %#llx id %#x\n", static_cast<unsigned long long>(b), ui_rd4(b + 0x90));
           return true;
         }
+        if (mui.store) {
+          mods::StoreDragTo(q.y);
+          if (q.kind == arc::Window::Pointer::Up) {
+            mods::StoreDragEnd();
+            mui.store = false;
+          }
+          return true;
+        }
         if (mui.drag) {
           // A hold in progress: a hand's couple of pixels of jiggle must not cancel the game's tap and hold (Nick,
           // 2026-12-02: "still needs to allow for slight natural jiggle of a couple pixels"), so moves within kDrag
@@ -3680,6 +3689,13 @@ int main(int argc, char** argv) {
             if (!drag_past(q.x, q.y, &dist, &ms)) return true;
             fprintf(stderr, "[mouseui] held press moved %d px after %lld ms: drag\n", dist, ms);
             mui.still = false;
+            if (mods::StoreDragStart(mui.down_x, mui.down_y)) {  // the store: the held touch is let go where it was
+              mui.drag = false;
+              mui.store = true;
+              alive = call(released, {static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
+              mods::StoreDragTo(q.y);
+              return true;
+            }
             alive = call(moved, {static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y),
                                  static_cast<uint32_t>(mui.down_x), static_cast<uint32_t>(mui.down_y), 0});
             return true;
@@ -3768,6 +3784,12 @@ int main(int argc, char** argv) {
           int dist = 0;
           long long ms = 0;
           if (!drag_past(q.x, q.y, &dist, &ms)) return true;
+          if (mods::StoreDragStart(mui.down_x, mui.down_y)) {
+            mui.miss = false;
+            mui.store = true;
+            mods::StoreDragTo(q.y);
+            return true;
+          }
           // A left or right drag: a touch drag from the press point (the town pans). Nick, 2026-12-02, after trying
           // left drags that moved nothing: "need to bring that back feels wrong".
           fprintf(stderr, "[mouseui] %s drag from %d,%d (%d px after %lld ms): touch takes over (pan)\n",
@@ -3788,6 +3810,11 @@ int main(int argc, char** argv) {
           // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
           if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
           mui.button = 0;
+          if (mods::StoreDragStart(mui.down_x, mui.down_y)) {
+            mui.store = true;
+            mods::StoreDragTo(q.y);
+            return true;
+          }
           fprintf(stderr, "[mouseui] drag from %d,%d (%d px after %lld ms): button released, touch takes over\n",
                   mui.down_x, mui.down_y, dist, ms);
           mui.drag = true;

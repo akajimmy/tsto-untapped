@@ -82,8 +82,21 @@ namespace game {
 
 uint64_t Base() { return g_base; }
 
+std::atomic<uint32_t> g_once_epoch{0};  // odd while a ReadableOnce lives
+ReadableOnce::ReadableOnce() { g_once_epoch.fetch_add(1); }
+ReadableOnce::~ReadableOnce() { g_once_epoch.fetch_add(1); }
 bool Readable(uint64_t addr, size_t n) {
-  return addr && g_readable && g_readable(reinterpret_cast<const void*>(addr), n);
+  if (!addr || !g_readable) return false;
+  const uint32_t epoch = g_once_epoch.load(std::memory_order_relaxed);
+  const uint64_t page = addr >> 12;
+  if (!(epoch & 1) || n == 0 || (addr + n - 1) >> 12 != page) return g_readable(reinterpret_cast<const void*>(addr), n);
+  struct Seen { uint64_t page; uint32_t epoch; };
+  thread_local Seen seen[256] = {};
+  Seen& s = seen[(page ^ (page >> 8)) & 255];
+  if (s.page == page && s.epoch == epoch) return true;
+  if (!g_readable(reinterpret_cast<const void*>(addr), n)) return false;
+  s.page = page, s.epoch = epoch;
+  return true;
 }
 
 Result CallAt(uint64_t address, const Regs& regs) {

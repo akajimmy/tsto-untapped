@@ -79,6 +79,12 @@ struct IndicatorButton {
 // Every indicator's tap button as of the last game frame.
 void IndicatorButtons(std::vector<IndicatorButton>* out);
 
+// A mouse drag that started at (x, y), window pixels: true when that is on the open store's rows or scrollbar, with no
+// popup over them. The store then follows StoreDragTo until StoreDragEnd, and the game gets no touch for it.
+bool StoreDragStart(int x, int y);
+void StoreDragTo(int y);
+void StoreDragEnd();
+
 // ---- for test tooling -----------------------------------------------------------------------------------------------
 
 // A store main-page element by its name-list index (StoreMenusNameList.txt), or 0.

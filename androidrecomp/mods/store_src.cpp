@@ -1117,6 +1117,28 @@ float g_sb_far = 0, g_sb_x = 0, g_sb_y0 = 0, g_sb_span = 0, g_sb_ty = 0, g_sb_dy
 int32_t g_sb_row = 0, g_sb_last_row = 0;
 bool g_sb_held = false;
 int g_glide_mid_logged = 0;
+// A mouse drag of the rows or the scrollbar (2026-12-10, Nick: a drag from the top of the rows to the bottom "moves only
+// one row"). Each row scrolled lays the page again with a new list, so a list held by the game loses the pointer after
+// a row. The port follows the mouse itself instead (StoreGridPullStart to StoreGridPullStep, from arc_boot's mouse
+// path; the game gets no touch): g_pull_at is the row at the top of the page, with its fraction; the page is laid again
+// at the nearest row as the mouse passes it, and the list's scroll shows the fraction.
+enum { kPullNone, kPullRows, kPullBar };
+int g_pull = kPullNone;
+bool g_pull_let_go = false;
+uint64_t g_pull_cat = 0;
+int g_pull_y = 0;                  // the press, window pixels
+float g_pull_from = 0, g_pull_at = 0;  // the top row at the press and now
+int g_pull_lays = 0;
+// The page as last laid, for the drag: the rows' area and the scrollbar's left edge (root units), the height of a row,
+// the first row and the last one it can start at (0: nothing to scroll).
+float g_rows_x0 = 0, g_rows_x1 = 0, g_rows_y0 = 0, g_rows_y1 = 0, g_rows_h = 0;
+int32_t g_rows_cur = 0, g_rows_last = 0;
+float g_bar_x1 = 0;                // the right end of the scrollbar's press area (it starts at g_rows_x1)
+// The pictures of the rows laid out of sight. The game loads a file picture only once its pass over the menus finds it
+// on screen (0x1294aa4, each update: 0x1294b54(element, shown) sets its queue entry's shown flag), so a hidden row had
+// none when it came into view, and no size to lay it with. ListDrawHook marks them shown in that pass.
+std::vector<uint64_t> g_hidden_pictures;
+bool g_grid_keep_sel = false;      // the page is being scrolled (store.cpp StoreShow): a selection out of sight stays
 bool GlideCapable() { return g_grid_glide && GridPaneOn() && g_grid_mock; }
 uint32_t GridPool() {
   if (!GridOn()) return 0;
@@ -1144,6 +1166,7 @@ void ListDrawHook(Hooked& h) {
     h.Original();
     return;
   }
+  const bool marking = h.X(1) == At(0x1294b54);  // the pass that marks the pictures on screen (g_hidden_pictures)
   const uint64_t stack = h.X(2);
   const int32_t top = Get<int32_t>(stack);
   const uint64_t m = Ptr(stack + 8) + static_cast<uint64_t>(static_cast<int64_t>(top)) * 64;
@@ -1182,6 +1205,8 @@ void ListDrawHook(Hooked& h) {
   }
   h.Original();
   dx = sx, dy = sy, dw = sw, dh = sh;
+  if (marking)
+    for (const uint64_t picture : g_hidden_pictures) Call(0x1294b54, Regs{picture, 1});
   // (tests) one line per glide when a draw shows the rows part of the way.
   const float at = Get<float>(list + 0x11c), rest = -g_glide_row;
   if (g_log && g_glide_dur > 0 && g_glide_mid_logged < 1 && std::fabs(at - rest) > 0.5f &&
@@ -1821,6 +1846,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
   Set<int32_t>(st + kCsLastStart, last);
   g_glide_list = 0;  // (set again below when this page's rows glide)
   g_glide_last = last;
+  g_rows_last = 0;  // (set again with the scrollbar)
+  g_hidden_pictures.clear();
   g_sb_list = 0, g_sb_held = false;  // (set again below when the page has a scrollbar)
 
   const uint64_t base = CallHookedAt(Ptr(Ptr(menu) + 0x90), Regs{menu, arg, 0}).x0;
@@ -2217,6 +2244,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
   g_grid_unsized = false;  // set by GridMockCard for a picture whose file is not loaded yet
   // A picture not loaded yet is hidden while this page will be laid again for it (a new category starts its tries
   // again); on the last try it shows at its unfitted size rather than not at all.
+  static int32_t tried_first = -1;
+  if (first != tried_first) tried_first = first, g_grid_await_tries = 0;  // (other rows: other pictures)
   g_grid_hide_unsized = Ptr(menu + kMenuCategory) != g_grid_await_cat || g_grid_await_tries < kGridAwaitTries;
   if (mock) {
     // The page's own cards and pane (GridMockCard): every cell the same size, the pane a fixed share of the width.
@@ -2224,7 +2253,10 @@ void GridCards(uint64_t menu, uint64_t arg) {
     // card, shrunk to its cell.
     const uint64_t cat = Ptr(menu + kMenuCategory);
     int32_t sel = g_grid_sel_cat == cat ? g_grid_sel : -1;
-    if (sel < first || sel >= first + per_page || sel >= count) sel = first;
+    // Scrolling leaves the selected card in the pane, in sight or not (Nick 2026-12-08: the wheel "must not change the
+    // selected item"); a page opened any other way selects its first card when the selected one is not on it.
+    const bool keep_sel = g_grid_keep_sel && sel >= 0 && sel < count;
+    if (!keep_sel && (sel < first || sel >= first + per_page || sel >= count)) sel = first;
     g_grid_sel = sel, g_grid_sel_cat = cat;
     const float pane_w = std::round(static_cast<float>(width) * 0.22f);
     // (room kept right of the rows for the scrollbar when the cards do not all fit on one page)
@@ -2272,7 +2304,7 @@ void GridCards(uint64_t menu, uint64_t arg) {
     // The cards the page shows: up to the start of the first row after it (at most per_page).
     const int32_t page_end = !sections ? count
                              : row_end < static_cast<int32_t>(table.size()) ? table[static_cast<size_t>(row_end)].start : count;
-    if (sel >= page_end) sel = first, g_grid_sel = sel;
+    if (sel >= page_end && !keep_sel) sel = first, g_grid_sel = sel;
     struct Strip { float y; int32_t group; int32_t cards; };
     std::vector<Strip> strip_at;
     // The glide (see g_grid_glide): plain rows, more of them than the page shows, and the list's contents to hang
@@ -2305,6 +2337,10 @@ void GridCards(uint64_t menu, uint64_t arg) {
         if (std::fabs(offset) < 0.5f) offset = 0.0f, glide_dur = 0;
         if (g_log && k != 0)
           Log("[store-src] Grid glide: %d row(s) on, from %.1f over %d ms\n", k, offset, glide_dur);
+      }
+      if (g_pull && g_pull_cat == cat) {  // held by the mouse: where the mouse has it
+        offset = std::min(mh, std::max(-mh, (static_cast<float>(first / cols) - g_pull_at) * mh));
+        glide_dur = 0;
       }
       g_glide_cat = cat, g_glide_first = first, g_glide_row = mh;
     } else {
@@ -2541,7 +2577,13 @@ void GridCards(uint64_t menu, uint64_t arg) {
       const float th = std::max(bar_w * 3.0f, std::round(rows_h * static_cast<float>(rows) / static_cast<float>(all_rows)));
       const float span = rows_h - th;
       const int32_t last_row = all_rows - rows;
-      const float ty = ry + (last_row > 0 ? span * static_cast<float>(cur_row) / static_cast<float>(last_row) : 0.0f);
+      const bool pulled = g_pull && g_pull_cat == Ptr(menu + kMenuCategory);
+      const float top_row = pulled ? g_pull_at : static_cast<float>(cur_row);
+      const float ty = ry + (last_row > 0 ? span * top_row / static_cast<float>(last_row) : 0.0f);
+      g_rows_x0 = static_cast<float>(ElementX(area) + column_w), g_rows_x1 = bx - bar_w;
+      g_rows_y0 = ry, g_rows_y1 = ry + rows_h, g_rows_h = std::floor(rows_h / static_cast<float>(rows));
+      g_rows_cur = cur_row, g_rows_last = last_row;
+      g_bar_x1 = bx + bar_w * 2.0f;
       const uint64_t track = CallHooked(0x12807e4, Regs{menu, 0x1c1c1cffu}.S(0, bar_w).S(1, rows_h)).x0;
       CallHooked(kSetPosition, Regs{track}.S(0, bx).S(1, ry).S(2, 0.0f));
       AddToRoot(menu, track);
@@ -4692,6 +4734,7 @@ uint64_t GridStoredCard(uint64_t menu, uint64_t card, int32_t index, int32_t slo
   detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
   Set<uint64_t>(menu + kMenuSlotEntry, 0);
   if (out.unsized) g_grid_unsized = true;
+  if (g_grid_no_touch && out.picture) g_hidden_pictures.push_back(out.picture);
   if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
   return out.top;
 }
@@ -4769,6 +4812,7 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   detail::StoreGridCard(menu, Ptr(Ptr(menu + kMenuRoot) + 0x78), static_cast<uint32_t>(index), in, &out);
   Set<uint64_t>(menu + kMenuSlotEntry, 0);
   if (out.unsized) g_grid_unsized = true;
+  if (g_grid_no_touch && out.picture) g_hidden_pictures.push_back(out.picture);
   if (!out.top) return 0;
   if (pane && out.info) Set<uint64_t>(card + 0xf8, out.info);
   if (const uint64_t colour = out.title ? Call0(card::kNameColour, Regs{card}) & 0xffffffff : 0)
@@ -5560,6 +5604,16 @@ void ReadPressAs() {
   Log("[store-src] test: ARC_TEST_STORE_PRESS_AS, %d presses are sent as another id\n", static_cast<int>(g_press_as.size()));
 }
 
+// The pool slot of a press on a card of a grid page (the slot after the page's is the pane's), or -1.
+int32_t GridPressSlot(int32_t id) {
+  if (!g_grid_menu || !GridOn()) return -1;
+  int32_t n = 0;
+  const bool card = IdIn(kIdCard, 0x1790, id, n) || IdIn(kIdExtra, 0x46e2, id, n) || IdIn(kIdSecond, 0x4acb, id, n) ||
+                    IdIn(kIdPack, 0x4eb4, id, n) || IdIn(kIdLink, 0x8a8a, id, n);
+  const int32_t per_page = g_grid_cols * g_grid_rows;
+  if (!card || n < 0 || n > per_page || (n == per_page && (!g_grid_pane_built || g_grid_sel < 0))) return -1;
+  return n;
+}
 void PressAt(Hooked& h, uint64_t store) {
   int32_t id = static_cast<int32_t>(h.X(1));
   int32_t as = -1;
@@ -5571,7 +5625,21 @@ void PressAt(Hooked& h, uint64_t store) {
     h.SetX(1, static_cast<uint64_t>(static_cast<uint32_t>(id)));
   }
   const bool by_source = g_press_source && Press(store, id);
-  if (!by_source) h.Original();
+  if (!by_source) {
+    // The game's own handler finds the card of a slot in the list's rows (0xc0342c), which a grid page does not have:
+    // it gets 0, the first card on the page (2026-12-10, run store-drag-pages: Boardwalk selected, a house placed). So
+    // the page's first card is the one pressed while the handler runs.
+    const int32_t slot = GridPressSlot(id);
+    const uint64_t saved = slot >= 0 ? Call0(0x8f245c, Regs{store}) : 0;
+    const int32_t first = saved ? Get<int32_t>(saved) : 0;
+    if (saved) {
+      const int32_t card = slot == g_grid_cols * g_grid_rows ? g_grid_sel : first + slot;
+      Set<int32_t>(saved, card);
+      if (g_log) Log("[store-src] Press id %d: the game's handler gets card %d (the page starts at %d)\n", id, card, first);
+    }
+    h.Original();
+    if (saved) Set<int32_t>(saved, first);
+  }
   if (!g_log) return;
   Log("[store-src] Press id %d (%s)\n", id, by_source ? "source" : "game");
   LogStore("Press", store, static_cast<uint64_t>(static_cast<uint32_t>(id)));
@@ -5987,6 +6055,8 @@ void StoreGridKeepSize(uint64_t menu, const char* where) { KeepSize(menu, where)
 void StoreGridClosed() {
   g_glide_list = 0, g_glide_first = -1, g_glide_dur = 0, g_glide_pending = false;
   g_sb_list = 0, g_sb_held = false, g_drag_held = false;
+  g_pull = kPullNone, g_rows_last = 0;
+  g_hidden_pictures.clear();
   g_inv_all = 0;
 }  // the store is not open
 bool StoreGridRelayDue() {  // a new selection on a grid page, or pictures to measure: asked once a frame
@@ -6031,7 +6101,90 @@ int SbDragStep() {
   g_sb_dy = 0;
   return row - g_sb_row;
 }
+// Rows let go d pixels from rest (less: moved up), the page then stepping `step` rows: they glide the rest of the way.
+void SettleRows(uint64_t list, float d, int step) {
+  const int32_t now = GlideClock();
+  if (step != 0) {
+    // The lay that follows puts the rows at GlideOffset() + step rows from its rest, the place they were dropped.
+    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = true, g_glide_t0 = now;
+  } else if (std::fabs(d) >= 0.5f) {
+    Set<int32_t>(list + 0x1cc, now), Set<int32_t>(list + 0x1d0, std::max(1, g_glide_ms));
+    Set<float>(list + 0x1d4, 0.0f), Set<float>(list + 0x1d8, d - g_glide_row);
+    Set<float>(list + 0x1dc, 0.0f), Set<float>(list + 0x1e0, -d);
+    Set<uint8_t>(list + 0x192, 1), Set<uint8_t>(list + 0x193, 0);
+    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = false, g_glide_t0 = now;
+  }
+}
+uint64_t RowsList() {  // the rows' own list, 0 on a page without one (Featured's groups: it moves by whole rows)
+  return g_glide_list && g_glide_first >= 0 && g_glide_row > 0.0f && Readable(g_glide_list + 0x100, 0xe8) ? g_glide_list : 0;
+}
+// A press at (x, y), window pixels, that has become a drag: true when it is on the rows or the scrollbar of a page
+// that scrolls, and the mouse has them from here. The root is drawn at its set position (StoreUiSize) and scale.
+bool StoreGridPullStart(uint64_t menu, int x, int y) {
+  if (!menu || g_grid_menu != menu || g_rows_last <= 0 || g_rows_h <= 0.0f) return false;
+  const bool scaled = g_size_menu == menu;
+  const float s = scaled ? g_size_scale : 1.0f;
+  const float rx = (static_cast<float>(x) - static_cast<float>(scaled ? g_size_x - g_size_home_x : 0)) / s;
+  const float ry = (static_cast<float>(y) - static_cast<float>(scaled ? g_size_y - g_size_home_y : 0)) / s;
+  if (rx < g_rows_x0 || rx >= g_bar_x1 || ry < g_rows_y0 || ry >= g_rows_y1) return false;
+  g_pull = rx < g_rows_x1 ? kPullRows : kPullBar;
+  g_pull_let_go = false, g_pull_cat = Ptr(menu + kMenuCategory), g_pull_y = y, g_pull_lays = 0;
+  // From where the rows are drawn now, part of the way when a glide is running.
+  g_pull_from = static_cast<float>(g_rows_cur) - (RowsList() ? GlideOffset() / g_glide_row : 0.0f);
+  g_pull_at = g_pull_from;
+  g_glide_dur = 0, g_glide_pending = false;
+  if (g_log) Log("[store-src] Grid pull: %s held at row %.2f of %d\n", g_pull == kPullRows ? "rows" : "scrollbar", g_pull_from, g_rows_last);
+  return true;
+}
+void StoreGridPullTo(int y) {
+  if (!g_pull || g_pull_let_go) return;
+  const float travel = static_cast<float>(y - g_pull_y) / std::max(0.5f, g_size_scale);
+  const float rows = g_pull == kPullRows ? -travel / g_rows_h
+                     : g_sb_span > 0.0f ? travel / g_sb_span * static_cast<float>(g_rows_last) : 0.0f;
+  g_pull_at = std::min(static_cast<float>(g_rows_last), std::max(0.0f, g_pull_from + rows));
+  if (const uint64_t list = RowsList()) {
+    const float d = std::min(1.0f, std::max(-1.0f, static_cast<float>(g_rows_cur) - g_pull_at)) * g_glide_row;
+    Set<int32_t>(list + 0x1d0, 0), Set<float>(list + 0x11c, d - g_glide_row);
+  }
+}
+void StoreGridPullEnd() { g_pull_let_go = true; }
+// Once a frame while the mouse has the rows: the rows to step so the page is laid at the row nearest the mouse's.
+int PullStep() {
+  if (g_rows_last <= 0 || g_grid_menu == 0 || Ptr(g_grid_menu + kMenuCategory) != g_pull_cat) {  // another page
+    g_pull = kPullNone;
+    return 0;
+  }
+  const float ahead = g_pull_at - static_cast<float>(g_rows_cur);
+  if (!g_pull_let_go) {
+    // A little past half way, so a hand resting there does not lay the page back and forth.
+    const int step = std::fabs(ahead) > 0.6f ? static_cast<int>(std::lround(g_pull_at)) - g_rows_cur : 0;
+    if (step) ++g_pull_lays;
+    if (!step && g_sb_thumb && g_sb_list)
+      CallHooked(kSetPosition, Regs{g_sb_thumb}.S(0, g_sb_x)
+                                   .S(1, std::round(g_sb_y0 + g_sb_span * g_pull_at / static_cast<float>(g_rows_last))).S(2, 0.0f));
+    return step;
+  }
+  // Let go: the nearest row, or the next one in the rows' direction once a third of it has been passed.
+  const float moved = g_pull_at - g_pull_from;
+  float to = std::round(g_pull_at);
+  if (g_pull == kPullRows && moved > 0.0f) to = std::floor(g_pull_at + 2.0f / 3.0f);
+  if (g_pull == kPullRows && moved < 0.0f) to = std::ceil(g_pull_at - 2.0f / 3.0f);
+  const int32_t row = std::min(g_rows_last, std::max(0, static_cast<int32_t>(to)));
+  const int step = row - g_rows_cur;
+  if (g_log) Log("[store-src] Grid pull: %s let go at row %.2f (from %.2f), to row %d, %d lay-outs on the way\n",
+                 g_pull == kPullRows ? "rows" : "scrollbar", g_pull_at, g_pull_from, row, g_pull_lays);
+  g_pull = kPullNone;
+  if (const uint64_t list = RowsList())
+    SettleRows(list, std::min(1.0f, std::max(-1.0f, -ahead)) * g_glide_row, step);
+  if (!step && g_sb_thumb && g_sb_list)
+    CallHooked(kSetPosition, Regs{g_sb_thumb}.S(0, g_sb_x)
+                                 .S(1, std::round(g_sb_y0 + g_sb_span * static_cast<float>(row) / static_cast<float>(g_rows_last))).S(2, 0.0f));
+  return step;
+}
+void StoreGridKeepSelection(bool on) { g_grid_keep_sel = on; }
+// The rest is for a finger (a touch screen), which the game's lists follow themselves.
 int StoreGridDragStep() {
+  if (g_pull) return PullStep();
   if (const int s = SbDragStep()) return s;
   if (g_sb_held) return 0;
   const uint64_t list = g_glide_list;
@@ -6065,17 +6218,7 @@ int StoreGridDragStep() {
   int step = 0;
   if (d < -g_glide_row / 3.0f && g_glide_first < g_glide_last) step = 1;
   else if (d > g_glide_row / 3.0f && g_glide_first > 0) step = -1;
-  const int32_t now = GlideClock();
-  if (step != 0) {
-    // The lay that follows puts the rows at GlideOffset() + step rows from its rest, the place they were dropped.
-    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = true, g_glide_t0 = now;
-  } else if (std::fabs(d) >= 0.5f) {
-    Set<int32_t>(list + 0x1cc, now), Set<int32_t>(list + 0x1d0, std::max(1, g_glide_ms));
-    Set<float>(list + 0x1d4, 0.0f), Set<float>(list + 0x1d8, at);
-    Set<float>(list + 0x1dc, 0.0f), Set<float>(list + 0x1e0, -d);
-    Set<uint8_t>(list + 0x192, 1), Set<uint8_t>(list + 0x193, 0);
-    g_glide_from = d, g_glide_dur = std::max(1, g_glide_ms), g_glide_pending = false, g_glide_t0 = now;
-  }
+  SettleRows(list, d, step);
   if (g_log) Log("[store-src] Grid drag: released at %.1f from rest, step %d\n", d, step);
   return step;
 }

@@ -100,6 +100,11 @@ bool StoreGridRelayDue();  // store_src.cpp: a grid page asked to be laid again 
 // store_src.cpp, once a frame: a drag of the rows held at the list's ends; on release, rows to step (+1 later cards,
 // -1 earlier, 0 none; the rows glide back to rest when the drag was short).
 int StoreGridDragStep();
+// store_src.cpp: the mouse dragging the rows or the scrollbar (mods.h StoreDragStart); window pixels.
+bool StoreGridPullStart(uint64_t menu, int x, int y);
+void StoreGridPullTo(int y);
+void StoreGridPullEnd();
+void StoreGridKeepSelection(bool on);  // around a lay-out that scrolls: the selected card stays, in sight or not
 void StoreGridKeepSize(uint64_t menu, const char* where);
 void StoreGridClosed();  // store_src.cpp: the store is not open (the gliding rows' list is gone)  // store_src.cpp: Store UI Size, the scaled store's root kept centred
 // The store build 0xc0146c for store.cpp's hook: from source, or the game's own when ARC_SRC_STORE=0.
@@ -145,6 +150,7 @@ struct StoreGridCardIn {
   std::function<void(uint64_t parent, uint64_t picture)> with_picture;
 };
 struct StoreGridCardOut {
+  uint64_t picture = 0;  // the item's picture element
   uint64_t top = 0, title = 0, info = 0;  // the card's element, its name text, the information button's base
   float mark_y = 0;                        // where a banner (New!, Limited Time) goes: its top, from the card's
   float mark_scale = 0;

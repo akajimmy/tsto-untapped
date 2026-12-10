@@ -490,6 +490,7 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   // game's 0xc0503c, placed from this picture's position and scale) once the picture is placed.
   const uint64_t picture = Text(menu, 7, 10, instance, 18, 0);
   page10[7] = picture;
+  out->picture = picture;
   AddChild(e0, picture);
   // The picture is drawn centred on its position at its texture's size times its scale. Its size comes from the
   // texture once the file is loaded (TextureSize); until then the page is laid again (out->unsized). Fitted to its

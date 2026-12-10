@@ -40,6 +40,13 @@ inline uint64_t Addr(const void* p) { return reinterpret_cast<uint64_t>(p); }
 
 // Whether n bytes from addr can be read without a fault.
 bool Readable(uint64_t addr, size_t n);
+// While one of these lives, 4 KB pages found readable are remembered and not asked about again (2026-12-10: laying a
+// store page asks thousands of times, a third of its time). Only around one call into the game, never across frames:
+// memory the game gives back in between would still pass.
+struct ReadableOnce {
+  ReadableOnce();
+  ~ReadableOnce();
+};
 
 // A checked read: false (and *out untouched) when the bytes are not readable.
 template <class T>

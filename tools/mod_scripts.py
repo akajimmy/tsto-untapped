@@ -104,7 +104,7 @@ def store_icon_files():
     out = {}
     for _, _, _, key in STORE_SETTINGS:
         art = os.path.join(ART, "store_icon_%s.png" % key)
-        assert os.path.exists(art), "run tools\\mock_store_icons.py first"
+        assert os.path.exists(art), "a picture is missing from mods\\art"
         out[icon_name(key).lower() + ".rgb"] = png_to_rgb(art, premultiply=True)
     return out
 
@@ -630,7 +630,7 @@ def mod_one(script_dir, menu, out_root, store_settings):
     # The store title bar's sort-and-filter button picture (Nick picked option C, 2026-12-02;
     # tools\mock_sort_filter_icons.py). The port loads it by name onto the store's help button (arc_boot).
     sf = os.path.join(ART, "store_button_sortfilter.png")
-    assert os.path.exists(sf), "run tools\\mock_sort_filter_icons.py first"
+    assert os.path.exists(sf), "a picture is missing from mods\\art"
     added["mod_ico_sortfilter.rgb"] = png_to_rgb(sf, premultiply=True)
     added.update(bar_piece_files())
     write_package(scripts[0], out_root, changed, added)

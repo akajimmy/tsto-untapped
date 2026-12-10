@@ -1,14 +1,17 @@
-# _reset_town.ps1 -- put the pristine copy of Nick's town (pulled from MuMu 2026-11-30) back as the server's active
-# town and restart the local server, so every test run starts from the same save. The emulator's own save is never
-# touched; server\towns\nicktown is the server's working copy and is overwritten from _town-from-mumu-20261130.
-$t = 'D:\GAMES\_MODDING\tstorecomp'
+# _reset_town.ps1 [-Pristine FILE] -- put a pristine copy of a town back as the server's working copy of it
+# (server\towns\NAME, the same file name, overwritten) and restart the local server, so every test run starts from
+# the same save. The pristine copy itself is only read.
+param([string]$Pristine = "$PSScriptRoot\_town-from-mumu-20261130\nicktown")
+$t = $PSScriptRoot
+if (-not (Test-Path $Pristine -PathType Leaf)) { throw "no town file at $Pristine (pass -Pristine FILE)" }
+$town = "$t\server\towns\$(Split-Path $Pristine -Leaf)"
 Get-CimInstance Win32_Process -Filter "name='python.exe'" | Where-Object { $_.CommandLine -match 'tsto_server' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep -Milliseconds 800
 $left = @(Get-CimInstance Win32_Process -Filter "name='python.exe'" | Where-Object { $_.CommandLine -match 'tsto_server' }).Count
 if ($left) { throw "server still running ($left processes)" }
-Copy-Item "$t\_town-from-mumu-20261130\nicktown" "$t\server\towns\nicktown" -Force
-if ((Get-FileHash "$t\server\towns\nicktown").Hash -ne (Get-FileHash "$t\_town-from-mumu-20261130\nicktown").Hash) { throw 'copy mismatch' }
+Copy-Item $Pristine $town -Force
+if ((Get-FileHash $town).Hash -ne (Get-FileHash $Pristine).Hash) { throw 'copy mismatch' }
 $stamp = Get-Date -Format 'HHmmss'
 Start-Process -FilePath "$t\.venv-server\Scripts\python.exe" -ArgumentList '-u', 'tsto_server.py' -WorkingDirectory "$t\server" `
     -WindowStyle Hidden -RedirectStandardOutput "$t\logs\server-$stamp.log" -RedirectStandardError "$t\logs\server-$stamp.err"

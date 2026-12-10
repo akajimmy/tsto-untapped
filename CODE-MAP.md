@@ -6,7 +6,9 @@ All addresses are image offsets in libscorpio.so (Tapped Out 4.70.5; the shipped
 
 Each entry says how it is known: **confirmed** (seen in a run: log, trace, watch or save) or **static** (read from the code only; a guess until a run shows it).
 
-History is kept apart, in a file that is not published: the full investigation behind entries that were shortened here, and earlier attempts that were replaced. Open work is in BACKLOG.md. The map as it was before this reorganization (2026-12-04) is _archive\CODE-MAP-20261204-before-reorg.md.
+History is kept apart, in a file that is not published: the full investigation behind entries that were shortened here, and earlier attempts that were replaced. 
+
+**Not in the public repository.** The map was written while the port was made, so entries name things that are only on the maintainer's PC: the regression set (regress\, case names and the rg- runs), run logs and pictures (testruns\), town copies (springfield-DATE, nicktown), the promote and demote scripts, the request capture tools (mumucap\), decompiler output (_deps\decomp), BACKLOG, mockups and _archive. They are kept as the evidence behind an entry; nothing in the build needs them. "Promoted" means copied to stable\, the build the maintainer (Nick) plays. Commit numbers up to 2026-12-09 are from the two repositories this one was made from and do not exist here.
 
 ## Index
 
@@ -360,7 +362,7 @@ Falling weather, the sprite grid, the winter look and how the port turns it off.
 
 Layout files, how a menu is built, the menu manager, screens and their elements.
 
-- **Layout files** (game data, in the game scripts package work\assets\dlc\Main\gamescripts-r..., file 1 is a zip; more in event packages): .mnt lists a screen's elements, .mns its resources. 199 .mnt and 67 .mns in the scripts, e.g. mainhud.mnt (182 lines), movemode.mnt, questtrackprogresspanelmenu.mnt. The store's cards are drawn by code, not from a file (MuMu notes, D:\GAMES\_MODDING\TSTO-zoom\STORE-LAYOUT.md).
+- **Layout files** (game data, in the game scripts package work\assets\dlc\Main\gamescripts-r..., file 1 is a zip; more in event packages): .mnt lists a screen's elements, .mns its resources. 199 .mnt and 67 .mns in the scripts, e.g. mainhud.mnt (182 lines), movemode.mnt, questtrackprogresspanelmenu.mnt. The store's cards are drawn by code, not from a file.
 
 - **Format**: StartGroup "Name type ..." / EndGroup nest elements; StdLayer "Name type texture flags", {x0,y0,x1,y1} is one element with its rectangle on the design canvas; TextLayer adds alignment and a second rectangle. The root line gives the canvas and mode, e.g. StartGroup "MainHUD 960 640 resize" (960 x 640 canvas; mode resize or fixsize, parsed at 0x140d180 and passed with the size to 0x1414990). Anchoring: StdLayer "set anchor position X Y" pins a group to a fraction of the screen (0 1 = bottom left); an invisible anchor element (BSE_GENR_Anchor, hide) at a design rectangle plus "set canvas NAME" and "set anchor object NAME" make the group's elements position relative to it. Branches: "start branch", "else branch", "end branch". The parser matches single words ("canvas" at 0x140edec).
 
@@ -530,7 +532,7 @@ The store's data model, pages, build and layout, and the store mods.
 
 *Below, unless an entry says otherwise: 2026-11-30; MuMu addresses confirmed in the port, same game build.*
 
-- **Same build as MuMu**: the MuMu patcher's finders (D:\GAMES\_MODDING\TSTO-zoom\make_zoom_patch.py, run on a scratch copy of the port's library) locate every site at the expected code, so the MuMu notes (memory tsto-zoom-mod) apply. libscorpio.so addresses: store object global 0x1ae47e0; open 0x8efc14; show_category 0x8f0d28 (calls 0x8fd698, which jumps to the display builder 0x99d1b8); reload 0x8f01b8; select-category 0x8f0aac; first-visible getter (store menu method 40) 0xc03590; item parser call site 0x95f568 (parser 0x97afb0, false drops the item), cost getter 0x94c6f8; builder grouping calls 0x99ea40 / 0x99eb84 (group fn 0x94dcf4); builder exit 0x99ecc0 with its default focus stores 0x99ecb0 / 0x99ecbc; show_category's "no focus" skip 0x8f116c; unlocked test 0x97bf64, requirements 0xf88150; the category constructors seeding the reopen position at 0x99b6d0 (in 0x99b5c0) and 0x99b134 (in 0x99b02c).
+- **Same build as MuMu**: the finders of an earlier patcher for the phone build (run on a scratch copy of the port's library) locate every site at the expected code, so what was learned there applies. libscorpio.so addresses: store object global 0x1ae47e0; open 0x8efc14; show_category 0x8f0d28 (calls 0x8fd698, which jumps to the display builder 0x99d1b8); reload 0x8f01b8; select-category 0x8f0aac; first-visible getter (store menu method 40) 0xc03590; item parser call site 0x95f568 (parser 0x97afb0, false drops the item), cost getter 0x94c6f8; builder grouping calls 0x99ea40 / 0x99eb84 (group fn 0x94dcf4); builder exit 0x99ecc0 with its default focus stores 0x99ecb0 / 0x99ecbc; show_category's "no focus" skip 0x8f116c; unlocked test 0x97bf64, requirements 0xf88150; the category constructors seeding the reopen position at 0x99b6d0 (in 0x99b5c0) and 0x99b134 (in 0x99b02c).
 
 - **Store object** (0x1ae47e0): current category +0x1a8, first category +0x1e8, per-category first-visible table +0x2c8, name key of the wanted category +0x278, reload flags +0x329 / +0x338. **Category**: display list +0x18 / +0x20 (8-byte entries, the cards), focus index +0x98 (-1 none), selected byte +0xc9, kind +0x70 (0 on the front page), name key +0x48.
 

@@ -1,6 +1,6 @@
 # make_package.ps1 [-Out FOLDER] [-NoZip] [-BuildDir DIR] -- a copy of the port to give to someone else (2026-12-01).
 #
-# Builds FOLDER\TappedOut (default D:\GAMES\_MODDING\tstorecomp-package) and zips it with 7-Zip. The top level holds
+# Builds FOLDER\TappedOut (default: the folder beside this repository, named after it plus -package) and zips it with 7-Zip. The top level holds
 # only what a player touches:
 #   Tapped Out.exe            plays (no console window)
 #   Tapped Out Settings.exe   server and settings
@@ -13,9 +13,10 @@
 # work-springfield, no local server. The player signs in with their own email.
 # -BuildDir takes the game exe from another folder than stable (a test of a build not yet promoted).
 # Progress goes to the console and to FOLDER\make_package.log, one line per step, with robocopy's own log per copy.
-param([string]$Out = "D:\GAMES\_MODDING\tstorecomp-package", [switch]$NoZip, [string]$BuildDir = "")
+param([string]$Out = "", [switch]$NoZip, [string]$BuildDir = "")
 $ErrorActionPreference = "Stop"
 $T = Split-Path -Parent $PSScriptRoot
+if (-not $Out) { $Out = "$T-package" }
 if (-not $BuildDir) { $BuildDir = "$T\stable" }
 $P = Join-Path $Out "TappedOut"
 $A = Join-Path $P "app"
@@ -88,7 +89,7 @@ if ($NoZip) { Note "6/6 zip skipped (-NoZip)"; exit 0 }
 Note "6/6 zip"
 $zip = Join-Path $Out ("TappedOut-{0:yyyyMMdd}.zip" -f (Get-Date))
 if (Test-Path $zip) { throw "$zip already exists" }
-$sz = "C:\Program Files\7-Zip\7z.exe"
+$sz = "$env:ProgramFiles\7-Zip\7z.exe"
 if (-not (Test-Path $sz)) { throw "7-Zip not found at $sz" }
 # -mx1: the DLC packs are already compressed, so harder settings take far longer for almost nothing.
 & $sz a -tzip -mx1 -bsp1 -bb0 $zip $P | ForEach-Object { if ($_ -match '\d+%') { Write-Host -NoNewline "`r$_" } }

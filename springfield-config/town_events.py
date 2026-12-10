@@ -1,13 +1,15 @@
-"""town_events.py [TOWN] -- what the event systems did to a town save: character counts by type (EscapedConvict is
-248003), and the quests from a few events with their states, against the pristine MuMu copy. Read-only."""
+"""town_events.py [TOWN [PRISTINE]] -- what the event systems did to a town save: character counts by type (EscapedConvict is
+248003), and the quests from a few events with their states, against a pristine copy. Read-only."""
+import os
 import sys
 from collections import Counter
 
-sys.path.insert(0, r"D:\GAMES\_MODDING\tstorecomp\server")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "server"))
 from proto import LandData_pb2  # noqa: E402
 
-PRISTINE = r"D:\GAMES\_MODDING\tstorecomp\_town-from-mumu-20261130\nicktown"
-TOWN = sys.argv[1] if len(sys.argv) > 1 else r"D:\GAMES\_MODDING\tstorecomp\server\towns\nicktown"
+TOWN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "server", "towns", "nicktown")
+PRISTINE = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "_town-from-mumu-20261130", "nicktown")
 
 
 def load(path):

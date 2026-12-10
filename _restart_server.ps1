@@ -1,6 +1,6 @@
 # _restart_server.ps1 -- restart the local server WITHOUT touching the town (unlike _reset_town.ps1), so a test can
 # check that what the game saved in one run is what it loads in the next.
-$t = 'D:\GAMES\_MODDING\tstorecomp'
+$t = $PSScriptRoot
 Get-CimInstance Win32_Process -Filter "name='python.exe'" | Where-Object { $_.CommandLine -match 'tsto_server' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep -Milliseconds 800

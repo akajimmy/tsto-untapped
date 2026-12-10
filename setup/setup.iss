@@ -215,9 +215,25 @@ begin
   SaveStringToFile(StopFile, 'stop', False);
 end;
 
+function SetTimer(Wnd: HWND; IDEvent, Elapse: LongWord; TimerFunc: LongWord): LongWord;
+  external 'SetTimer@user32.dll stdcall';
+function KillTimer(Wnd: HWND; IDEvent: LongWord): BOOL;
+  external 'KillTimer@user32.dll stdcall';
+function EnableWindow(Wnd: HWND; Enable: BOOL): BOOL;
+  external 'EnableWindow@user32.dll stdcall';
+function IsWindowEnabled(Wnd: HWND): BOOL;
+  external 'IsWindowEnabled@user32.dll stdcall';
+
+procedure KeepEnabled(Wnd: HWND; Msg, IDEvent, Time: LongWord);
+begin
+  if not IsWindowEnabled(WizardForm.Handle) then
+    EnableWindow(WizardForm.Handle, True);
+end;
+
 function BuildGame: Boolean;
 var
   Params, Extra: String;
+  Timer: LongWord;
 begin
   Result := False;
   Stopping := False;
@@ -236,8 +252,9 @@ begin
   BuildPage.SetText('Getting ready...', '');
   BuildPage.SetProgress(0, 10000);
   BuildPage.Show;
-  { Show switches the wizard window off, which would leave Stop unclickable; only the Stop button is meant to work. }
-  WizardForm.Enabled := True;
+  { While it waits for a program, Inno switches the wizard window off, which leaves Stop unclickable. This timer switches
+    it back on; the other buttons stay hidden or off on this page. }
+  Timer := SetTimer(0, 0, 200, CreateCallback(@KeepEnabled));
   try
     try
       Prepare;
@@ -260,6 +277,7 @@ begin
       Problem := RemovePeriod(GetExceptionMessage);
     end;
   finally
+    KillTimer(0, Timer);
     BuildPage.Hide;
   end;
   if not Result and not Stopping then

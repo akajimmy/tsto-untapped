@@ -339,7 +339,8 @@ class Install:
 
         def written():
             try:
-                return 0.99 * sum(e.stat().st_size for e in os.scandir(new)) / (LIFTED_MB * 1e6)
+                # os.stat, not the folder listing's sizes: those stay 0 while a file is open
+                return 0.99 * sum(os.stat(e.path).st_size for e in os.scandir(new)) / (LIFTED_MB * 1e6)
             except OSError:
                 return 0
         run(self.report, [self.python, "-u", inputs[4]] + inputs[:4] + ["--out", new, "--shards", "64"],

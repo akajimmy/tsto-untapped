@@ -80,7 +80,7 @@ end;
 function RemovePeriod(const S: String): String;
 begin
   Result := S;
-  while (Result <> '''') and (Result[Length(Result)] = '.') do
+  while (Result <> '') and (Result[Length(Result)] = '.') do
     SetLength(Result, Length(Result) - 1);
 end;
 

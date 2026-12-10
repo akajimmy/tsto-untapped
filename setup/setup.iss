@@ -65,7 +65,7 @@ Filename: "{app}\Tapped Out.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchP
 
 [Messages]
 WelcomeLabel2=This builds [name] on your PC from your own copy of the Android game.%n%nYou need the game's APK file from Project Springfield (teamtsto.org), version 4.70.5.
-FinishedLabel=The game is ready.%n%nIts first start asks to download the rest of the game, about 3 GB. After that it starts much faster.
+FinishedLabel=The game is ready.%n%nIts first start asks to download the rest of the game, about 4 GB. After that it starts much faster.
 ReadyLabel2b=Click Install to build the game. This takes about 15 minutes on a fast PC and can take an hour on a slower one.
 
 [Code]

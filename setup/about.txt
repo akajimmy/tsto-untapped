@@ -13,6 +13,6 @@ WHAT THE SETUP DOES
 - Everything stays in the folder you choose. It needs no administrator rights.
 
 THE FIRST START
-The game then asks to download the rest of its content, about 3 GB.
+The game then asks to download the rest of its content, about 4 GB.
 
 This is a free fan project. It is not made, endorsed or supported by Electronic Arts, Disney or Project Springfield. The Simpsons and Tapped Out belong to their owners.

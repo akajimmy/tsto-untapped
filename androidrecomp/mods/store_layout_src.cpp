@@ -376,6 +376,24 @@ bool TextureSize(uint64_t picture, float* tw, float* th, std::string* file = nul
   return false;
 }
 
+// A file picture's size (TextureSize), kept by its file once it has been loaded: the game lets go of a picture's file
+// when nothing shows it. kept (when not null): whether it came from what was kept.
+bool PictureSize(uint64_t picture, float* tw, float* th, bool* kept) {
+  static std::unordered_map<std::string, std::pair<float, float>> sizes;
+  std::string file;
+  if (kept) *kept = false;
+  if (TextureSize(picture, tw, th, &file)) {
+    if (!file.empty()) sizes[file] = {*tw, *th};
+    return true;
+  }
+  const auto it = file.empty() ? sizes.end() : sizes.find(file);
+  if (it == sizes.end()) return false;
+  *tw = it->second.first, *th = it->second.second;
+  if (kept) *kept = true;
+  return true;
+}
+bool StorePictureSize(uint64_t picture, float* w, float* h) { return PictureSize(picture, w, h, nullptr); }
+
 constexpr float kPriceDrop = 0.07f;  // a price's digits moved down by this share of its line (see the price tab)
 
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out) {
@@ -483,16 +501,9 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
   // when its file arrives (Nick 2026-12-08: "a new road loads in bigger, then shrinks"). Kept by the file's hashed
   // name, not the card's: several cards share a name with different art (Nature's Shrub and Tree; Nick 2026-12-08:
   // "still seeing occasional re-sizing of art (noticed in nature, with shrubs and trees)").
-  static std::unordered_map<std::string, std::pair<float, float>> sizes;
   float tw = 0.0f, th = 0.0f;
-  std::string file;
-  bool known = TextureSize(picture, &tw, &th, &file);
   bool kept = false;
-  if (known) {
-    if (!file.empty()) sizes[file] = {tw, th};
-  } else if (const auto it = file.empty() ? sizes.end() : sizes.find(file); it != sizes.end()) {
-    tw = it->second.first, th = it->second.second, known = kept = true;
-  }
+  const bool known = PictureSize(picture, &tw, &th, &kept);
   out->unsized = !known;
   float ps = in.pane ? 1.8f : 1.0f;
   if (known) {
@@ -627,7 +638,28 @@ void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGr
       AddChild(parent, coin);
       cw = static_cast<float>(Width(coin)) * cs;
       ch = static_cast<float>(Height(coin)) * cs;
-      SetSize(coin, cs, cs);
+      float s = cs;
+      if (cw <= 0.0f || ch <= 0.0f) {
+        // Cash and donuts are sprites of the menu's atlas, which know their size; any other currency's picture is a file
+        // (0x951070), which has none until it is loaded (2026-12-10, Nick: Krustyland's ticket hung out of its tab). Made
+        // as high as the cash picture is, no wider than 1.6 of that; hidden until its size is known.
+        static float cash_h = 0.0f;
+        if (cash_h <= 0.0f)
+          if (const uint64_t cash = Graphic(menu, Addr("ICO_GENR_MONEY_MD"), 0)) cash_h = static_cast<float>(Height(cash));
+        const float want = std::min(bh * 0.85f, (cash_h > 0.0f ? cash_h : bh) * cs);
+        float fw = 0.0f, fh = 0.0f;
+        if (PictureSize(coin, &fw, &fh, nullptr)) {
+          s = std::min(want / fh, 1.6f * want / fw);
+          cw = fw * s, ch = fh * s;
+        } else {
+          out->unsized = true;
+          cw = ch = want;
+          if (in.hide_unsized) s = 0.0f;
+        }
+        if (g_parts_log)
+          Log("[store-src] Grid price picture: file %.0fx%.0f, shown %.0fx%.0f in a tab %.0f high\n", fw, fh, cw, ch, bh);
+      }
+      SetSize(coin, s, s);
     }
     uint64_t cost = 0;
     float words_w = 0, th = 0;

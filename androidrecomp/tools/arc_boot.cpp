@@ -2990,6 +2990,7 @@ int main(int argc, char** argv) {
         in.frame = frames;
         in.zoom_notches = window.TakeZoomNotches();
         in.store_notches = window.TakeStoreNotches();
+        in.store_x = window.StoreWheelX();
         window.PanKeys(&in.pan_x, &in.pan_y);
         if (!in.pan_x && !in.pan_y) {
           in.pan_x = g_script_pan_dx;

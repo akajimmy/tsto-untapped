@@ -93,7 +93,10 @@ void HudImageHook(Hooked& h) {
       Log("[ui] zoom bar image: layer id %u -> %s\n", id, kBar);
     }
   }
-  if (ours) h.SetX(0, Addr(kBar));
+  if (ours) {
+    detail::PortPictures();
+    h.SetX(0, Addr(kBar));
+  }
 }
 
 // Zoom memory (2026-12-02, Nick: "current zoom should persist between sessions"). In his own town (the HUD, menu 2,

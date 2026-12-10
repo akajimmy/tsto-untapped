@@ -170,7 +170,15 @@ constexpr int kBarHideLocked = 1, kBarAfford = 2, kBarNew = 4, kBarLimited = 8, 
 // it is in the game's own category of any chip that is on (store +0x1f8, +0x200, +0x208).
 constexpr int kBarCharacters = 64, kBarBuildings = 128, kBarDecorations = 256;
 constexpr int kBarKinds = kBarCharacters | kBarBuildings | kBarDecorations;
-constexpr int kBarFilterCount = 9;  // bits 0 .. 8
+constexpr int kBarFilterCount = 9;  // bits 0 .. 8, saved by name
+constexpr int kBarCurrency = 512;   // one other currency, whichever the store has (kept and saved by its own name)
+constexpr int kBarMoney = kBarCash | kBarDonuts | kBarCurrency;  // at most one of these is on
+bool StoreCardCurrency(uint64_t card, uint32_t* id, int32_t* amount);  // false: cash, donuts or no price
+bool StoreCardAffordable(uint64_t card);                               // the player holds enough of that currency
+void StoreBarCurrencies(const std::vector<std::pair<uint32_t, int>>& used);  // a page's currencies (id, cards)
+bool StoreBarCurrencyIs(uint32_t id);                                  // the currency filtered on
+bool StoreGridColumnWheel(uint64_t menu, int x, int notches);  // the wheel over the category column (true: taken)
+bool StorePictureSize(uint64_t picture, float* w, float* h);   // a file picture's size, false until it is loaded
 // Which of the three fixed categories hold the card's item (bit 0 Characters, 1 Buildings, 2 Decorations), from their
 // card lists as read by the last StoreKindsRefresh (made once per list built).
 void StoreKindsRefresh();
@@ -223,6 +231,7 @@ bool WeatherGridSource(game::Hooked& h);
 bool WeatherUpdateSource(game::Hooked& h, uint64_t (*grid_for)(uint64_t tile));
 void InstallTown();
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
+void PortPictures();  // pictures.cpp: makes sure the game knows the port's own pictures (ARC_PORT_PICTURES)
 void InstallDownload();  // download.cpp: the dialog for content downloads of 100 MB or more (ARC_LARGE_DOWNLOAD)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)
 

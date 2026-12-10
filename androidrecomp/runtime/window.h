@@ -67,6 +67,7 @@ class Window {
   // The store is open: wheel notches are kept for the host (+ = away from the user) instead of a drag.
   void SetWheelStore(bool store) { wheel_store_ = store; }
   int TakeStoreNotches() { const int n = store_notches_; store_notches_ = 0; return n; }
+  int StoreWheelX() const { return store_wheel_x_; }  // where the mouse was for them, across the window
 
   // Text entry (local, 2026-12-01): the game asked for its keyboard. Typed characters, Backspace and Ctrl+V go into
   // the text; Enter ends entry, Escape ends it too (and is not sent as Back while typing). The host reads the text
@@ -184,6 +185,7 @@ class Window {
   int zoom_notches_ = 0;
   bool wheel_store_ = false;
   int store_notches_ = 0;
+  int store_wheel_x_ = 0;
   int pinch_pending_ = 0;     // signed pixels of half-spread still to apply
   bool pinch_active_ = false;
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;

@@ -1,4 +1,6 @@
 """mod_scripts.py OVERLAY_DIR -- build the port's modded copies of game packages into an asset overlay.
+mod_scripts.py --pictures  -- only write the port's own pictures as a package (mods\\art\\pictures, after a change
+to mods\\art; committed).
 
 Reads the game's own packages under work\\assets\\dlc (each a folder with 0 = index, 1 = zip; only read, never
 changed), applies the mods below, and writes the modded packages to the same relative paths under OVERLAY_DIR.
@@ -190,17 +192,25 @@ def mod_miscscripts(text):
     return text[:end] + store_settings_scripts() + text[end:]
 
 
-def no_winter(zin):
-    """The two switches the gamescripts use for the winter look, turned off (see the docstring)."""
-    rd = lambda n: zin.read(n).decode("utf-8")
-    cfg = rd("settings_config.xml")
-    old = '<Attribute name="Snow" value="1" />'
-    assert cfg.count(old) == 1, "settings_config.xml: Snow attribute not as expected"
-    dates = rd("dates.xml")
-    flag = '<Flag name="FLAG_SNOW" value="true" />'
-    assert dates.count(flag) == 1, "dates.xml: FLAG_SNOW not as expected"
-    return {"settings_config.xml": cfg.replace(old, '<Attribute name="Snow" value="0" />').encode("utf-8"),
-            "dates.xml": dates.replace(flag, '<Flag name="FLAG_SNOW" value="false" />').encode("utf-8")}
+def switch_off(text, on, off, what):
+    """One of the winter switches: off already (the season is over) is as good as switched off here."""
+    if text.count(on) == 0 and text.count(off) >= 1:
+        print(f"{what}: off already")
+        return text
+    assert text.count(on) == 1, f"{what} not as expected"
+    return text.replace(on, off)
+
+
+def no_winter_look(text):
+    """settings_config.xml: the winter look of the ground, the river and the edges (see the docstring)."""
+    return switch_off(text, '<Attribute name="Snow" value="1" />', '<Attribute name="Snow" value="0" />',
+                      "settings_config.xml: Snow")
+
+
+def no_winter_flag(text):
+    """dates.xml: falling snow and blizzards."""
+    return switch_off(text, '<Flag name="FLAG_SNOW" value="true" />', '<Flag name="FLAG_SNOW" value="false" />',
+                      "dates.xml: FLAG_SNOW")
 
 
 # The Snow fly-by (2026-12-04, Nick: spring mode "i do indeed see snow"): revision r1758174218 ("winter 2026
@@ -214,6 +224,9 @@ def no_snow_flyby(text):
     """Every fly-by of the SeasonWinter event gets the requirement, not only "Snow" (2026-12-04 evening, Nick: "it's
     snowing again"): the event also has FallingSnowHeavy and Blizzard, which its script StartSnowFlyByAtRandomTime
     turns on at random times through the WinterFlyBy variables, once the event's dates have begun."""
+    if '<FlyBy name="Snow"' not in text and 'name="SeasonWinter"' not in text:
+        print("specialevents.xml: no winter event")
+        return text
     assert text.count('<FlyBy name="Snow"') == 1, "specialevents.xml: Snow fly-by not as expected"
     ev = text.find('name="SeasonWinter"')
     assert ev > 0 and text.count('name="SeasonWinter"') == 1, "specialevents.xml: SeasonWinter event not as expected"
@@ -385,6 +398,40 @@ def bar_piece_files():
     return out
 
 
+def write_pictures():
+    """mods\\art\\pictures: the port's own pictures as a package of their own (0 the index, 1 the archive), which the
+    port opens beside the game's packages (androidrecomp\\mods\\pictures.cpp). Made only from mods\\art, so it is
+    committed. The dates are fixed: the same art gives the same bytes."""
+    files = {"mod_zoombar.rgb": png_to_rgb(os.path.join(ART, "zoombar.png"))}
+    files.update(store_icon_files())
+    files["mod_ico_sortfilter.rgb"] = png_to_rgb(os.path.join(ART, "store_button_sortfilter.png"), premultiply=True)
+    files.update(bar_piece_files())
+    buf = io.BytesIO()
+    entries = []
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(files, key=lambda s: s.encode()):
+            zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(zi, files[name])
+            nb = name.encode() + b"\0"
+            entries.append(bytes([len(nb)]) + nb + b"\x04rgb\0" + bytes([len(nb)]) + nb +
+                           struct.pack(">I", len(files[name])) + b"\x00\x01\x00\x00")
+    archive = buf.getvalue()
+    path = b"portpictures/1\0"
+    body = b"\x021\0\x01" + struct.pack(">I", zlib.crc32(archive) & 0xFFFFFFFF)  # the archive's file name and CRC32
+    rest = struct.pack(">H", max(len(e) for e in entries)) + struct.pack(">H", len(path)) + path + \
+        struct.pack(">HH", 1, len(body)) + body + struct.pack(">H", len(entries)) + \
+        b"".join(struct.pack(">H", len(e)) + e for e in entries)
+    index = b"BGrm\x03\x02" + struct.pack(">I", 10 + len(rest) + 4) + rest
+    index += struct.pack(">I", zlib.crc32(index) & 0xFFFFFFFF)
+    out = os.path.join(ART, "pictures")
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, "1"), "wb").write(archive)
+    open(os.path.join(out, "0"), "wb").write(index)
+    print(f"wrote {out}: {len(files)} pictures, index {len(index)} bytes, archive {len(archive)} bytes")
+    return 0
+
+
 def png_to_rgb(path, premultiply=False):
     """The game's .rgb image: 00 00 00 20, width and height as little-endian u16, then RGBA 4444 pixels as
     little-endian u16, red in the top bits (decoded from ico_mhud_irshand.rgb, 2026-12-01). The game's icons are
@@ -535,6 +582,8 @@ def main():
     # mod_scripts.py OVERLAY [--store-settings]: the store sort / filter cards only with --store-settings, so the
     # overlay that play-native.cmd uses (mods\overlay) stays matched to the stable build until a build that reads
     # the variables is promoted; tests use mods\overlay-test with the flag.
+    if "--pictures" in sys.argv:
+        return write_pictures()
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     store_settings = "--store-settings" in sys.argv
     global NO_WINTER, ASSETS, STORE_TEST
@@ -592,48 +641,59 @@ def main():
 
 
 def mod_one(script_dir, menu, out_root, store_settings):
-    scripts = [script_dir]
-    zin = zipfile.ZipFile(os.path.join(scripts[0], "1"))
-    hud = mod_mainhud(zin.read("mainhud.mnt").decode("latin-1")).encode("latin-1")
-    art = os.path.join(ART, "zoombar.png")
-    assert os.path.exists(art), "run tools\\make_mod_art.py first"
+    """One scripts revision. Each mod stands alone (2026-12-10, Nick: the port must not need a patch for every event):
+    one that does not fit this revision is left out with a line "MOD SKIPPED" and the others still go in. (Before, the
+    first that failed left the revision without any.) A mod that changes several files goes in whole or not at all."""
+    zin = zipfile.ZipFile(os.path.join(script_dir, "1"))
+    changed, added = {}, {}
+
+    def step(name, *edits):  # edits: (file, function from its text to the new text, encoding)
+        new = {}
+        try:
+            for file, fn, enc in edits:
+                before = (new[file] if file in new else changed[file] if file in changed else zin.read(file)).decode(enc)
+                after = fn(before)
+                if after != before:
+                    new[file] = after.encode(enc)
+        except Exception as e:  # noqa: BLE001 (whatever is different about the new revision)
+            print(f"MOD SKIPPED: {name} ({type(e).__name__}: {e})")
+            return
+        changed.update(new)
+
+    def files(name, fn):  # the mod's own pictures
+        try:
+            added.update(fn())
+        except Exception as e:  # noqa: BLE001
+            print(f"MOD SKIPPED: {name} ({type(e).__name__}: {e})")
+
+    step("zoom bar", ("mainhud.mnt", mod_mainhud, "latin-1"))
+    if NO_WINTER:
+        step("no winter: the ground", ("settings_config.xml", no_winter_look, "utf-8"))
+        step("no winter: the snow flag", ("dates.xml", no_winter_flag, "utf-8"))
+        step("no winter: the snow fly-bys", ("specialevents.xml", no_snow_flyby, "utf-8"))
     # The art goes into the scripts package (whose index the game has accepted edited in every run); the base menu
     # package refused a longer index (runs zb5, zb7: index read, zip never opened). A stale copy of that package in
     # the overlay is removed so the game's own one is used again.
-    changed = {"mainhud.mnt": hud}
-    if NO_WINTER:
-        changed.update(no_winter(zin))
-    # Store sort / filter cards in the store's Settings category (see STORE_SETTINGS).
-    rd = lambda n: zin.read(n).decode("utf-8")
-    events = rd("specialevents.xml")
-    if store_settings:
-        events = mod_specialevents(events)
-    if NO_WINTER:
-        events = no_snow_flyby(events)
-    if events != rd("specialevents.xml"):
-        changed["specialevents.xml"] = events.encode("utf-8")
+    files("zoom bar picture", lambda: {"mod_zoombar.rgb": png_to_rgb(os.path.join(ART, "zoombar.png"))})
+    files("store bar pictures", bar_piece_files)
     if not store_settings:
-        added = {"mod_zoombar.rgb": png_to_rgb(art)}
-        added.update(bar_piece_files())
-        write_package(scripts[0], out_root, changed, added)
+        write_package(script_dir, out_root, changed, added)
         return 0
-    changed["miscscripts.xml"] = mod_miscscripts(rd("miscscripts.xml")).encode("utf-8")
+    # Store sort / filter cards in the store's Settings category (see STORE_SETTINGS).
     base = "storemenu_perm_settings.xml"
-    changed[base] = mod_settings_objects(mod_settings_category(rd(base))).encode("utf-8")
-    for n in zin.namelist():
-        if n.startswith("autogenerated_store_") and n.endswith("_storemenu_perm_settings.xml"):
-            changed[n] = mod_settings_category(rd(n)).encode("utf-8")
+    lists = [n for n in zin.namelist() if n.startswith("autogenerated_store_") and n.endswith("_" + base)]
+    step("store settings cards", ("specialevents.xml", mod_specialevents, "utf-8"),
+         ("miscscripts.xml", mod_miscscripts, "utf-8"),
+         (base, lambda t: mod_settings_objects(mod_settings_category(t)), "utf-8"),
+         *[(n, mod_settings_category, "utf-8") for n in lists])
     if STORE_TEST:
         changed.update(store_test(zin))
-    added = {"mod_zoombar.rgb": png_to_rgb(art)}
-    added.update(store_icon_files())
+    files("store settings pictures", store_icon_files)
     # The store title bar's sort-and-filter button picture (Nick picked option C, 2026-12-02;
     # tools\mock_sort_filter_icons.py). The port loads it by name onto the store's help button (arc_boot).
-    sf = os.path.join(ART, "store_button_sortfilter.png")
-    assert os.path.exists(sf), "a picture is missing from mods\\art"
-    added["mod_ico_sortfilter.rgb"] = png_to_rgb(sf, premultiply=True)
-    added.update(bar_piece_files())
-    write_package(scripts[0], out_root, changed, added)
+    files("store button picture", lambda: {
+        "mod_ico_sortfilter.rgb": png_to_rgb(os.path.join(ART, "store_button_sortfilter.png"), premultiply=True)})
+    write_package(script_dir, out_root, changed, added)
     for m in menu:  # none yet while a new player's content is still downloading
         stale = os.path.join(out_root, os.path.relpath(m, ASSETS))
         for f in ("0", "1"):

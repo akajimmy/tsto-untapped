@@ -368,6 +368,8 @@ class Install:
         for n in os.listdir(src("mods", "art")):
             if n.endswith(".png"):
                 self.put(src("mods", "art", n), "app", "mods", "art", n)
+        for n in ("0", "1"):  # the same pictures as a package the game opens (mods\pictures.cpp)
+            self.put(src("mods", "art", "pictures", n), "app", "mods", "art", "pictures", n)
         self.put(src("setup", "README.txt"), "README.txt")
         current = os.path.join(self.app, "profiles", "current.txt")
         if not os.path.exists(current):

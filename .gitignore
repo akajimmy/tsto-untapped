@@ -90,6 +90,7 @@ _town-backup-*/
 !/mods/art/
 /mods/art/*
 !/mods/art/*.png
+!/mods/art/pictures/
 /mods/art/zoombar-*.png
 
 # The shipped game library shared by every server profile (2026-12-01): game files, never committed.

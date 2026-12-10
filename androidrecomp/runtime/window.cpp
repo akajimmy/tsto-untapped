@@ -494,6 +494,7 @@ bool Window::PumpEvents() {
         // (TakeStoreNotches); no synthetic drag (local, 2026-11-30, Nick: replace the touch translations).
         if (wheel_store_) {
           store_notches_ += e.wheel.y;
+          store_wheel_x_ = over_x;
           break;
         }
         // Positive y is away from the user, which wants the content to move
@@ -890,6 +891,7 @@ bool Window::Apply(const std::string& action) {
       }
     } else if (wheel_store_) {
       store_notches_ += notches;
+      store_wheel_x_ = wx;
     } else {
       if (!wheel_active_ && wheel_pending_ == 0) { wheel_x_ = wx; wheel_y_ = wy; }
       wheel_pending_ += notches * kWheelNotch;

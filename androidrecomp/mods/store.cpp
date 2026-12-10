@@ -127,7 +127,8 @@ double GameVar(const char* name, double fallback) {
 //   filters (detail::kBar*): Hide locked drops what the card shows as locked (store_src CardLocked); Can afford keeps
 //   what is not locked and costs no more than the player holds (the player 0x110e0f0(): donuts +0xc0, cash +0xc4;
 //   cost getter 0x94c6f8: donuts +8, cash +0xc, as SortKey reads it); New keeps card state 2 or 3, Limited time 1 or 4
-//   (both on: either); Cash keeps cards with no donut price, Donuts those with one.
+//   (both on: either); Cash keeps cards with no donut price and no other currency's, Donuts those with one; any other
+//   currency (an event's, Krustyland's tickets) has a filter of its own, and Can afford asks the game's own check.
 //   sorts: store order; price low to high and high to low (SortKey's cheap and expensive keys: locked cards after
 //   the rest, by level then quest); newest first (new, then limited time, then the rest, each in store order); name.
 //   Price sorts (Nick 2026-12-08, from his Featured page: "Go to" and mystery boxes first, then 15,000 cash, 50
@@ -148,6 +149,12 @@ uint64_t BarPriceKey(uint64_t card, int mode) {
     const uint64_t cost = Call(0x94c6f8, Regs{card}).x0;
     const bool other = cost && Get<int32_t>(cost + 8) <= 0 && Get<int32_t>(cost + 0xc) <= 0 && Get<int32_t>(cost + 0x10);
     group = other ? 3 : 1 + g;  // g: cash / donuts in SortKey's order for this mode
+    uint32_t id = 0;
+    int32_t amount = 0;
+    if (other && detail::StoreCardCurrency(card, &id, &amount)) {  // each currency together, by its amount
+      const uint64_t a = std::min<uint64_t>(static_cast<uint32_t>(amount), 0xfffffffull);  // (ids run to 285,000)
+      value = (static_cast<uint64_t>(id & 0xfffff) << 28) | (mode == 1 ? 0xfffffffull - a : a);
+    }
   }
   return (group << 48) | value;
 }
@@ -166,6 +173,18 @@ uint64_t BarEarningsKey(uint64_t card, bool xp) {
 void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
   const uint64_t b = Ptr(cat + 0x18), e = Ptr(cat + 0x20);
   const size_t n = (b && e > b && (e - b) % 8 == 0 && e - b < 8 * 4096) ? (e - b) / 8 : 0;
+  {  // the currencies of the whole page, before the filters: the bar's chips
+    std::vector<std::pair<uint32_t, int>> used;
+    for (size_t i = 0; i < n; ++i) {
+      uint32_t id = 0;
+      int32_t amount = 0;
+      if (!detail::StoreCardCurrency(Ptr(b + i * 8), &id, &amount)) continue;
+      const auto at = std::find_if(used.begin(), used.end(), [&](const auto& u) { return u.first == id; });
+      if (at != used.end()) ++at->second;
+      else used.emplace_back(id, 1);
+    }
+    detail::StoreBarCurrencies(used);
+  }
   if (n == 0) return;
   const int filters = detail::StoreBarFilters();
   const int sort = detail::StoreBarSort();
@@ -185,6 +204,9 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
         donut_price = Get<int32_t>(cost + 8), cash_price = Get<int32_t>(cost + 0xc);
       }
     const bool donut = donut_price > 0;
+    uint32_t currency = 0;
+    int32_t currency_price = 0;
+    const bool other = detail::StoreCardCurrency(card, &currency, &currency_price);
     const int32_t state = Get<int32_t>(card + 0x118);
     const bool is_new = state == 2 || state == 3, limited = state == 1 || state == 4;
     bool locked = false;
@@ -193,12 +215,14 @@ void BarSortAndFilter(uint64_t cat, bool front, bool trace) {
     if (filters & detail::kBarAfford) {
       if (locked) continue;
       if (donut ? donut_price > donuts_held : cash_price > cash_held) continue;
+      if (other && !detail::StoreCardAffordable(card)) continue;
     }
     if (filters & (detail::kBarNew | detail::kBarLimited)) {
       const bool want = ((filters & detail::kBarNew) && is_new) || ((filters & detail::kBarLimited) && limited);
       if (!want) continue;
     }
-    if ((filters & detail::kBarCash) && donut) continue;
+    if ((filters & detail::kBarCash) && (donut || other)) continue;
+    if ((filters & detail::kBarCurrency) && !(other && detail::StoreBarCurrencyIs(currency))) continue;
     if ((filters & detail::kBarDonuts) && !donut) continue;
     if (filters & detail::kBarKinds) {  // in the game's own Characters / Buildings / Decorations of a chip that is on
       const int want = (filters & detail::kBarKinds) / detail::kBarCharacters;
@@ -764,7 +788,9 @@ bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
   }
   bool moved = false;
   if (open) StoreGridKeepSize(sm, "frame start");  // Store UI Size: the scaled store kept centred (store_src.cpp)
-  if (open && in.store_notches && !StoreShow(sm, -in.store_notches, &moved)) return false;
+  if (open && in.store_notches && !StoreGridColumnWheel(sm, in.store_x, -in.store_notches) &&
+      !StoreShow(sm, -in.store_notches, &moved))
+    return false;
   // A drag of a grid page's rows let go past half a row: a row on, as a notch (store_src.cpp).
   const int drag_step = open ? StoreGridDragStep() : 0;
   if (drag_step && !moved && !StoreShow(sm, drag_step, &moved)) return false;

@@ -25,6 +25,7 @@ struct FrameIn {
   long frame = 0;          // frames drawn since start
   int zoom_notches = 0;    // wheel notches over the town since last frame (+ zooms in)
   int store_notches = 0;   // wheel notches over the open store since last frame (+ towards earlier cards)
+  int store_x = 0;         // where the mouse was for the last of them, in pixels across the window
   int pan_x = 0, pan_y = 0;  // a held pan direction, -1 / 0 / 1 each (WASD, arrow keys, or a test's pan=)
 };
 

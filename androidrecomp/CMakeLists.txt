@@ -137,7 +137,7 @@ if(ARC_LIFTED_DIR)
   # target would change the compile command of every lifted unit and rebuild them all.
   set(ARC_MODS_SOURCES mods/game_pc.cpp mods/mods.cpp mods/store.cpp mods/store_src.cpp mods/store_layout_src.cpp mods/camera.cpp mods/indicators.cpp mods/indicators_src.cpp
   mods/culling_src.cpp mods/weather_src.cpp mods/drops_src.cpp mods/landing_src.cpp mods/item_src.cpp mods/update_src.cpp mods/reward_src.cpp mods/bonus_src.cpp mods/pool_src.cpp mods/idfind_src.cpp mods/textpool_src.cpp mods/xml_src.cpp mods/intern_src.cpp mods/dsa_src.cpp
-                       mods/weather.cpp mods/town.cpp mods/title.cpp mods/tap.cpp mods/download.cpp)
+                       mods/weather.cpp mods/town.cpp mods/title.cpp mods/tap.cpp mods/download.cpp mods/pictures.cpp)
   add_executable(arc_boot tools/arc_boot.cpp ${ARC_MODS_SOURCES} ${ARC_LIFTED_SOURCES})
   target_include_directories(arc_boot PRIVATE runtime "${ARC_LIFTED_DIR}")
   target_link_libraries(arc_boot PRIVATE androidrecomp)

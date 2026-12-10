@@ -127,11 +127,11 @@ if ($settings.ContainsKey("StoreUISize") -and $settings.StoreUISize -match '^(5\
 }
 # StoreSort and StoreFilters (2026-12-08): the new store's sort and filter bar, written by the game when they change
 # (mods\store_src.cpp). StoreSort: store, low, high, newest, name, cashhour or xphour. StoreFilters: a comma list of
-# locked, afford, new, limited, cash, donuts (or none).
+# locked, afford, new, limited, cash, donuts, currency:NAME (or none).
 if ($settings.ContainsKey("StoreSort") -and $settings.StoreSort -match '^(store|low|high|newest|name|cashhour|xphour)$') {
     $envs.ARC_STORE_SORT_BY = $settings.StoreSort
 }
-if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[a-z,]+$') {
+if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[A-Za-z0-9_,:]+$') {
     $envs.ARC_STORE_FILTERS = $settings.StoreFilters
 }
 if (-not $env:ARC_NO_PLAY_STATS) {
@@ -147,6 +147,7 @@ if (-not $env:ARC_NO_PLAY_STATS) {
 $scriptRevs = @(Get-ChildItem "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
     ForEach-Object Name)
 $modsUncovered = @()
+$modsSkipped = @()
 if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
@@ -164,6 +165,8 @@ if (-not $DryRun) {
         $out | Out-File -Encoding utf8 "$T\_mod_update.log"
         $still = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
         if ($still) { $modsUncovered += "mods\$($ov[0]): $($still -join ', ')" }
+        # One mod that does not fit the new scripts is left out, the others are in (said once per revision).
+        $modsSkipped += @($out | Where-Object { "$_" -match '^MOD SKIPPED: ([^(]+)' } | ForEach-Object { "$_" -replace '^MOD SKIPPED: ([^(]+?) ?\(.*$', '$1' })
     }
 }
 if ($modsUncovered) {
@@ -173,6 +176,13 @@ if ($modsUncovered) {
         ($modsUncovered -join "`n") + "`n`nThe game will start without the script mods (snow may be back, the zoom " +
         "bar and the store sort button may be missing). Details: _mod_update.log in the game folder.",
         "Tapped Out: Untapped - mods not updated", "OK", "Warning")
+}
+if ($modsSkipped) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show(
+        "The game server sent new game scripts. These mods do not fit them and are left out, everything else works:`n`n" +
+        (($modsSkipped | Select-Object -Unique) -join "`n") + "`n`nDetails: _mod_update.log in the game folder.",
+        "Tapped Out: Untapped - mods left out", "OK", "Information")
 }
 if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.

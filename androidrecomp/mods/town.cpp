@@ -17,6 +17,9 @@ using namespace game;
 
 namespace {
 
+// Animations freed by a building's hide (BuildingVisProbe below): animation -> {building, frame}.
+std::unordered_map<uint64_t, std::array<uint64_t, 2>> g_hide_freed;
+
 // BGSprite draw probe (tests only, ARC_SPRITE_PROBE=1; 2026-12-10). The clean-Windows sandbox crashed while Nick zoomed
 // out to 0.3 in the tutorial: BGSprite's draw (class 8BGSprite method 3, 0x1439acc, through BGSceneSpriteNode's draw
 // 0x1158f6c) called its frame draw 0x1439cf0, which reads sprite +0x60 (the animation), its +8 (the frames, one
@@ -41,11 +44,73 @@ void SpriteDrawProbeHook(Hooked& h) {
         static_cast<unsigned long long>(anim), fa, static_cast<unsigned long long>(frames), ff,
         Readable(s + 0x80, 4) ? Get<uint32_t>(s + 0x80) : 0u);
   }
+  auto hf = anim ? g_hide_freed.find(anim) : g_hide_freed.end();
+  if (hf != g_hide_freed.end()) {
+    static std::unordered_map<uint64_t, bool> said_hide;
+    if (!said_hide[s]) {
+      said_hide[s] = true;
+      Log("[spriteprobe] frame %ld: BGSprite %#llx draws animation %#llx that the hide of building %#llx FREED at frame "
+          "%llu (frame index %u)\n", FrameNumber(), static_cast<unsigned long long>(s),
+          static_cast<unsigned long long>(anim), static_cast<unsigned long long>(hf->second[0]),
+          static_cast<unsigned long long>(hf->second[1]), Readable(s + 0x80, 4) ? Get<uint32_t>(s + 0x80) : 0u);
+    }
+  }
   auto& a = armed[s];
   if (anim && a[0] != anim) { WatchFree(anim, s); a[0] = anim; }
   if (frames && a[1] != frames) { WatchFree(frames, s | 1); a[1] = frames; }
   h.Original();
 }
+
+// Building hide / show probe (tests only, with ARC_SPRITE_PROBE=1; 2026-12-10). The sandbox crash's animation was
+// freed by BuildingInstance's hide (vtable +0x1e8, 0x11e9c98) through its art release 0x11d77cc, which also runs
+// 0x1158dd4 on the sprite node (building +0x50): every child sprite but the first is deleted (children vector
+// +0xc0 / +0xc8). The first keeps its animation (+0x60) though the art was released. Logged here: each hide and show
+// with that sprite's animation before and after, and whether the hide freed it; a later draw of a sprite with an
+// animation a hide freed is reported by the draw probe above (exact addresses, not the free watch's near matches).
+uint64_t FirstSprite(uint64_t building) {
+  const uint64_t node = Readable(building + 0x50, 8) ? Ptr(building + 0x50) : 0;
+  if (!node || !Readable(node + 0xc0, 16)) return 0;
+  const uint64_t b = Ptr(node + 0xc0), e = Ptr(node + 0xc8);
+  return b && e > b && Readable(b, 8) ? Ptr(b) : 0;
+}
+uint64_t AnimOf(uint64_t sprite) { return sprite && Readable(sprite + 0x60, 8) ? Ptr(sprite + 0x60) : 0; }
+long NodeChildren(uint64_t building) {
+  const uint64_t node = Readable(building + 0x50, 8) ? Ptr(building + 0x50) : 0;
+  if (!node || !Readable(node + 0xc0, 16)) return -1;
+  return static_cast<long>((Ptr(node + 0xc8) - Ptr(node + 0xc0)) / 8);
+}
+
+void BuildingVisProbe(Hooked& h, bool hide) {
+  const uint64_t bld = h.X(0);
+  const uint64_t flags = Readable(bld + 0x1d0, 8) ? Get<uint64_t>(bld + 0x1d0) : 0;
+  const uint64_t s0 = FirstSprite(bld), a0 = AnimOf(s0);
+  const long n0 = NodeChildren(bld);
+  if (hide && a0) WatchFree(a0, s0);
+  h.Original();
+  const uint64_t flags1 = Readable(bld + 0x1d0, 8) ? Get<uint64_t>(bld + 0x1d0) : 0;
+  const uint64_t s1 = FirstSprite(bld), a1 = AnimOf(s1);
+  const long n1 = NodeChildren(bld);
+  const bool freed = hide && a0 && FreedAt(a0) == FrameNumber();
+  if (freed) g_hide_freed[a0] = {bld, static_cast<uint64_t>(FrameNumber())};
+  static int said = 0;
+  static long hides = 0, shows = 0, changed = 0;
+  const bool acted = (flags ^ flags1) & 0x80;
+  if (acted) ++(hide ? hides : shows);
+  if (acted && a0 != a1) ++changed;
+  if (acted && ((hides + shows) % 500 == 0))
+    Log("[bldprobe] frame %ld: %ld hides, %ld shows, %ld changed the first sprite's animation\n", FrameNumber(), hides,
+        shows, changed);
+  // Not the town load (hundreds of hides at once); after it the first 300, and every one that frees or changes.
+  if (acted && FrameNumber() > 500 && (said < 300 || freed || a0 != a1)) {
+    ++said;
+    Log("[bldprobe] frame %ld: %s building %#llx: sprites %ld -> %ld, first %#llx anim %#llx -> sprite %#llx anim %#llx%s\n",
+        FrameNumber(), hide ? "hide" : "show", static_cast<unsigned long long>(bld), n0, n1,
+        static_cast<unsigned long long>(s0), static_cast<unsigned long long>(a0), static_cast<unsigned long long>(s1),
+        static_cast<unsigned long long>(a1), freed ? " (the hide FREED that animation)" : "");
+  }
+}
+void BuildingHideProbeHook(Hooked& h) { BuildingVisProbe(h, true); }
+void BuildingShowProbeHook(Hooked& h) { BuildingVisProbe(h, false); }
 
 // GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
 // vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (2026-12-01).
@@ -175,7 +240,11 @@ void InstallTown() {
   Hook(0x805a04, BuildingStateUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
   Hook(0x891a10, CharacterPanelHook);
-  if (SettingIs("ARC_SPRITE_PROBE", '1')) Hook(0x1439acc, SpriteDrawProbeHook);
+  if (SettingIs("ARC_SPRITE_PROBE", '1')) {
+    Hook(0x1439acc, SpriteDrawProbeHook);
+    Hook(0x11e9c98, BuildingHideProbeHook);  // BuildingInstance +0x1e8; also called directly from 0xeed5ac (not seen)
+    Hook(0x11e9d0c, BuildingShowProbeHook);  // +0x1f0; also called directly from 0xeed4d0 (not seen)
+  }
 }
 
 // Wheel mode (2026-11-30): zoom (a two-finger pinch) when the town is what is on screen -- the MenuManager shows only

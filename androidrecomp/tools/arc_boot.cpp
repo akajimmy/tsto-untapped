@@ -6145,8 +6145,53 @@ int main(int argc, char** argv) {
       const long wait_s = w ? strtol(w, nullptr, 10) : 20;
       const bool trace_exit = getenv("ARC_TRACE_EXIT") != nullptr;
       if (trace_exit) arc_trace_force(1);
+      // The rest of a phone's pause (2026-12-11). Android's BGActivity.processPaused calls, in this order:
+      // ScorpioJNI.LifecyclePause and LifecycleStop (ScorpioJNI_Instance.onPause), BGCoreJNIBridge.pause, then
+      // ScorpioJNI.LifecycleApplicationPause. The port called only BGCoreJNIBridge.pause. On a phone this is when
+      // the game uploads the town and then gives back its whole-land token (deleteToken; seen in the MuMu capture
+      // of 2026-12-01). Without that the server still holds the token at the next start from any device, and the
+      // game asks "Your other device didn't save your Springfield" (CODE-MAP section 2). ARC_EXIT_LIFECYCLE=0
+      // goes back to the bridge pause alone.
+      const char* el = getenv("ARC_EXIT_LIFECYCLE");
+      const bool lifecycle = !(el && el[0] == '0');
+      const char* kScorpio = "Java_com_ea_simpsons_ScorpioJNI_";
+      auto call_named = [&](const char* name) {
+        const uint64_t fn = g_image.Lookup((std::string(kScorpio) + name).c_str());
+        const bool ok = fn && call(fn, {});
+        fprintf(stderr, "[boot] exit: %s %s\n", name, !fn ? "not found" : ok ? "called" : "FAILED");
+        return ok;
+      };
+      const int64_t lc_sent0 = arc::ShimNetBytesSent(), lc_recv0 = arc::ShimNetBytesReceived();
+      if (lifecycle) {
+        call_named("LifecyclePause");
+        call_named("LifecycleStop");
+      }
       const bool paused = pause_fn && call(pause_fn, {});
+      if (lifecycle) call_named("LifecycleApplicationPause");
       if (trace_exit) arc_trace_force(0);
+      // The upload and the token's return go out on the game's network thread; on a phone the process lives on
+      // after a pause. Wait for the sockets to send, answer and go quiet (same rules as the upload wait above).
+      if (lifecycle) {
+        const char* qe = getenv("ARC_EXIT_NET_QUIET_MS");
+        const int64_t quiet_ms = qe ? strtoll(qe, nullptr, 10) : 1500;
+        const char* le = getenv("ARC_EXIT_LIFECYCLE_SECONDS");
+        const long lc_s = le ? strtol(le, nullptr, 10) : 10;
+        const auto l0 = std::chrono::steady_clock::now();
+        bool settled = false;
+        while (std::chrono::steady_clock::now() - l0 < std::chrono::seconds(lc_s)) {
+          const bool exchanged = arc::ShimNetBytesSent() > lc_sent0 && arc::ShimNetBytesReceived() > lc_recv0;
+          if (exchanged && arc::ShimMsSinceLaunch() - arc::ShimNetLastIoMs() >= quiet_ms) {
+            settled = true;
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        fprintf(stderr, "[boot] exit: after the pause calls the network %s within %.1f s (sent %lld, received %lld)\n",
+                settled ? "went quiet" : "did NOT go quiet",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - l0).count(),
+                static_cast<long long>(arc::ShimNetBytesSent() - lc_sent0),
+                static_cast<long long>(arc::ShimNetBytesReceived() - lc_recv0));
+      }
       const long started = arc::ShimSavesStarted();
       fprintf(stderr, "[boot] exit: pause %s; saves started %ld, done %ld\n", paused ? "called" : "FAILED",
               started, arc::ShimSavesDone());

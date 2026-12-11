@@ -338,7 +338,8 @@ void StoreBuildHook(Hooked& h) {
   const bool hide_locked = (env_hide_locked || var_hide_locked) && !env_show_locked;
   const bool no_donuts = (env_no_donuts || var_no_donuts) && !env_show_donuts;
   if (front) sort_mode = 0;
-  const bool bar = detail::StoreBarOn() && !(a0 && detail::StoreInventoryCat(a0));  // (no bar on the inventory)
+  // (not on the inventory, the cutscenes or the collections: their cards have nothing the filters keep)
+  const bool bar = detail::StoreBarOn() && !(a0 && detail::StoreBarSkipsCat(a0));
   if (bar && a0 && Readable(a0 + 0x18, 0x60)) BarSortAndFilter(a0, front, trace);
   if (!bar && (sort_mode || hide_locked || no_donuts) && a0 && Readable(a0 + 0x18, 0x60)) {
     const uint64_t b = Ptr(a0 + 0x18), e = Ptr(a0 + 0x20);

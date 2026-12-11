@@ -193,6 +193,7 @@ constexpr int kSortStore = 0, kSortLow = 1, kSortHigh = 2, kSortNewest = 3, kSor
               kSortXpHour = 6, kSortCount = 7;
 bool StoreBarOn();         // the bar is shown (the grid page with its own cards)
 bool StoreInventoryCat(uint64_t cat);  // an inventory page's category (Inventory, Inventory_Characters, ...)
+bool StoreBarSkipsCat(uint64_t cat);   // the inventory, the cutscenes (Videos) or the collections (CharacterSets)
 double StoreGameVar(const char* name);  // store.cpp: a game script variable (0 when never set or not readable yet)
 int StoreBarFilters();
 int StoreBarSort();

@@ -5884,6 +5884,14 @@ int StoreKindMask(uint64_t card) { return KindMask(card); }
 // The sort and filter bar's set, for store.cpp's display builder hook (see g_bar).
 bool StoreBarOn() { return g_bar && GridPaneOn() && g_grid_mock; }
 bool StoreInventoryCat(uint64_t cat) { return InventoryCat(cat); }
+// The pages the bar's filters and sort leave alone: the inventory, and the store menu's pages that are not the store's
+// own (the cutscenes, Videos; the character collections, CharacterSets). Their cards have no price, state or kind
+// for the filters to keep, so any filter on emptied them (Nick 2026-12-11: "with filters on its empty").
+bool StoreBarSkipsCat(uint64_t cat) {
+  if (InventoryCat(cat)) return true;
+  const char* n = cat ? CatName(cat) : nullptr;
+  return n && (std::strcmp(n, "Videos") == 0 || std::strcmp(n, "CharacterSets") == 0);
+}
 int StoreBarFilters() { BarLoad(); return BarFilters(); }
 int StoreBarSort() { BarLoad(); return g_bar_sort; }
 bool StoreBarTakeReset() {

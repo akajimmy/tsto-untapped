@@ -49,3 +49,5 @@
 0x724abc   # play the uiwarning sound (6 direct calls): mods\town.cpp WarningSoundHook
 0xd8fb50   # Kwik-E-Mart catalogue fetch start (5 direct calls): mods\store.cpp FetchStartHook
 0x129468c  # MenuManager picture file queue (26 direct calls): mods\store_src.cpp PictureQueueHook (trace, ARC_TRACE_STORE_PICTURES)
+0x11e9c98  # BuildingInstance hide (1 direct call, from 0xeed5ac): mods\town.cpp BuildingHideHook, the sprite guard
+0x11e9d0c  # BuildingInstance show (1 direct call, from 0xeed4d0): mods\town.cpp BuildingShowProbeHook (ARC_SPRITE_PROBE=1)

@@ -47,6 +47,12 @@ rem that game was started on the Project Springfield profile (the last "Server p
 rem springfield). That game uses the real server and work-springfield, not the local server, its town or work\.
 powershell -NoProfile -Command "$s = Get-Process arc_boot -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\stable\*' }; if (-not $s) { exit 0 }; if ($env:ARC_BESIDE_SPRINGFIELD -eq '1') { $p = Select-String -Path '%HERE%_launcher.log' -Pattern '^Server profile:' -ErrorAction SilentlyContinue | Select-Object -Last 1; if ($p -and $p.Line -match '\(springfield\)$') { exit 0 } }; exit 1"
 if errorlevel 1 (echo Nick's game is running from stable\ -- no test runs until it is closed & exit /b 2)
+rem The server must answer before any test run (2026-12-11, Nick): a run with no server fails in ways that look like
+rem bugs in the code. Same address logic as run-tsto.bat (ARC_SERVER_REDIRECT, ARC_SERVER, else 127.0.0.1:9000).
+rem The refusal goes into the run's log too, so whatever grades the log sees why.
+> "%LOG%" echo === %DATE% %TIME% _run.cmd %NAME%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%tools\server_up.ps1" -Log "%LOG%"
+if errorlevel 1 (echo no test run: the server is not answering & exit /b 3)
 rem Test runs never keep changes to Nick's town (2026-11-30): the server's working town (also the one play-native
 rem uses) is copied aside first and put back after, verified by comparison. Before this, test taps collected rent.
 set TOWN=%HERE%server\towns\nicktown

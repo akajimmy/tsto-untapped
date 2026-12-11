@@ -6149,8 +6149,9 @@ int main(int argc, char** argv) {
       // ScorpioJNI.LifecyclePause and LifecycleStop (ScorpioJNI_Instance.onPause), BGCoreJNIBridge.pause, then
       // ScorpioJNI.LifecycleApplicationPause. The port called only BGCoreJNIBridge.pause. On a phone this is when
       // the game uploads the town and then gives back its whole-land token (deleteToken; seen in the MuMu capture
-      // of 2026-12-01). Without that the server still holds the token at the next start from any device, and the
-      // game asks "Your other device didn't save your Springfield" (CODE-MAP section 2). ARC_EXIT_LIFECYCLE=0
+      // of 2026-12-01). Without that the server still holds the port's token, and the next start on another device
+      // (or on the port after another device has played) asks "Your other device didn't save your Springfield"
+      // (CODE-MAP section 2). ARC_EXIT_LIFECYCLE=0
       // goes back to the bridge pause alone.
       const char* el = getenv("ARC_EXIT_LIFECYCLE");
       const bool lifecycle = !(el && el[0] == '0');

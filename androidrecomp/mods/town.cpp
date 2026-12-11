@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -85,8 +86,7 @@ void BuildingVisProbe(Hooked& h, bool hide) {
   const uint64_t flags = Readable(bld + 0x1d0, 8) ? Get<uint64_t>(bld + 0x1d0) : 0;
   const uint64_t s0 = FirstSprite(bld), a0 = AnimOf(s0);
   const long n0 = NodeChildren(bld);
-  if (hide && a0) WatchFree(a0, s0);
-  h.Original();
+  h.Original();  // the hide's animation is armed (exactly) by BuildingHideHook
   const uint64_t flags1 = Readable(bld + 0x1d0, 8) ? Get<uint64_t>(bld + 0x1d0) : 0;
   const uint64_t s1 = FirstSprite(bld), a1 = AnimOf(s1);
   const long n1 = NodeChildren(bld);
@@ -107,10 +107,83 @@ void BuildingVisProbe(Hooked& h, bool hide) {
         FrameNumber(), hide ? "hide" : "show", static_cast<unsigned long long>(bld), n0, n1,
         static_cast<unsigned long long>(s0), static_cast<unsigned long long>(a0), static_cast<unsigned long long>(s1),
         static_cast<unsigned long long>(a1), freed ? " (the hide FREED that animation)" : "");
+    // Which building, and why: its class (vtable, image offset), its squared distance from the screen centre (+0x26c)
+    // against the cull limit (the cached diagonal, squared), its flags.
+    const uint64_t vt = Ptr(bld);
+    Log("[bldprobe]   building vtable %#llx, distance^2 %.0f, limit %.0f, flags %#llx -> %#llx\n",
+        static_cast<unsigned long long>(vt ? vt - At(0) : 0), static_cast<double>(Get<float>(bld + 0x26c)),
+        static_cast<double>(Ref<float>(At(0x1adfb88))), static_cast<unsigned long long>(flags),
+        static_cast<unsigned long long>(flags1));
   }
 }
-void BuildingHideProbeHook(Hooked& h) { BuildingVisProbe(h, true); }
 void BuildingShowProbeHook(Hooked& h) { BuildingVisProbe(h, false); }
+
+// Sprite guard (always on; 2026-12-10, CODE-MAP "A crash in this sprite draw"). On a first start, the hide of the
+// building being placed (culling, the frame after a placement tap) can free the art its surviving first sprite still
+// points at (+0x60); the next draws after it is shown again read freed memory, and crash once that memory is reused.
+// Seen in Nick's sandbox and in 1 of 5 hidden first-start replays; the culling source does what the game's own
+// routine does, so the game has the same fault. Each hide that may act arms that animation for an exact free; if the
+// hide freed it, the sprite is not drawn while it still points there (logged). ARC_SPRITE_GUARD_TEST=1 treats the
+// first sprite drawn after frame 1000 as if its animation had been freed, to test the skip.
+std::mutex g_dead_mu;
+std::unordered_map<uint64_t, uint64_t> g_dead_anim;  // sprite -> the animation its building's hide freed
+std::atomic<bool> g_any_dead{false};
+bool g_probe = false;
+
+void BuildingHideHook(Hooked& h) {
+  const uint64_t bld = h.X(0);
+  const bool may_act = Readable(bld + 0x1d0, 8) && !(Get<uint64_t>(bld + 0x1d0) & 0x200080);
+  const uint64_t s0 = may_act ? FirstSprite(bld) : 0, a0 = AnimOf(s0);
+  if (a0) WatchFreeExact(a0, s0);
+  if (g_probe) BuildingVisProbe(h, true);
+  else h.Original();
+  if (!a0) return;
+  const bool freed = FreedAt(a0) == FrameNumber();
+  if (!freed) {
+    UnwatchFree(a0);
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_dead_mu);
+    g_dead_anim[s0] = a0;
+    g_any_dead.store(true);
+  }
+  Log("[spriteguard] frame %ld: the hide of building %#llx freed the animation %#llx of its sprite %#llx; that sprite "
+      "is not drawn while it points there\n", FrameNumber(), static_cast<unsigned long long>(bld),
+      static_cast<unsigned long long>(a0), static_cast<unsigned long long>(s0));
+}
+
+void SpriteDrawHook(Hooked& h) {
+  static const bool test = SettingIs("ARC_SPRITE_GUARD_TEST", '1');
+  static bool tested = false;
+  if (test && !tested && FrameNumber() > 1000 && AnimOf(h.X(0))) {
+    // Test: the first sprite drawn after frame 1000 is treated as if a hide had freed its animation.
+    tested = true;
+    std::lock_guard<std::mutex> lock(g_dead_mu);
+    g_dead_anim[h.X(0)] = AnimOf(h.X(0));
+    g_any_dead.store(true);
+    Log("[spriteguard] frame %ld: TEST: sprite %#llx treated as if its animation %#llx had been freed\n", FrameNumber(),
+        static_cast<unsigned long long>(h.X(0)), static_cast<unsigned long long>(AnimOf(h.X(0))));
+  }
+  if (g_any_dead.load(std::memory_order_relaxed)) {
+    const uint64_t s = h.X(0);
+    std::lock_guard<std::mutex> lock(g_dead_mu);
+    auto it = g_dead_anim.find(s);
+    if (it != g_dead_anim.end()) {
+      if (AnimOf(s) == it->second) {
+        static long skipped = 0;
+        if (++skipped == 1 || skipped % 100000 == 0)
+          Log("[spriteguard] frame %ld: %ld draws skipped (sprite %#llx)\n", FrameNumber(), skipped,
+              static_cast<unsigned long long>(s));
+        return;  // the caller (BGSceneSpriteNode 0x1158f6c) does not use the result
+      }
+      g_dead_anim.erase(it);  // the sprite has other art now (or is another sprite at that address)
+      g_any_dead.store(!g_dead_anim.empty());
+    }
+  }
+  if (g_probe) SpriteDrawProbeHook(h);
+  else h.Original();
+}
 
 // GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
 // vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (2026-12-01).
@@ -240,11 +313,10 @@ void InstallTown() {
   Hook(0x805a04, BuildingStateUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
   Hook(0x891a10, CharacterPanelHook);
-  if (SettingIs("ARC_SPRITE_PROBE", '1')) {
-    Hook(0x1439acc, SpriteDrawProbeHook);
-    Hook(0x11e9c98, BuildingHideProbeHook);  // BuildingInstance +0x1e8; also called directly from 0xeed5ac (not seen)
-    Hook(0x11e9d0c, BuildingShowProbeHook);  // +0x1f0; also called directly from 0xeed4d0 (not seen)
-  }
+  g_probe = SettingIs("ARC_SPRITE_PROBE", '1');
+  Hook(0x1439acc, SpriteDrawHook);    // BGSprite method 3: the guard, and the probe when on
+  Hook(0x11e9c98, BuildingHideHook);  // BuildingInstance +0x1e8; also called directly from 0xeed5ac
+  if (g_probe) Hook(0x11e9d0c, BuildingShowProbeHook);  // +0x1f0; also called directly from 0xeed4d0
 }
 
 // Wheel mode (2026-11-30): zoom (a two-finger pinch) when the town is what is on screen -- the MenuManager shows only

@@ -299,6 +299,18 @@ void WatchFree(uint64_t addr, uint64_t tag) {
   g_freed_watched.erase(addr);
   g_free_watch_n.store(static_cast<int>(g_free_watch.size()));
 }
+// Exact and quiet (2026-12-10, the sprite guard): only a free of this very address counts (no allocator-header
+// slack, which matched small neighbouring blocks), and nothing is printed; FreedAt still records it.
+constexpr uint64_t kWatchExact = 1ull << 63, kWatchQuiet = 1ull << 62;
+void WatchFreeExact(uint64_t addr, uint64_t tag) {
+  WatchFree(addr, (tag & ~(kWatchExact | kWatchQuiet)) | kWatchExact | kWatchQuiet);
+}
+// Disarm (the block was not freed after all): keeps the watch list, which every free looks at, small.
+void UnwatchFree(uint64_t addr) {
+  std::lock_guard<std::mutex> lock(g_free_watch_mu);
+  g_free_watch.erase(addr);
+  g_free_watch_n.store(static_cast<int>(g_free_watch.size()));
+}
 long FreedAt(uint64_t addr) {
   std::lock_guard<std::mutex> lock(g_free_watch_mu);
   auto it = g_freed_watched.find(addr);
@@ -313,7 +325,14 @@ static void CheckFreeWatch(void* p) {
     std::lock_guard<std::mutex> lock(g_free_watch_mu);
     auto it = g_free_watch.lower_bound(a);
     if (it == g_free_watch.end() || it->first - a > 0x40) return;
+    if ((it->second & kWatchExact) && it->first != a) return;
     tag = it->second;
+    if (tag & kWatchQuiet) {
+      g_freed_watched[it->first] = ShimFrameNumber();
+      g_free_watch.erase(it);
+      g_free_watch_n.store(static_cast<int>(g_free_watch.size()));
+      return;
+    }
     if (it->first != a) fprintf(stderr, "[freewatch] (block freed through %#llx, +%#llx below it)\n",
                                 static_cast<unsigned long long>(a), static_cast<unsigned long long>(it->first - a));
     g_freed_watched[it->first] = ShimFrameNumber();
@@ -719,6 +738,8 @@ void* HostLookup(const char* name) {
 }  // namespace
 
 void ShimWatchFree(uint64_t addr, uint64_t tag) { WatchFree(addr, tag); }
+void ShimWatchFreeExact(uint64_t addr, uint64_t tag) { WatchFreeExact(addr, tag); }
+void ShimUnwatchFree(uint64_t addr) { UnwatchFree(addr); }
 long ShimFreedAt(uint64_t addr) { return FreedAt(addr); }
 
 // Names the host must answer even though a lifted dependency defines them.

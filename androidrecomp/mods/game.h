@@ -169,6 +169,8 @@ long FrameNumber();
 // Free watch (the runtime's, shim.cpp): a free of an armed block is logged with its tag and the host call chain;
 // FreedAt says at which frame an armed block was freed, or -1.
 void WatchFree(uint64_t addr, uint64_t tag);
+void WatchFreeExact(uint64_t addr, uint64_t tag);  // only this exact address, and the free is not logged
+void UnwatchFree(uint64_t addr);                    // disarm a block that was not freed
 long FreedAt(uint64_t addr);
 
 // ---- files ----------------------------------------------------------------------------------------------------------

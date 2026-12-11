@@ -77,7 +77,13 @@ constexpr uint64_t kObjectLink = 0x1d0;       // -> something with a pointer at 
 constexpr uint64_t kLinkTarget = 0x40;        // ... to an object whose byte +0x1d1 bit 0 means "always on screen"
 constexpr uint64_t kAlwaysOnScreen = 0x1d1;
 
-Result Method(uint64_t object, uint64_t slot, Regs regs) { return CallAt(Ref<uint64_t>(Ref<uint64_t>(object) + slot), regs); }
+Result Method(uint64_t object, uint64_t slot, Regs regs) {
+  // The hide always through the runtime's hooks: mods\town.cpp's sprite guard is on it. The show too with the sprite
+  // probe on (tests), so the probe sees it.
+  static const bool probe = SettingIs("ARC_SPRITE_PROBE", '1');
+  const uint64_t fn = Ref<uint64_t>(Ref<uint64_t>(object) + slot);
+  return probe || slot == kHide ? CallHookedAt(fn, regs) : CallAt(fn, regs);
+}
 
 // The camera owner; the game makes it wherever it is first needed.
 uint64_t Camera() {

@@ -52,6 +52,8 @@ Start **Tapped Out** from the Start menu or the shortcut the setup made.
 
 **Online:** sign in with the game's own login. The server emails you a code, which you type in. Click a text box to type into it; Ctrl+V pastes. If the game asks which town to keep, keep the one on the server.
 
+**New to Project Springfield?** Play the tutorial to its end first; the game then takes you back to the Start screen, and its login is in the Friends screen under Account Management. Use **Log In** with any email address: logging in with an email that has no account yet creates one. Don't use Sign Up; it stops at a minimum-age warning that this version of the game never clears.
+
 **Offline:** there is nothing to sign in to. To bring a town along, give the setup a town backup file; it also reads teamtsto.org backups.
 
 ## What it adds to the game

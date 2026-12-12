@@ -262,10 +262,59 @@ void NoteDate(time_t when, const struct tm* out, bool utc) {
           out->tm_min, out->tm_sec);
 }
 
+// Dates before 1970 (local, 2026-12-11). This C library refuses them in mktime, gmtime and localtime, and a
+// birth date is one: Project Springfield's Create Account turns the picked month and year into a time with
+// mktime and checks the age from it, so 1956 came back as -1 and the player "did not meet the minimum age".
+// Bionic handles any year. The day counts are Howard Hinnant's days_from_civil / civil_from_days (proleptic
+// Gregorian, exact for every year); local time before 1970 uses the standard offset (no DST then).
+int64_t DaysFromCivil(int64_t y, int64_t m, int64_t d) {
+  y -= m <= 2;
+  const int64_t era = (y >= 0 ? y : y - 399) / 400;
+  const int64_t yoe = y - era * 400;
+  const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+void CivilFromDays(int64_t z, int* y, int* m, int* d) {
+  z += 719468;
+  const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  const int64_t doe = z - era * 146097;
+  const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const int64_t mp = (5 * doy + 2) / 153;
+  *d = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+  *m = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+  *y = static_cast<int>(yoe + era * 400 + (*m <= 2));
+}
+int64_t FloorDiv(int64_t a, int64_t b) { return a / b - ((a % b != 0) && ((a < 0) != (b < 0))); }
+// Seconds since 1970 (any sign) broken down as UTC.
+void BreakDownAny(int64_t secs, struct tm* out) {
+  const int64_t days = FloorDiv(secs, 86400);
+  const int64_t rem = secs - days * 86400;
+  int y, m, d;
+  CivilFromDays(days, &y, &m, &d);
+  *out = {};
+  out->tm_year = y - 1900;
+  out->tm_mon = m - 1;
+  out->tm_mday = d;
+  out->tm_hour = static_cast<int>(rem / 3600);
+  out->tm_min = static_cast<int>(rem / 60 % 60);
+  out->tm_sec = static_cast<int>(rem % 60);
+  out->tm_wday = static_cast<int>(FloorDiv(days + 4, 7) * -7 + days + 4);  // 1970-01-01 was a Thursday
+  out->tm_yday = static_cast<int>(days - DaysFromCivil(y, 1, 1));
+  out->tm_isdst = 0;
+}
+extern int64_t g_timezone;
+
 bool HostBreakdown(const time_t* t, struct tm* out, bool utc) {
   if (!t) return false;
   time_t when = *t;
 #if defined(_WIN32)
+  if (static_cast<int64_t>(when) < kEarliest) {
+    BreakDownAny(static_cast<int64_t>(when) - (utc ? 0 : g_timezone), out);
+    NoteDate(when, out, utc);
+    return true;
+  }
   if (static_cast<int64_t>(when) < kEarliest ||
       static_cast<int64_t>(when) > kLatest) {
     static bool said = false;
@@ -370,7 +419,19 @@ int SscanfTraced(const char* s, const char* fmt, void* a, void* b, void* c, void
 time_t MktimeTraced(struct tm* t) {
   int y = t ? t->tm_year : 0, mo = t ? t->tm_mon : 0, d = t ? t->tm_mday : 0, hh = t ? t->tm_hour : 0,
       mi = t ? t->tm_min : 0, dst = t ? t->tm_isdst : 0;
-  const time_t r = mktime(t);
+  time_t r = t ? mktime(t) : static_cast<time_t>(-1);
+#if defined(_WIN32)
+  if (t && r == static_cast<time_t>(-1)) {
+    // Before 1970 (or a field out of the CRT's range): normalize as bionic does, local standard time.
+    const int64_t mon = static_cast<int64_t>(mo);
+    const int64_t yy = static_cast<int64_t>(y) + 1900 + FloorDiv(mon, 12);
+    const int64_t mm = mon - FloorDiv(mon, 12) * 12 + 1;
+    const int64_t secs = (DaysFromCivil(yy, mm, 1) + d - 1) * 86400 + static_cast<int64_t>(hh) * 3600 +
+                         static_cast<int64_t>(mi) * 60 + t->tm_sec + g_timezone;
+    BreakDownAny(secs - g_timezone, t);
+    r = static_cast<time_t>(secs);
+  }
+#endif
   if (TracingDates()) {
     static std::atomic<int> left{400};
     if (left-- > 0)

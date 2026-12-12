@@ -408,6 +408,17 @@ void RegcompCtx(Arm64Ctx* c) {
     c->x[0] = static_cast<uint64_t>(static_cast<uint32_t>(ShimRegcomp(
         reinterpret_cast<void*>(c->x[0]), reinterpret_cast<const char*>(c->x[1]), static_cast<int>(c->x[2]))));
   } else {
+    static const bool trace = [] {
+      const char* e = getenv("ARC_REGEX_TRACE");
+      return e && *e && *e != '0';
+    }();
+    if (trace) {
+      static uint64_t last_from = 0;
+      if (from != last_from)
+        fprintf(stderr, "[regex] refused for caller 0x%llx: %.60s\n", static_cast<unsigned long long>(from),
+                reinterpret_cast<const char*>(c->x[1]));
+      last_from = from;
+    }
     c->x[0] = static_cast<uint64_t>(static_cast<uint32_t>(-1));
   }
 }

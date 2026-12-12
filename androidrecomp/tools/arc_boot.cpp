@@ -5535,6 +5535,34 @@ int main(int argc, char** argv) {
             walk(rd(b + 0x1afa360), 0);  // the root, as 0x127e3c0 reads it ([0x1afa350 + 0x10])
             return true;
           }
+          if (a.rfind("callfn=", 0) == 0) {
+            // callfn=FN[:ARG[:ARG]] (tests, 2026-12-11): call a guest function and log x0. Each ARG is hex; a
+            // leading @ makes it image base + value (a global's address), a leading * reads the pointer stored
+            // at image base + value (a global object). Example: callfn=da9874:@1aeb9f8 is
+            // Config_GetBool(CoppaEnabledNa). Only for functions that are safe to call on the game thread.
+            std::vector<uint64_t> args;
+            const char* p = a.c_str() + 7;
+            char* end = nullptr;
+            const uint64_t fn = strtoull(p, &end, 16);
+            p = end;
+            while (*p == ':' && args.size() < 4) {
+              ++p;
+              const char mode = (*p == '@' || *p == '*') ? *p++ : 0;
+              uint64_t v = strtoull(p, &end, 16);
+              p = end;
+              if (mode == '@') v += ctx.image_base;
+              if (mode == '*') memcpy(&v, reinterpret_cast<const void*>(ctx.image_base + v), 8);
+              args.push_back(v);
+            }
+            ctx.sp = stack_top;
+            memset(ctx.x, 0, sizeof(ctx.x));
+            for (size_t k = 0; k < args.size(); ++k) ctx.x[k] = args[k];
+            EntryCall c{};
+            call_guest(ctx.image_base + fn, &c);
+            fprintf(stderr, "[script] %s: rc %d, x0 = %#llx\n", a.c_str(), c.rc,
+                    static_cast<unsigned long long>(ctx.x[0]));
+            return true;
+          }
           if (a.rfind("peek=", 0) == 0) {
             // peek=CHAIN[:LEN]: the same as --peek (ReportPeek), at this frame. CHAIN is image-offset/offset/...,
             // each "/" a pointer read; e.g. peek=1adfb90/b8/0:100 is the town camera object.

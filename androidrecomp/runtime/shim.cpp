@@ -922,6 +922,28 @@ bool ShimTakeKeyboardRequest(std::string* initial) {
   return true;
 }
 bool ShimTapToContinueSeen() { return g_tap_to_continue.load(); }
+// The game's picker request (local, 2026-12-11), from the JNI layer to the host's frame loop.
+std::mutex g_picker_mu;
+bool g_picker_requested = false;
+std::string g_picker_title;
+std::vector<std::string> g_picker_choices;
+int g_picker_chosen = 0;
+void ShimNotePickerRequest(const std::string& title, const std::vector<std::string>& choices, int chosen) {
+  std::lock_guard<std::mutex> held(g_picker_mu);
+  g_picker_requested = true;
+  g_picker_title = title;
+  g_picker_choices = choices;
+  g_picker_chosen = chosen;
+}
+bool ShimTakePickerRequest(std::string* title, std::vector<std::string>* choices, int* chosen) {
+  std::lock_guard<std::mutex> held(g_picker_mu);
+  if (!g_picker_requested) return false;
+  g_picker_requested = false;
+  *title = g_picker_title;
+  *choices = g_picker_choices;
+  *chosen = g_picker_chosen;
+  return true;
+}
 // Cutscene video requests (local, 2026-12-02), from the JNI layer to the host's frame loop.
 std::mutex g_video_mu;
 bool g_video_requested = false, g_video_stop = false, g_video_stop_completed = false;

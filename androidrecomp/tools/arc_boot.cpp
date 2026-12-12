@@ -3022,17 +3022,29 @@ int main(int argc, char** argv) {
         auto* const current_field = reinterpret_cast<volatile uint64_t*>(ctx.image_base + 0x1afb648);
         static std::string pending;
         static bool have_pending = false;
+        static std::string latest;  // the field's text as it stands (what Android's text box would hand back)
         std::string initial;
         if (arc::ShimTakeKeyboardRequest(&initial)) {
           window.StartTextEntry(initial);
           field = *current_field;
           have_pending = false;
+          latest = initial;
           // Show the current text again at once (the game hid its label when it opened the keyboard).
           if (!once && field && !initial.empty()) { pending = initial; have_pending = true; }
         }
         std::string text;
-        if (window.TakeTextChanged(&text)) { pending = text; have_pending = true; }
+        if (window.TakeTextChanged(&text)) { pending = text; have_pending = true; latest = text; }
         const bool ended = window.TakeTextEnded();
+        // Ended with the game still waiting for this field's text (2026-12-11, Nick in the sandbox: the Create
+        // Account email field opened, a click ended typing before a key, and the field then ignored taps). The game
+        // keeps the field open (0x1afb648 set) until a setText arrives; Android always sends one when its text box
+        // closes, typed into or not. So the text as it stands is sent once now.
+        if (ended) {
+          const bool waiting = field && *current_field == field;
+          fprintf(stderr, "[keyboard] frame %ld: typing ended; the game %s for this field's text%s\n", frames,
+                  waiting ? "still waits" : "is not waiting", have_pending ? " (a change is about to be sent)" : "");
+          if (waiting && !have_pending) { pending = latest; have_pending = true; }
+        }
         if (alive && set_text && have_pending && (!once || ended)) {
           if (field && *current_field == 0) {
             // The game finished the last one: re-arm the way its open routine 0x12c86ec does, by recording the
@@ -3056,6 +3068,25 @@ int main(int argc, char** argv) {
           fprintf(stderr, "[keyboard] text handed to the game (%zu characters)%s\n", text.size(), alive ? "" : ": FAILED");
         }
         if (ended) field = 0;
+      }
+      // The game's picker (local, 2026-12-11; CODE-MAP "Text entry"): Create Account's Month and Year are pickers.
+      // The JNI layer notes ScorpioJNI.showPicker; the window shows the choices; the chosen index goes back through
+      // the native ScorpioJNI.updatePickerSelection(env, class, int), as Android's BGActivity.hidePicker sends it.
+      {
+        static const uint64_t update_picker = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_updatePickerSelection");
+        std::string title;
+        std::vector<std::string> choices;
+        int chosen = 0;
+        if (arc::ShimTakePickerRequest(&title, &choices, &chosen)) window.StartPicker(title, choices, chosen);
+        int index = 0;
+        if (window.TakePickerDone(&index) && alive) {
+          if (update_picker) {
+            alive = call(update_picker, {static_cast<uint64_t>(static_cast<uint32_t>(index))});
+            fprintf(stderr, "[picker] choice %d handed to the game%s\n", index, alive ? "" : ": FAILED");
+          } else {
+            fprintf(stderr, "[picker] the game has no updatePickerSelection: choice %d dropped\n", index);
+          }
+        }
       }
       // Login probe (local, 2026-12-01; ARC_NEXUS_PROBE=1). Project Springfield logins end in "Error Blank Mayhem
       // Id" with NA [ NO ]: the game's check 0xd73ed4(type 1) did not find "NUCLEUS" among the Nexus service's
@@ -5058,6 +5089,13 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[script] %s %#llx: %s\n", a.c_str(), static_cast<unsigned long long>(chr),
                     ok ? "done" : "FAILED");
             if (!ok) alive = false;
+            return true;
+          }
+          if (a.rfind("pick=", 0) == 0) {
+            // pick=INDEX (local, 2026-12-11): answers the game's picker in a test, where no dialog is shown.
+            const bool open = window.PickerOpen();
+            window.PickerAnswer(atoi(a.c_str() + 5));
+            fprintf(stderr, "[script] pick=%s: %s\n", a.c_str() + 5, open ? "answered" : "no picker open");
             return true;
           }
           if (a.rfind("type=", 0) == 0 || a == "typeenter") {

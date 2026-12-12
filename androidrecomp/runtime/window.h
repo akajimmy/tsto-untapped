@@ -81,6 +81,20 @@ class Window {
     return true;
   }
   bool TakeTextEnded() { const bool e = text_ended_; text_ended_ = false; return e; }
+  // The game's picker (local, 2026-12-11; CODE-MAP "Text entry"): a small Windows dialog over the game with the
+  // picker's title, its choices in a list (mouse, arrow keys, typing jumps to a choice) and OK, standing in for
+  // Android's NumberPicker dialog. OK, Enter or a double click choose; Escape or the close box keep the selected
+  // one too, as Android's cancel does. The game window takes no input while it is open. A hidden test window gets
+  // no dialog: a test step answers with PickerAnswer. TakePickerDone gives the chosen index once.
+  void StartPicker(const std::string& title, const std::vector<std::string>& choices, int chosen);
+  bool PickerOpen() const { return picker_open_; }
+  void PickerAnswer(int index);
+  bool TakePickerDone(int* index) {
+    if (!picker_done_) return false;
+    picker_done_ = false;
+    *index = picker_result_;
+    return true;
+  }
   // For test scripts: text arriving as if typed, and Enter.
   void TypeText(const std::string& s) {
     if (!text_active_) return;
@@ -97,6 +111,7 @@ class Window {
   bool NextPointer(Pointer* out);
   // A scripted mouse button event (test tooling, local 2026-12-02): queued exactly as a real mouse's would be.
   void InjectMouse(Pointer::Kind kind, int x, int y, bool right = false) {
+    if (kind == Pointer::Down && text_active_) EndTextEntry();  // as a real click does (PumpEvents)
     pointers_.push_back({kind, x, y, inject_x_, inject_y_, 0, true, right});
     inject_x_ = x;
     inject_y_ = y;
@@ -191,6 +206,11 @@ class Window {
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;
   void EndPinch();
   bool text_active_ = false, text_changed_ = false, text_ended_ = false;
+  bool picker_open_ = false, picker_done_ = false;
+  int picker_result_ = 0;
+  void* picker_hwnd_ = nullptr;
+  void FinishPicker(int index);
+  friend struct PickerAccess;
   std::string text_;
   void EndTextEntry();
 };

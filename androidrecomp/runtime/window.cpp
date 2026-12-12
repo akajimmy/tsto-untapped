@@ -156,6 +156,174 @@ void Window::EndPinch() {
   pointers_.push_back({Pointer::Up, lx, pinch_cy_, lx, pinch_cy_});
 }
 
+// The picker dialog (local, 2026-12-11). Modeless, so the game keeps running behind it (the frame loop's event pump
+// dispatches its messages, as it does the game window's); the game window is disabled while it is open, which makes
+// it modal the way Android's dialog is. One at a time.
+struct PickerAccess {
+  static void Finish(Window* w, int index) { w->FinishPicker(index); }
+};
+#if defined(_WIN32)
+namespace {
+Window* g_picker_owner = nullptr;
+HWND g_picker_list = nullptr, g_picker_game = nullptr;
+HFONT g_picker_font = nullptr;
+WNDPROC g_picker_list_proc = nullptr;
+constexpr int kPickerOk = 1, kPickerList = 2;
+
+void PickerChoose() {
+  if (!g_picker_owner || !g_picker_list) return;
+  const LRESULT sel = SendMessageW(g_picker_list, LB_GETCURSEL, 0, 0);
+  PickerAccess::Finish(g_picker_owner, sel == LB_ERR ? -1 : static_cast<int>(sel));
+}
+
+LRESULT CALLBACK PickerListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_KEYDOWN && (wp == VK_RETURN || wp == VK_ESCAPE)) {
+    PickerChoose();
+    return 0;
+  }
+  if (msg == WM_GETDLGCODE) return DLGC_WANTALLKEYS;
+  return CallWindowProcW(g_picker_list_proc, hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_COMMAND:
+      if ((LOWORD(wp) == kPickerOk && HIWORD(wp) == BN_CLICKED) ||
+          (LOWORD(wp) == kPickerList && HIWORD(wp) == LBN_DBLCLK)) {
+        PickerChoose();
+        return 0;
+      }
+      break;
+    case WM_CLOSE:  // the close box: Android's cancel, which also passes the picker's value
+      PickerChoose();
+      return 0;
+    case WM_ACTIVATE:
+      if (LOWORD(wp) != WA_INACTIVE && g_picker_list) SetFocus(g_picker_list);
+      return 0;
+    case WM_CTLCOLORSTATIC:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+std::wstring Wide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(n > 0 ? n : 0, L'\0');
+  if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
+  return w;
+}
+}  // namespace
+#endif
+
+void Window::StartPicker(const std::string& title, const std::vector<std::string>& choices, int chosen) {
+  if (picker_open_) FinishPicker(-1);  // (a second request replaces the first, which answers with its selection)
+  if (text_active_) EndTextEntry();
+  picker_open_ = true;
+  picker_done_ = false;
+  picker_result_ = chosen;
+  const int n = static_cast<int>(choices.size());
+  if (chosen < 0 || chosen >= n) chosen = n > 0 ? 0 : -1;
+  picker_result_ = chosen < 0 ? 0 : chosen;
+  const char* hidden = getenv("ARC_HIDDEN_WINDOW");
+  const bool test = hidden && *hidden && *hidden != '0';
+  fprintf(stderr, "[picker] +%.1fs open: %d choices, %d selected%s\n", ShimSecondsSinceLaunch(), n, chosen,
+          test ? " (hidden test window: no dialog, a pick= step answers)" : "");
+  fflush(stderr);
+#if defined(_WIN32)
+  if (test || n == 0) {
+    if (n == 0) FinishPicker(-1);
+    return;
+  }
+  HWND game = NativeWindow(window_);
+  static bool registered = false;
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  if (!registered) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = PickerProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"ArcPicker";
+    wc.hIcon = game ? reinterpret_cast<HICON>(GetClassLongPtrW(game, GCLP_HICON)) : nullptr;
+    registered = RegisterClassExW(&wc) != 0;
+  }
+  // Size: a readable list at the game window's scale (1 at 1080 lines high), at least the normal Windows size.
+  RECT gr{0, 0, 1920, 1080};
+  if (game) GetWindowRect(game, &gr);
+  const double scale = std::max(1.0, (gr.bottom - gr.top) / 1080.0);
+  const int font_px = static_cast<int>(26 * scale), pad = static_cast<int>(12 * scale);
+  const int list_w = static_cast<int>(320 * scale), list_h = font_px * 9 + 4;
+  const int ok_h = static_cast<int>(font_px * 1.6), ok_w = static_cast<int>(120 * scale);
+  RECT r{0, 0, list_w + 2 * pad, list_h + ok_h + 3 * pad};
+  const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+  AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
+  const int w = r.right - r.left, h = r.bottom - r.top;
+  const int x = (gr.left + gr.right - w) / 2, y = (gr.top + gr.bottom - h) / 2;
+  // (Create Account's Month and Year pass an empty title.)
+  HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"ArcPicker", title.empty() ? L"Choose" : Wide(title).c_str(),
+                             style, x, y, w, h, game,
+                             nullptr, inst, nullptr);
+  if (!dlg) {
+    fprintf(stderr, "[picker] the dialog could not be made (error %lu): the default is chosen\n", GetLastError());
+    FinishPicker(-1);
+    return;
+  }
+  if (g_picker_font) DeleteObject(g_picker_font);
+  g_picker_font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  g_picker_list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                                  WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                                  pad, pad, list_w, list_h, dlg, reinterpret_cast<HMENU>(kPickerList), inst, nullptr);
+  HWND ok = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                            pad + list_w - ok_w, 2 * pad + list_h, ok_w, ok_h, dlg,
+                            reinterpret_cast<HMENU>(kPickerOk), inst, nullptr);
+  SendMessageW(g_picker_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_picker_font), TRUE);
+  SendMessageW(ok, WM_SETFONT, reinterpret_cast<WPARAM>(g_picker_font), TRUE);
+  SendMessageW(g_picker_list, LB_SETITEMHEIGHT, 0, static_cast<LPARAM>(font_px * 1.3));
+  for (const std::string& c : choices) SendMessageW(g_picker_list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Wide(c).c_str()));
+  SendMessageW(g_picker_list, LB_SETCURSEL, chosen, 0);
+  SendMessageW(g_picker_list, LB_SETTOPINDEX, std::max(0, chosen - 4), 0);
+  g_picker_list_proc = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtrW(g_picker_list, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&PickerListProc)));
+  g_picker_owner = this;
+  g_picker_game = game;
+  picker_hwnd_ = dlg;
+  if (game) EnableWindow(game, FALSE);
+  ShowWindow(dlg, SW_SHOW);
+  SetForegroundWindow(dlg);
+  SetFocus(g_picker_list);
+#else
+  FinishPicker(-1);
+#endif
+}
+
+void Window::PickerAnswer(int index) {
+  if (picker_open_) FinishPicker(index);
+}
+
+void Window::FinishPicker(int index) {
+  if (!picker_open_) return;
+  picker_open_ = false;
+  if (index >= 0) picker_result_ = index;
+  picker_done_ = true;
+#if defined(_WIN32)
+  if (picker_hwnd_) {
+    if (g_picker_game) EnableWindow(g_picker_game, TRUE);
+    HWND dlg = static_cast<HWND>(picker_hwnd_);
+    picker_hwnd_ = nullptr;
+    g_picker_owner = nullptr;
+    g_picker_list = nullptr;
+    DestroyWindow(dlg);
+    if (g_picker_game) SetForegroundWindow(g_picker_game);
+    g_picker_game = nullptr;
+  }
+#endif
+  fprintf(stderr, "[picker] +%.1fs chosen: index %d\n", ShimSecondsSinceLaunch(), picker_result_);
+  fflush(stderr);
+}
+
 Window::~Window() { Close(); }
 
 bool Window::Open(const char* title, int width, int height, std::string* err,

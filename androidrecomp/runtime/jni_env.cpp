@@ -1656,6 +1656,36 @@ void Handle(size_t index, Arm64Ctx* c) {
         c->x[0] = 0;
         return;
       }
+      // The game's picker (local, 2026-12-11; Nick: the Month and Year boxes of Project Springfield's Create Account
+      // could not be filled in). ScorpioJNI.showPicker(String title, String[] choices, int default, int width,
+      // int height); Android's Java (BGActivity.showPicker) opens a NumberPicker in a dialog, and its OK, or a
+      // cancel, hands the chosen index back through the native ScorpioJNI.updatePickerSelection(int). Here the host
+      // opens a list of the same choices (arc_boot) and answers the same way.
+      if (name && strcmp(name, "showPicker") == 0) {
+        std::string title;
+        std::vector<std::string> choices;
+        int chosen = 0;
+        uint64_t a[3] = {0, 0, 0};
+        if (va && c->x[3]) {
+          std::vector<unsigned char> cursor(arc::ShimVaListSize());
+          memcpy(cursor.data(), reinterpret_cast<const void*>(c->x[3]), cursor.size());
+          for (uint64_t& v : a) v = arc::ShimVaNextInt(cursor.data());
+        } else if (!va) {
+          a[0] = c->x[3], a[1] = c->x[4], a[2] = c->x[5];
+        }
+        if (a[0] && arc_jni_owns(a[0])) title = reinterpret_cast<const char*>(a[0]);
+        if (IsObjectArray(a[1]))
+          for (uint64_t i = 0, n = ArrayCount(a[1]); i < n && i < 1000; ++i) {
+            const uint64_t s = ArrayElement(a[1], i);
+            choices.emplace_back(s && arc_jni_owns(s) ? reinterpret_cast<const char*>(s) : "");
+          }
+        chosen = static_cast<int>(static_cast<int32_t>(a[2]));
+        fprintf(stderr, "[picker] the game asked for its picker \"%.40s\": %zu choices, default %d (%s form)\n",
+                title.c_str(), choices.size(), chosen, va ? "va_list" : "varargs");
+        arc::ShimNotePickerRequest(title, choices, chosen);
+        c->x[0] = 0;
+        return;
+      }
       // Cutscene videos (local, 2026-12-02; Nick's game sat on a black screen at a quest cutscene). The game calls
       // ScorpioJavaUtils.displayVideo(String path, int flags) "(Ljava/lang/String;I)V" from 0x12d34c8 through the
       // varargs wrapper 0xdf1094 (va_list form) with path = name + "." + ext, and stopVideoIfPlaying(boolean) from
@@ -1795,6 +1825,19 @@ void Handle(size_t index, Arm64Ctx* c) {
       }
       const char* s = reinterpret_cast<const char*>(c->x[1]);
       c->x[0] = s ? strlen(s) : 0;
+      return;
+    }
+    case 172: {  // NewObjectArray(env, length, element class, initial element)
+      // (local, 2026-12-11) The game builds a String[] for Java this way: the picker's choices (Create Account's
+      // months and years, ScorpioJNI.showPicker). Before, every call got a blank block, so the list arrived empty.
+      const uint64_t n = c->x[1] <= 4096 ? c->x[1] : 0;
+      std::vector<uint64_t> items(static_cast<size_t>(n), c->x[3]);
+      c->x[0] = AllocateObjectArray(items.data(), items.size());
+      return;
+    }
+    case 174: {  // SetObjectArrayElement(env, array, index, value)
+      if (IsObjectArray(c->x[1]) && c->x[2] < ArrayCount(c->x[1]))
+        memcpy(reinterpret_cast<void*>(c->x[1] + kArrayFirstOffset + c->x[2] * 8), &c->x[3], sizeof c->x[3]);
       return;
     }
     case 173: {  // GetObjectArrayElement

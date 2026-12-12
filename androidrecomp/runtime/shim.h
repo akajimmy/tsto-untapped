@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace arc {
 
@@ -110,6 +111,11 @@ bool ShimTapToContinueSeen();
 // through the game's native ScorpioJNI.setText, as Android's text field does.
 void ShimNoteKeyboardRequest(const char* initial);
 bool ShimTakeKeyboardRequest(std::string* initial);
+// The game's picker (local, 2026-12-11): static ScorpioJNI.showPicker(String title, String[] choices, int default,
+// int width, int height), as on Create Account's Month and Year. Noted by the JNI layer; the host shows the choices
+// and answers through the game's native ScorpioJNI.updatePickerSelection(int index), as Android's dialog does.
+void ShimNotePickerRequest(const std::string& title, const std::vector<std::string>& choices, int chosen);
+bool ShimTakePickerRequest(std::string* title, std::vector<std::string>* choices, int* chosen);
 // Cutscene videos (local, 2026-12-02): ScorpioJavaUtils.displayVideo(String path, int flags) and
 // stopVideoIfPlaying(boolean), noted by the JNI layer for the host's frame loop, which plays the file
 // (runtime\video.h) and calls the game's ScorpioJNI.videoCompleteCallback as Android's Java does. flags: 1 the

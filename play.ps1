@@ -146,6 +146,31 @@ if (-not $env:ARC_NO_PLAY_STATS) {
 # removes). If that fails, a message box says so before the game starts.
 $scriptRevs = @(Get-ChildItem "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
     ForEach-Object Name)
+# NoWinter = yes with no snow-free overlay yet (2026-12-11: an installed copy never had one, so the setting did
+# nothing there): it is built once, in full, from the game's content (the scripts and the winter art packs), about
+# 30 seconds. Not before the content is there: a new player's first session downloads it, and the next start builds
+# the overlay. Built beside it and renamed when finished, so a stop or a failure never leaves half an overlay.
+$wantNoWinter = $settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes"
+if (-not $DryRun -and $wantNoWinter -and -not (Test-Path "$T\mods\overlay-nowinter\dlc") -and $scriptRevs) {
+    $nwDir = "$T\mods\overlay-nowinter"
+    $nwTmp = "$T\mods\overlay-nowinter-build"
+    Write-Host "NoWinter: building the snow-free overlay (once, about 30 seconds)..."
+    if (Test-Path $nwTmp) { Remove-Item -Recurse -Force $nwTmp }
+    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { $out = & $py -I "$T\tools\mod_scripts.py" $nwTmp --store-settings --no-winter "--assets=$work\assets" 2>&1; $nwOk = ($LASTEXITCODE -eq 0) }
+    catch { $out = "could not run Python: $_"; $nwOk = $false }
+    $ErrorActionPreference = $eap
+    $out | Out-File -Encoding utf8 "$T\_nowinter_build.log"
+    if ($nwOk -and (Test-Path "$nwTmp\dlc")) {
+        if (Test-Path $nwDir) { Remove-Item -Recurse -Force $nwDir }  # (only ever an overlay with no dlc folder)
+        Rename-Item $nwTmp "overlay-nowinter"
+    } else {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show(
+            "NoWinter is on, but the snow-free town could not be built, so this start keeps the winter look. " +
+            "Details: _nowinter_build.log in the game folder.", "Tapped Out: Untapped - NoWinter", "OK", "Warning")
+    }
+}
 $modsUncovered = @()
 $modsSkipped = @()
 if (-not $DryRun) {
@@ -186,7 +211,7 @@ if ($modsSkipped) {
 }
 if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.
-if ($settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes" -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {
+if ($wantNoWinter -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {
     $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay-nowinter"
 }
 # New game scripts that arrive while the game runs (2026-12-05, Nick: "it reverted to winter again"): the game

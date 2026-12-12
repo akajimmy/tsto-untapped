@@ -4621,6 +4621,12 @@ std::string FactLabel(const std::string& line) {
 std::vector<detail::StoreGridFact> CardFacts(uint64_t card, const std::string& skip) {
   std::vector<detail::StoreGridFact> facts;
   std::vector<bool> placed;  // the line had picture places for the amounts (a building's earnings line)
+  // The earnings line's number, as the bubble finds it (0xbc24a8): the line count 0x11cd0d4(building, 0, has stats
+  // 0x11cd0c0) with has stats set stops counting at the earnings line (a description line, 0 or 1, plus the
+  // building's list lines), and the bubble builds the line of that number. Line 0 for most buildings (run s3), line 1
+  // for Things Unnecessary (Winter 2026), whose description comes first (Nick 2026-12-12: its amounts were drawn
+  // over the description when line 0 was assumed).
+  uint32_t earn_line = UINT32_MAX;
   const auto take = [&](uint64_t count, const auto& text) {
     for (uint32_t i = 0; i < static_cast<uint32_t>(count) && i < 12; ++i) {
       TempString s;
@@ -4632,12 +4638,15 @@ std::vector<detail::StoreGridFact> CardFacts(uint64_t card, const std::string& s
       f.label = FactLabel(line);
       if (f.label.empty()) continue;
       facts.push_back(std::move(f));
-      // The bubble appends the amounts' places ("    {%d}  {%d} ", 0xbc256c) to a building's first line when it
-      // has rewards: the earnings line ("Every 3m earns", run s3: always line 0, the rating line 1).
-      placed.push_back(i == 0);
+      // The bubble appends the amounts' places ("    {%d}  {%d} ", 0xbc256c) to a building's earnings line
+      // ("Every 3m earns"; the line routine's own text has no places). Which line that is: see earn_line below.
+      placed.push_back(i == earn_line);
     }
   };
   if (const uint64_t building = Call0(card::kBuilding, Regs{card})) {
+    if (Ptr(building + 0x1b8))
+      earn_line = static_cast<uint32_t>(Call0(0x11cd0d4, Regs{building, 0, 1}));
+    if (g_log) Log("[store-src] Grid pane earnings line: %d\n", static_cast<int>(earn_line));
     take(Call0(0x11cd0d4, Regs{building, 0, 0}),
          [&](uint64_t s, uint32_t i) { CallHooked(0x11cd604, Regs{building, s, i, 1, 0}); });
     // The amounts of a line with picture places, as the bubble fills them (0xbc24a8): the building's reward list

@@ -46,11 +46,12 @@ if(UNIX AND NOT APPLE)
 endif()
 if(WIN32)
   # xaudio2 + ole32: the OpenAL implementation in shim_audio.cpp (local, 2026-11-30).
+  # shell32: the Pictures folder for a saved town portrait (arc_boot, 2026-12-13).
   # (llvm-mingw names the Windows 10 XAudio2 library by its version.)
   if(MINGW)
-    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2_9 ole32 bcrypt)
+    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2_9 ole32 bcrypt shell32)
   else()
-    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32 bcrypt)
+    target_link_libraries(androidrecomp PUBLIC ws2_32 dbghelp xaudio2 ole32 bcrypt shell32)
   endif()
   # Media Foundation: cutscene video decoding in video.cpp (local, 2026-12-02).
   target_link_libraries(androidrecomp PUBLIC mfplat mfreadwrite mfuuid)

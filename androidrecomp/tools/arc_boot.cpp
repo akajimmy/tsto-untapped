@@ -39,6 +39,7 @@
 #include <malloc.h>
 #include <dbghelp.h>
 #include <bcrypt.h>
+#include <shlobj.h>
 #endif
 
 #include "arm64_context.h"
@@ -3085,6 +3086,67 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[picker] choice %d handed to the game%s\n", index, alive ? "" : ": FAILED");
           } else {
             fprintf(stderr, "[picker] the game has no updatePickerSelection: choice %d dropped\n", index);
+          }
+        }
+      }
+      // Storage permission (local, 2026-12-13; Nick: the portrait button hung the game; shim.h): answered yes through
+      // the game's own native callback, which stores 1 (granted) in 0x1ae31f8 for the screenshot state (0x800568).
+      if (arc::ShimTakeStoragePermissionRequest() && alive) {
+        static const uint64_t permission_result =
+            g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_WriteExternalStoragePermissionResult");
+        if (permission_result) {
+          alive = call(permission_result, {1});
+          fprintf(stderr, "[permission] storage permission granted%s\n", alive ? "" : ": FAILED");
+        } else {
+          fprintf(stderr, "[permission] the game has no WriteExternalStoragePermissionResult\n");
+        }
+      }
+      // The portrait's Save (local, 2026-12-13; shim.h): Android's share sheet becomes a copy of the picture in
+      // Pictures\Tapped Out Untapped (ARC_PORTRAIT_DIR in tests), named by the time it was saved; then the game's own
+      // ShareImageActivityResult(1), or 0 when it could not be copied (the game shows its error tip).
+      {
+        std::string guest;
+        if (arc::ShimTakeShareImage(&guest) && alive) {
+          std::filesystem::path dir;
+          if (const char* d = getenv("ARC_PORTRAIT_DIR")) {
+            dir = std::filesystem::u8path(d);
+          } else {
+#if defined(_WIN32)
+            PWSTR pics = nullptr;
+            if (SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pics) == S_OK)
+              dir = std::filesystem::path(pics) / L"Tapped Out Untapped";
+            CoTaskMemFree(pics);
+#endif
+          }
+          bool copied = false;
+          std::filesystem::path out;
+          std::vector<unsigned char> bytes;
+          if (FILE* in = guest.empty() ? nullptr : arc::ShimFopenGuest(guest.c_str(), "rb")) {
+            unsigned char buf[65536];
+            for (size_t n; (n = fread(buf, 1, sizeof buf, in)) > 0;) bytes.insert(bytes.end(), buf, buf + n);
+            fclose(in);
+          }
+          std::error_code ec;
+          if (!bytes.empty() && !dir.empty() && (std::filesystem::create_directories(dir, ec), !ec || std::filesystem::is_directory(dir))) {
+            const time_t now = time(nullptr);
+            tm local{};
+            localtime_s(&local, &now);
+            char name[64];
+            strftime(name, sizeof name, "Springfield %Y-%m-%d %H-%M-%S", &local);
+            out = dir / (std::string(name) + ".png");
+            for (int i = 2; std::filesystem::exists(out) && i < 100; ++i)
+              out = dir / (std::string(name) + " (" + std::to_string(i) + ").png");
+            if (FILE* f = _wfopen(out.wstring().c_str(), L"wb")) {
+              copied = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+              copied = fclose(f) == 0 && copied;
+            }
+          }
+          fprintf(stderr, "[portrait] picture of %zu bytes %s %s\n", bytes.size(), copied ? "saved to" : "NOT saved",
+                  copied ? out.u8string().c_str() : (dir.empty() ? "(no folder)" : dir.u8string().c_str()));
+          static const uint64_t share_result = g_image.Lookup("Java_com_ea_simpsons_ScorpioJNI_ShareImageActivityResult");
+          if (share_result) {
+            alive = call(share_result, {copied ? 1u : 0u});
+            fprintf(stderr, "[portrait] ShareImageActivityResult(%d)%s\n", copied ? 1 : 0, alive ? "" : ": FAILED");
           }
         }
       }

@@ -1010,6 +1010,10 @@ const Entry kTable[] = {
 // file: the syscall shim needs it for getrandom by number.
 void ShimFillRandom(void* buf, size_t n) { FillRandom(buf, n); }
 
+// A file opened by a guest path the way the game's own fopen opens it (path map, overlay, binary mode), for host
+// code that writes a file the game reads back (the town portrait's tiles, shim.cpp ShimSaveFramePng).
+FILE* ShimFopenGuest(const char* path, const char* mode) { return Fopen(path, mode); }
+
 uint64_t ShimResolveFile(const char* name) {
   for (const Entry& e : kTable)
     if (strcmp(e.name, name) == 0) return reinterpret_cast<uint64_t>(e.fn);

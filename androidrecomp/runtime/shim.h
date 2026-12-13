@@ -116,6 +116,12 @@ bool ShimTakeKeyboardRequest(std::string* initial);
 // and answers through the game's native ScorpioJNI.updatePickerSelection(int index), as Android's dialog does.
 void ShimNotePickerRequest(const std::string& title, const std::vector<std::string>& choices, int chosen);
 bool ShimTakePickerRequest(std::string* title, std::vector<std::string>* choices, int* chosen);
+// Storage permission (local, 2026-12-13; Nick: the "portrait of your Springfield" button hung the game): the
+// screenshot state asks Java for it (static ScorpioJNI.requestWriteExternalStoragePermission()V, 0x12d5418) after
+// Confirm and waits until the native ScorpioJNI.WriteExternalStoragePermissionResult(boolean) answers. Noted by the
+// JNI layer; the host answers yes, as a phone that already has the permission does.
+void ShimNoteStoragePermissionRequest();
+bool ShimTakeStoragePermissionRequest();
 // Cutscene videos (local, 2026-12-02): ScorpioJavaUtils.displayVideo(String path, int flags) and
 // stopVideoIfPlaying(boolean), noted by the JNI layer for the host's frame loop, which plays the file
 // (runtime\video.h) and calls the game's ScorpioJNI.videoCompleteCallback as Android's Java does. flags: 1 the
@@ -190,6 +196,21 @@ uint64_t ShimResolveZlib(const char* name);
 // shim needs it: a TLS stack that cannot find getrandom as a symbol asks for
 // it by number instead.
 void ShimFillRandom(void* buf, size_t n);
+// A guest path opened as the game's own fopen would (shim_file.cpp).
+FILE* ShimFopenGuest(const char* path, const char* mode);
+// The town portrait (local, 2026-12-13): Java's ScorpioOGLESRenderer.TakeScreenShot(String path) saves the frame just
+// drawn as a PNG at that path; the game draws one camera tile per frame, calls it, and stitches the files on a thread
+// of its own with its libpng. Reads the current framebuffer (the viewport's size) and writes an RGBA PNG; false when
+// nothing could be written.
+bool ShimSaveFramePng(const char* guest_path);
+// The frame being drawn as the driver holds it (shim_gl.cpp): real viewport and readback, so the whole Smooth Edges
+// target rather than the game's window-sized view of it. RGBA, bottom row first.
+bool ShimGlReadFrame(std::vector<unsigned char>* rgba, int* w, int* h);
+// The portrait's Save (local, 2026-12-13): static ScorpioJNI.shareImage(String path) hands the finished picture to
+// Android's share sheet, and the game waits for the native ScorpioJNI.ShareImageActivityResult(int) (1 runs its
+// success tip). Noted by the JNI layer; the host copies the picture to a folder and answers.
+void ShimNoteShareImage(const char* guest_path);
+bool ShimTakeShareImage(std::string* guest_path);
 
 // Winsock's last error, translated into errno using the guest libc's numbers
 // rather than the CRT's, and returned. Every socket call that can fail has to

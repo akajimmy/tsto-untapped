@@ -8,6 +8,7 @@
 
 #include "arm64_context.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -943,6 +944,105 @@ bool ShimTakePickerRequest(std::string* title, std::vector<std::string>* choices
   *choices = g_picker_choices;
   *chosen = g_picker_chosen;
   return true;
+}
+// The storage permission request (local, 2026-12-13), from the JNI layer to the host's frame loop.
+std::atomic<bool> g_storage_permission_requested{false};
+void ShimNoteStoragePermissionRequest() { g_storage_permission_requested = true; }
+bool ShimTakeStoragePermissionRequest() { return g_storage_permission_requested.exchange(false); }
+
+// The portrait's Save (local, 2026-12-13), from the JNI layer to the host's frame loop.
+std::mutex g_share_mu;
+bool g_share_requested = false;
+std::string g_share_path;
+void ShimNoteShareImage(const char* guest_path) {
+  std::lock_guard<std::mutex> held(g_share_mu);
+  g_share_requested = true;
+  g_share_path = guest_path ? guest_path : "";
+}
+bool ShimTakeShareImage(std::string* guest_path) {
+  std::lock_guard<std::mutex> held(g_share_mu);
+  if (!g_share_requested) return false;
+  g_share_requested = false;
+  *guest_path = g_share_path;
+  return true;
+}
+
+// The town portrait's tiles (local, 2026-12-13; see shim.h). The game's own libpng (1.4.4) reads them back, so they are
+// plain 8-bit RGBA PNGs: one IHDR, one zlib IDAT of filter-0 rows, top row first, and IEND.
+bool ShimSaveFramePng(const char* guest_path) {
+#if defined(ARC_HAVE_ZLIB)
+  if (!guest_path) return false;
+  std::vector<unsigned char> src;
+  int vw = 0, vh = 0;
+  if (!ShimGlReadFrame(&src, &vw, &vh)) return false;
+  // The tile is the game's own screen size. With Smooth Edges the frame is drawn into a larger target of the port's
+  // (ARC_RENDER_SCALE), so it is averaged down to the size the game knows; the stitch places tiles by that size (a
+  // 2x target gave a picture of four zoomed-in corners, hidden run 2026-12-13).
+  int w = vw, h = vh;
+  long generation = 0;
+  ShimScreenSize(&w, &h, &generation);
+  if (w <= 0 || h <= 0 || w > vw || h > vh) w = vw, h = vh;
+  std::vector<unsigned char> px;
+  if (w == vw && h == vh) {
+    px.swap(src);
+  } else {
+    px.resize(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+      const int y0 = static_cast<int>(static_cast<int64_t>(y) * vh / h);
+      const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<int64_t>(y + 1) * vh / h));
+      for (int x = 0; x < w; ++x) {
+        const int x0 = static_cast<int>(static_cast<int64_t>(x) * vw / w);
+        const int x1 = std::max(x0 + 1, static_cast<int>(static_cast<int64_t>(x + 1) * vw / w));
+        unsigned sum[4] = {0, 0, 0, 0};
+        for (int sy = y0; sy < y1; ++sy)
+          for (int sx = x0; sx < x1; ++sx)
+            for (int ch = 0; ch < 4; ++ch) sum[ch] += src[(static_cast<size_t>(sy) * vw + sx) * 4 + ch];
+        const unsigned n = static_cast<unsigned>((y1 - y0) * (x1 - x0));
+        for (int ch = 0; ch < 4; ++ch)
+          px[(static_cast<size_t>(y) * w + x) * 4 + ch] = static_cast<unsigned char>((sum[ch] + n / 2) / n);
+      }
+    }
+  }
+  // Rows top first (GL's origin is bottom left), each led by filter type 0, and alpha forced opaque: the frame's
+  // alpha channel is whatever blending left in it.
+  const size_t row = static_cast<size_t>(w) * 4;
+  std::vector<unsigned char> raw((row + 1) * h);
+  for (int y = 0; y < h; ++y) {
+    unsigned char* out = &raw[(row + 1) * y];
+    out[0] = 0;
+    memcpy(out + 1, &px[row * (h - 1 - y)], row);
+    for (size_t x = 4; x <= row; x += 4) out[x] = 0xff;
+  }
+  uLongf zlen = compressBound(static_cast<uLong>(raw.size()));
+  std::vector<unsigned char> z(zlen);
+  if (compress2(z.data(), &zlen, raw.data(), static_cast<uLong>(raw.size()), 6) != Z_OK) return false;
+  std::vector<unsigned char> file = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  auto put32 = [&file](uint32_t v) {
+    for (int s = 24; s >= 0; s -= 8) file.push_back(static_cast<unsigned char>(v >> s));
+  };
+  auto chunk = [&](const char* type, const unsigned char* data, size_t n) {
+    put32(static_cast<uint32_t>(n));
+    const size_t start = file.size();
+    file.insert(file.end(), type, type + 4);
+    if (n) file.insert(file.end(), data, data + n);
+    put32(static_cast<uint32_t>(crc32(0, &file[start], static_cast<uInt>(file.size() - start))));
+  };
+  const unsigned char ihdr[13] = {static_cast<unsigned char>(w >> 24), static_cast<unsigned char>(w >> 16),
+                                  static_cast<unsigned char>(w >> 8),  static_cast<unsigned char>(w),
+                                  static_cast<unsigned char>(h >> 24), static_cast<unsigned char>(h >> 16),
+                                  static_cast<unsigned char>(h >> 8),  static_cast<unsigned char>(h),
+                                  8, 6, 0, 0, 0};  // 8 bits, RGBA, deflate, adaptive filtering, no interlace
+  chunk("IHDR", ihdr, sizeof ihdr);
+  chunk("IDAT", z.data(), zlen);
+  chunk("IEND", nullptr, 0);
+  FILE* f = ShimFopenGuest(guest_path, "wb");
+  if (!f) return false;
+  const bool ok = fwrite(file.data(), 1, file.size(), f) == file.size();
+  return fclose(f) == 0 && ok;
+#else
+  (void)guest_path;
+  return false;
+#endif
 }
 // Cutscene video requests (local, 2026-12-02), from the JNI layer to the host's frame loop.
 std::mutex g_video_mu;

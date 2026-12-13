@@ -1717,6 +1717,28 @@ uint64_t EglGetProcAddress(const char* name) {
 #endif
 }
 
+// The frame the game is drawing, as the driver holds it (the town portrait's tiles, 2026-12-13): the real viewport
+// and real glReadPixels, so with Smooth Edges it is the whole larger target, not the corner the game's own viewport
+// numbers would name. RGBA, bottom row first, as GL returns it.
+bool ShimGlReadFrame(std::vector<unsigned char>* rgba, int* w, int* h) {
+#if defined(ARC_HAVE_SDL2)
+  static auto get = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+  static auto read = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)>(
+      Real("glReadPixels"));
+  if (!get || !read || !rgba || !w || !h) return false;
+  GLint vp[4] = {0, 0, 0, 0};
+  get(0x0BA2 /* GL_VIEWPORT */, vp);
+  if (vp[2] <= 0 || vp[3] <= 0 || vp[2] > 16384 || vp[3] > 16384) return false;
+  rgba->resize(static_cast<size_t>(vp[2]) * vp[3] * 4);
+  read(vp[0], vp[1], vp[2], vp[3], 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, rgba->data());
+  *w = vp[2], *h = vp[3];
+  return true;
+#else
+  (void)rgba, (void)w, (void)h;
+  return false;
+#endif
+}
+
 // The game's frame copied down to the window, which is then what the video, the panel and a screenshot draw on and
 // read. Called with the context current, after the game's frame and before those.
 void ShimGlTargetResolve(int window_w, int window_h) {

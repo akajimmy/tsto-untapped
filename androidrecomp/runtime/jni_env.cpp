@@ -247,8 +247,13 @@ uint64_t MethodIdFor(const char* name) {
 const char* MethodName(uint64_t id) {
   const uint64_t index = id - kMethodIdBase;
   std::lock_guard<std::mutex> held(g_method_lock);
-  return index < g_method_names.size() ? g_method_names[index].c_str()
-                                       : nullptr;
+  const char* name = index < g_method_names.size() ? g_method_names[index].c_str() : nullptr;
+  // ARC_JNI_CALLS=1 (tests, 2026-12-13): every Java method call by name, as it happens, except the clock and the
+  // game's log lines (thousands a minute). For finding what a feature waits on from Java.
+  static const bool trace = getenv("ARC_JNI_CALLS") != nullptr;
+  if (trace && name && strcmp(name, "GetUptime") != 0 && strcmp(name, "Log") != 0)
+    fprintf(stderr, "[jni-call] %s\n", name);
+  return name;
 }
 
 void NoteUnanswered(const char* name) {
@@ -605,6 +610,9 @@ const MethodNumber kMethodNumbers[] = {
     // afterwards answers null, and the first one whose caller does not check
     // takes the process down. Four gigabytes free is an ordinary answer.
     {"getFreeDiskSpace", 4LL << 30},
+    // The shared (photo) storage's free space, asked by the town portrait before it saves its picture (local,
+    // 2026-12-13; 0x800108 refuses below the picture's size with "Not enough external space").
+    {"getExternalDiskSpaceForSharing", 4LL << 30},
     // Memory, in bytes. Zero is the answer that says "this device is out",
     // and a title that believes it drops to a reduced-texture path or refuses
     // to load at all. It is also not a number to be shy with: the engine sizes
@@ -1653,6 +1661,47 @@ void Handle(size_t index, Arm64Ctx* c) {
         arc::ShimNoteKeyboardRequest(initial);
         fprintf(stderr, "[keyboard] the game asked for its keyboard (%s form, field holds %zu characters)\n",
                 va ? "va_list" : "varargs", strlen(initial));
+        c->x[0] = 0;
+        return;
+      }
+      // Storage permission (local, 2026-12-13): the screenshot state's Confirm asks for it and waits for the native
+      // ScorpioJNI.WriteExternalStoragePermissionResult; the host answers it (arc_boot, see shim.h).
+      if (name && strcmp(name, "requestWriteExternalStoragePermission") == 0) {
+        arc::ShimNoteStoragePermissionRequest();
+        fprintf(stderr, "[permission] the game asked for storage permission\n");
+        c->x[0] = 0;
+        return;
+      }
+      // The town portrait's tiles (local, 2026-12-13): ScorpioOGLESRenderer.TakeScreenShot(String path), called by the
+      // frame 0x13c9158 right after the tile is drawn, on the render thread with the context current. Android's Java
+      // saves the frame as a PNG at the path; so does the host (shim.cpp ShimSaveFramePng).
+      if (name && strcmp(name, "TakeScreenShot") == 0) {
+        std::string path;
+        if (va) {
+          const std::vector<uint64_t> args = OwnedArgs(c);
+          if (!args.empty()) path = reinterpret_cast<const char*>(args[0]);
+        } else if (c->x[3] && arc_jni_owns(c->x[3])) {
+          path = reinterpret_cast<const char*>(c->x[3]);
+        }
+        const bool saved = !path.empty() && arc::ShimSaveFramePng(path.c_str());
+        const size_t slash = path.find_last_of('/');
+        fprintf(stderr, "[portrait] tile %s %s\n", slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1,
+                saved ? "saved" : "NOT saved");
+        c->x[0] = 0;
+        return;
+      }
+      // The portrait's Save (local, 2026-12-13): ScorpioJNI.shareImage(String path); the host saves the picture and
+      // answers through ShareImageActivityResult (arc_boot, see shim.h).
+      if (name && strcmp(name, "shareImage") == 0) {
+        std::string path;
+        if (va) {
+          const std::vector<uint64_t> args = OwnedArgs(c);
+          if (!args.empty()) path = reinterpret_cast<const char*>(args[0]);
+        } else if (c->x[3] && arc_jni_owns(c->x[3])) {
+          path = reinterpret_cast<const char*>(c->x[3]);
+        }
+        fprintf(stderr, "[portrait] the game asked to share its picture (%zu-character path)\n", path.size());
+        arc::ShimNoteShareImage(path.c_str());
         c->x[0] = 0;
         return;
       }

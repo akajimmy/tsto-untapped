@@ -120,58 +120,81 @@ struct Item {
   int under_value = 0;
 };
 
+// The panel's tabs (Nick, 2026-12-13: "the F1 menu is getting crowded", then vertical tabs, no subtitles; mockup
+// docs\mockups\settings-vertical-tabs.png). Each section heading (an Item's group) belongs to one tab; rows are
+// listed tab by tab, section by section.
+constexpr const wchar_t* kTabs[] = {L"Look", L"Controls", L"Store", L"Gameplay"};
+constexpr int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
+struct Section {
+  const wchar_t* heading;
+  int tab;
+};
+constexpr Section kSections[] = {{L"TOWN", 0},           {L"ICONS", 0}, {L"TEXT", 0},  {L"MOUSE AND KEYS", 1},
+                                 {L"ZOOM", 1},           {L"STORE", 2}, {L"LISTS", 3}, {L"DROPS", 3}};
+
 // Rows other rows point at (depends, under). The static_asserts after the table keep them right when a row is added.
-constexpr int kRowIcons = 1, kRowNewStore = 9, kRowMouse = 11;
+constexpr int kRowIcons = 2, kRowMouse = 9, kRowNewStore = 15;
 
 // Nick's wording (2026-12-03).
 constexpr Item kItems[] = {
-    {L"APPEARANCE", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!",
+    // Look
+    {L"TOWN", false, kToggle, "NoWinter", nullptr, L"Put the SPRING in Springfield!",
      L"No snow; grass + greenery", kNext, false, -1, nullptr, 0, 0},
-    {L"APPEARANCE", false, kChoice, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
+    {L"TOWN", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",
+     L"Draws the town at a higher resolution, then scales it down", kNow, false, -1, kScales, 3, 0},
+    {L"ICONS", false, kChoice, "ShrinkIndicatorsWithZoom", "ARC_INDICATOR_SCALE", L"Keep Icons in Proportion",
      L"Icons shrink as you zoom out instead of towering over buildings", kNow, false, -1, kIcons, 3, 0},
-    {L"APPEARANCE", true, kToggle, "IconsQuest", "ARC_INDICATOR_SCALE_QUEST", L"Quest icons", nullptr, kNow, true,
+    {L"ICONS", true, kToggle, "IconsQuest", "ARC_INDICATOR_SCALE_QUEST", L"Quest icons", nullptr, kNow, true,
      -1, nullptr, 0, 0, kRowIcons, 2},
-    {L"APPEARANCE", true, kToggle, "IconsJob", "ARC_INDICATOR_SCALE_JOB", L"Job completion (thumbs up)", nullptr,
+    {L"ICONS", true, kToggle, "IconsJob", "ARC_INDICATOR_SCALE_JOB", L"Job completion (thumbs up)", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
-    {L"APPEARANCE", true, kToggle, "IconsBuilding", "ARC_INDICATOR_SCALE_BUILDING", L"Building rewards", nullptr,
+    {L"ICONS", true, kToggle, "IconsBuilding", "ARC_INDICATOR_SCALE_BUILDING", L"Building rewards", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
-    {L"APPEARANCE", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
+    {L"ICONS", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     // Nick, 2026-12-13: the land price tags too.
-    {L"APPEARANCE", true, kToggle, "IconsLand", "ARC_INDICATOR_SCALE_LAND", L"Land price tags", nullptr,
+    {L"ICONS", true, kToggle, "IconsLand", "ARC_INDICATOR_SCALE_LAND", L"Land price tags", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
-    {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
-    {L"APPEARANCE", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",
-     L"Draws the town at a higher resolution, then scales it down", kNow, false, -1, kScales, 3, 0},
-    {L"APPEARANCE", false, kToggle, "StoreLayout", nullptr, L"New Store",
-     L"Category column, a grid of cards and a detail pane", kNext, false, -1, kStoreLayouts, 2, 0},
-    {L"APPEARANCE", false, kChoice, "StoreUISize", "ARC_STORE_UI_SIZE", L"Store UI Size",
-     L"Scales the whole new store; shows the next time a store page opens", kNow, false, kRowNewStore, kStoreSizes,
-     4, 0},
-    {L"CONTROLS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
+    {L"TEXT", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
+    // Controls
+    {L"MOUSE AND KEYS", false, kToggle, "MouseStraightToUI", "ARC_MOUSE_UI", L"Desktop mouse mode",
      L"Left click presses, right drag pans", kNow, false, -1, nullptr, 0, 0},
-    {L"CONTROLS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
+    {L"MOUSE AND KEYS", false, kToggle, "RightClickMove", "ARC_RIGHT_CLICK_MOVE", L"Right Click to Move",
      L"Right click a building or decoration to pick it up", kNow, true, kRowMouse, nullptr, 0, 0},
-    {L"CONTROLS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning", L"W A S D and the arrow keys move the town",
-     kNow, true, -1, nullptr, 0, 0},
+    {L"MOUSE AND KEYS", false, kToggle, "WasdPan", "ARC_PAN", L"WASD Panning",
+     L"W A S D and the arrow keys move the town", kNow, true, -1, nullptr, 0, 0},
     {L"ZOOM", false, kChoice, "ZoomLimits", "ARC_ZOOM_MIN", L"Zoom Limits", nullptr, kNow, false, -1, kZooms, 3, 1},
     {L"ZOOM", false, kChoice, "WheelZoomSpeed", "ARC_ZOOM_SPEED", L"Mouse Wheel Zoom Speed",
      L"Each notch zooms by the same share, with a short glide", kNow, false, -1, kSpeeds, 3, 1},
-    {L"TWEAKS", true, kToggle, "JobListTop", "ARC_JOBLIST_TOP", L"Always Start at Top of Job Lists", nullptr, kNow,
+    {L"ZOOM", true, kToggle, "ZoomMemory", "ARC_ZOOM_MEMORY", L"Remember Zoom Between Sessions", nullptr, kQuiet,
      true, -1, nullptr, 0, 0},
-    {L"TWEAKS", true, kToggle, "StoreOpenLeft", "ARC_STORE_OPEN_LEFT", L"Always Start Store at First Page", nullptr,
+    // Store
+    {L"STORE", false, kToggle, "StoreLayout", nullptr, L"New Store",
+     L"Category column, a grid of cards and a detail pane", kNext, false, -1, kStoreLayouts, 2, 0},
+    {L"STORE", false, kChoice, "StoreUISize", "ARC_STORE_UI_SIZE", L"Store UI Size",
+     L"Scales the whole new store; shows the next time a store page opens", kNow, false, kRowNewStore, kStoreSizes,
+     4, 0},
+    {L"STORE", true, kToggle, "StoreOpenLeft", "ARC_STORE_OPEN_LEFT", L"Always Start Store at First Page", nullptr,
      kNow, true, -1, nullptr, 0, 0},
-    {L"TWEAKS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
+    // Gameplay
+    {L"LISTS", true, kToggle, "JobListTop", "ARC_JOBLIST_TOP", L"Always Start at Top of Job Lists", nullptr, kNow,
+     true, -1, nullptr, 0, 0},
+    {L"DROPS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
      nullptr, kNow, true, -1, nullptr, 0, 0},
-    {L"TWEAKS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,
+    {L"DROPS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,
      kNow, true, -1, nullptr, 0, 0},
-    {L"TWEAKS", true, kToggle, "ZoomMemory", "ARC_ZOOM_MEMORY", L"Remember Zoom Between Sessions", nullptr, kQuiet,
-     true, -1, nullptr, 0, 0},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 static_assert(std::string_view(kItems[kRowIcons].key) == "ShrinkIndicatorsWithZoom");
 static_assert(std::string_view(kItems[kRowNewStore].key) == "StoreLayout");
 static_assert(std::string_view(kItems[kRowMouse].key) == "MouseStraightToUI");
+
+// The tab a row is on, from its section heading (0 for a heading missing from kSections).
+int TabOf(int i) {
+  for (const Section& s : kSections)
+    if (wcscmp(s.heading, kItems[i].group) == 0) return s.tab;
+  return 0;
+}
 
 bool IsZoom(int i) { return kItems[i].choices == kZooms; }
 bool IsFont(int i) { return kItems[i].choices == kFonts; }
@@ -343,8 +366,12 @@ void Apply(int i) {
 
 // ---- layout and drawing -------------------------------------------------------------------------------------------
 
-constexpr float kCardW = 760.f;  // card units: 1 unit = 1 pixel at a 1440-pixel-high window
+// Card units: 1 unit = 1 pixel at a 1440-pixel-high window. The card is the tab column (kTabW) and the open tab's
+// rows to its right (kBodyW); kX0 is where the rows' text starts.
+constexpr float kTabW = 250.f, kBodyW = 820.f, kCardW = kTabW + kBodyW;
 constexpr float kPad = 44.f;
+constexpr float kX0 = kTabW + kPad;
+constexpr float kTabY0 = 128.f, kTabH = 64.f;  // the first tab's top and each tab's height in the column
 constexpr float kMargin = 30.f;  // around the card in its bitmap, for the shadow
 constexpr float kBoxW = 330.f, kBoxH = 46.f, kItemH = 48.f;
 constexpr float kFieldW = 92.f, kStepW = 40.f, kFieldH = 40.f;
@@ -358,6 +385,8 @@ struct Geom {
 Geom g_geom[kCount];
 float g_card_h = 600.f;
 
+int g_tab = 0;            // the open tab (kept while the game runs, so F1 reopens where it was)
+int g_hover_tab = -1;
 int g_list = -1;          // the item whose dropdown is open
 float g_list_y0 = 0;
 int g_hover = -1, g_hover_item = -1, g_hover_part = -1;
@@ -378,6 +407,7 @@ ULONG_PTR g_gdiplus = 0;
 bool Enabled(int i) { return kItems[i].depends < 0 || g_value[kItems[i].depends] != 0; }
 bool ShowsFields(int i) { return IsZoom(i) && g_value[i] == 2; }
 bool Visible(int i) { return kItems[i].under < 0 || g_value[kItems[i].under] == kItems[i].under_value; }
+bool Shown(int i) { return Visible(i) && TabOf(i) == g_tab; }  // drawn and hit: visible and on the open tab
 
 Gdiplus::Color C(int r, int g, int b, int a = 255) {
   return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b));
@@ -431,18 +461,25 @@ void RenderCard() {
   // Layout first (heights depend on wrapped subtitles), on a scratch surface.
   Gdiplus::Bitmap scratch(4, 4, PixelFormat32bppPARGB);
   Gdiplus::Graphics m(&scratch);
-  const float inner = kCardW - 2 * kPad;
+  const float inner = kBodyW - 2 * kPad;
   auto text_h = [&](const wchar_t* s, const Gdiplus::Font& f, float width) {
     Gdiplus::RectF box;
     m.MeasureString(s, -1, &f, Gdiplus::RectF(0, 0, width, 10000), &box);
     return box.Height;
   };
-  float y = 112;
+  // Every tab is laid out from the same top, so the card can take the tallest one's height and keep its size when
+  // the tab changes; only the open tab's rows are drawn and hit.
+  float y = 112, tallest = 0;
   for (int i = 0; i < kCount; ++i) {
     const Item& it = kItems[i];
-    if (i == 0 || wcscmp(kItems[i - 1].group, it.group) != 0) {
-      if (i) y += 30;  // after the divider
-      y += 40;         // the heading
+    const bool first_of_tab = i == 0 || TabOf(i - 1) != TabOf(i);
+    if (first_of_tab) {
+      if (i) tallest = std::max(tallest, y);
+      y = 112;
+    }
+    if (first_of_tab || wcscmp(kItems[i - 1].group, it.group) != 0) {
+      if (!first_of_tab) y += 30;  // after the divider
+      y += 40;                     // the heading
     }
     Geom& gm = g_geom[i];
     gm.y0 = y - 8;
@@ -467,16 +504,17 @@ void RenderCard() {
       gm.by1 = gm.by0 + kBoxH;
       if (ShowsFields(i)) {
         gm.fy = y + 2;
-        gm.fx[0] = kPad;
-        gm.fx[1] = kPad + inner / 2 + 8;
+        gm.fx[0] = kX0;
+        gm.fx[1] = kX0 + inner / 2 + 8;
         y += kFieldH + 50;
       }
     }
     gm.y1 = y - 8;
   }
-  y += 14;
-  const float footer_y = y;
-  g_card_h = y + 64;
+  tallest = std::max(tallest, y);
+  tallest = std::max(tallest, kTabY0 + kTabCount * kTabH + 20);  // the tab column fits too
+  const float footer_y = tallest + 14;
+  g_card_h = footer_y + 64;
 
   // Size: 1440-high windows get the card at 1:1; smaller ones scale down, and it always fits.
   g_k = std::max(0.45f, std::min(2.0f, g_h / 1440.f));
@@ -486,6 +524,15 @@ void RenderCard() {
   g_bh = std::max(8, static_cast<int>(std::ceil((g_card_h + 2 * kMargin) * g_k)));
   g_bx = (g_w - g_bw) / 2;
   g_by = (g_h - g_bh) / 2;
+  {  // each tab's centre in window pixels, once per opening (for the tests' clicks)
+    static int logged_at = -1;
+    if (logged_at != g_bx + g_by * 10000) {
+      logged_at = g_bx + g_by * 10000;
+      for (int t = 0; t < kTabCount; ++t)
+        fprintf(stderr, "[panel-tab] %ls at %d,%d\n", kTabs[t], g_bx + static_cast<int>((kMargin + kTabW / 2) * g_k),
+                g_by + static_cast<int>((kMargin + kTabY0 + (t + 0.5f) * kTabH) * g_k));
+    }
+  }
   if (g_list >= 0) {  // opens downwards when it fits in the card, else upwards
     const Geom& gm = g_geom[g_list];
     const float down = gm.by1 + 6, h = kItemH * kItems[g_list].nchoices + 4;
@@ -505,36 +552,62 @@ void RenderCard() {
       FillRound(g, C(0, 0, 0, 14), -s * 1.5f, 12 - s * 1.5f, kCardW + s * 3.f, g_card_h + s * 3.f, 28 + s * 1.5f);
     FillRound(g, C(24, 28, 36, 238), 0, 0, kCardW, g_card_h, 28);
     Gdiplus::SolidBrush b_text(text), b_grey(grey), b_accent(accent);
-    g.DrawString(L"Settings", -1, &title, Gdiplus::PointF(kPad - 3, 30), &b_text);
     Gdiplus::StringFormat right, centre;
     right.SetAlignment(Gdiplus::StringAlignmentFar);
     centre.SetAlignment(Gdiplus::StringAlignmentCenter);
     centre.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    g.DrawString(L"F1", -1, &sub, Gdiplus::RectF(kPad, 50, inner, 30), &right, &b_grey);
     Gdiplus::Pen line(C(255, 255, 255, 28), 2);
+    // The tab column: a darker strip (rounded on the card's left corners only), Settings at its top, one row per tab;
+    // the open tab on a lighter band with a yellow bar at the card's edge.
+    {
+      Gdiplus::GraphicsPath col;
+      RoundRect(&col, 0, 0, kTabW + 28, g_card_h, 28);
+      Gdiplus::Region clip(Gdiplus::RectF(0, 0, kTabW, g_card_h));
+      g.SetClip(&clip);
+      Gdiplus::SolidBrush b_col(C(16, 19, 25, 150));
+      g.FillPath(&b_col, &col);
+      for (int t = 0; t < kTabCount; ++t) {
+        const float ty = kTabY0 + t * kTabH;
+        if (t == g_tab) {
+          Gdiplus::SolidBrush band(C(255, 255, 255, 18));
+          g.FillRectangle(&band, 0.f, ty, kTabW, kTabH);
+          g.FillRectangle(&b_accent, 0.f, ty, 6.f, kTabH);
+        } else if (t == g_hover_tab) {
+          Gdiplus::SolidBrush band(C(255, 255, 255, 8));
+          g.FillRectangle(&band, 0.f, ty, kTabW, kTabH);
+        }
+        g.DrawString(kTabs[t], -1, &item, Gdiplus::PointF(kPad - 6, ty + 13), t == g_tab ? &b_text : &b_grey);
+      }
+      g.ResetClip();
+      g.DrawLine(&line, kTabW, 0.f, kTabW, g_card_h);
+    }
+    g.DrawString(L"Settings", -1, &title, Gdiplus::PointF(kPad - 9, 30), &b_text);
+    g.DrawString(kTabs[g_tab], -1, &title, Gdiplus::PointF(kX0 - 3, 30), &b_text);
+    g.DrawString(L"F1", -1, &sub, Gdiplus::RectF(kX0, 50, inner, 30), &right, &b_grey);
     for (int i = 0; i < kCount; ++i) {
       const Item& it = kItems[i];
       const Geom& gm = g_geom[i];
       const bool en = Enabled(i);
-      if (!Visible(i)) continue;
-      if (i == 0 || wcscmp(kItems[i - 1].group, it.group) != 0) {
-        if (i) g.DrawLine(&line, kPad, gm.y0 - 54, kCardW - kPad, gm.y0 - 54);
-        g.DrawString(it.group, -1, &head, Gdiplus::PointF(kPad - 1, gm.y0 - 32), &b_accent);
+      if (!Shown(i)) continue;
+      const bool first_of_tab = i == 0 || TabOf(i - 1) != TabOf(i);
+      if (first_of_tab || wcscmp(kItems[i - 1].group, it.group) != 0) {
+        if (!first_of_tab) g.DrawLine(&line, kX0, gm.y0 - 54, kCardW - kPad, gm.y0 - 54);
+        g.DrawString(it.group, -1, &head, Gdiplus::PointF(kX0 - 1, gm.y0 - 32), &b_accent);
       }
       if (i == g_hover && en && g_list < 0 && g_hover_part < 0)
-        FillRound(g, C(255, 255, 255, 12), kPad - 16, gm.y0 - 2, inner + 32,
+        FillRound(g, C(255, 255, 255, 12), kX0 - 16, gm.y0 - 2, inner + 32,
                   (gm.fy > 0 ? gm.fy - 12 : gm.y1) - gm.y0 + 4, 12);
       Gdiplus::SolidBrush b_label(Fade(text, en)), b_sub(Fade(grey, en));
       const Gdiplus::Font& lf = it.compact ? item_small : item;
       const float ly = gm.y0 + (it.compact ? 8 : 6);
-      g.DrawString(it.label, -1, &lf, Gdiplus::PointF(kPad - 2 + (it.under >= 0 ? 30 : 0), ly), &b_label);
+      g.DrawString(it.label, -1, &lf, Gdiplus::PointF(kX0 - 2 + (it.under >= 0 ? 30 : 0), ly), &b_label);
       if (it.when == kNext) {
         Gdiplus::RectF lb;
         g.MeasureString(it.label, -1, &lf, Gdiplus::PointF(0, 0), &lb);
-        g.DrawString(L"next start", -1, &sub, Gdiplus::PointF(kPad + lb.Width + 6, ly + 8), &b_sub);
+        g.DrawString(L"next start", -1, &sub, Gdiplus::PointF(kX0 + lb.Width + 6, ly + 8), &b_sub);
       }
       if (it.sub && !it.compact)
-        g.DrawString(it.sub, -1, &sub, Gdiplus::RectF(kPad - 1, ly + 42, inner - 80, 200), nullptr, &b_sub);
+        g.DrawString(it.sub, -1, &sub, Gdiplus::RectF(kX0 - 1, ly + 42, inner - 80, 200), nullptr, &b_sub);
       if (it.kind == kToggle) {
         const float tw = it.compact ? 44.f : 52.f, th = it.compact ? 24.f : 28.f;
         Switch(g, kCardW - kPad - tw, ly + 7, tw, th, g_value[i] != 0, en);
@@ -572,7 +645,7 @@ void RenderCard() {
     }
     g.DrawString(IniPath().empty() ? L"settings.ini not found: changes last until the game closes.  F1 or Esc to close."
                                    : L"Changes save straight away.  F1 or Esc to close.",
-                 -1, &sub, Gdiplus::RectF(0, footer_y + 10, kCardW, 40), &centre, &b_grey);
+                 -1, &sub, Gdiplus::RectF(kTabW, footer_y + 10, kBodyW, 40), &centre, &b_grey);
     if (g_list >= 0) {  // the open dropdown, on top of everything
       const Item& it = kItems[g_list];
       const Geom& gm = g_geom[g_list];
@@ -600,13 +673,14 @@ void RenderCard() {
 }
 
 // What is at window pixel x, y. Encoded: row i; 1000 + i*10 + part for a zoom field part (0 minus, 1 field, 2 plus;
-// 3..5 the second field); 2000 + n a dropdown entry; -1 the card's empty space; -2 outside the card.
+// 3..5 the second field); 2000 + n a dropdown entry; 3000 + t a tab; -1 the card's empty space; -2 outside the card.
 struct Hit {
-  int row = -1, part = -1, entry = -1;
+  int row = -1, part = -1, entry = -1, tab = -1;
   bool outside = false;
   int Code() const {
     if (outside) return -2;
     if (entry >= 0) return 2000 + entry;
+    if (tab >= 0) return 3000 + tab;
     if (row >= 0 && part >= 0) return 1000 + row * 10 + part;
     return row;
   }
@@ -631,7 +705,13 @@ Hit HitTest(int x, int y) {
     h.outside = true;
     return h;
   }
+  if (ux < kTabW) {  // the tab column
+    const int t = static_cast<int>(std::floor((uy - kTabY0) / kTabH));
+    if (uy >= kTabY0 && t >= 0 && t < kTabCount) h.tab = t;
+    return h;
+  }
   for (int i = 0; i < kCount; ++i) {
+    if (!Shown(i)) continue;
     const Geom& gm = g_geom[i];
     if (gm.fy > 0) {
       const float rowy = gm.fy + 32;
@@ -648,7 +728,7 @@ Hit HitTest(int x, int y) {
         }
       if (uy >= gm.fy - 12 && uy < gm.y1) return h;  // the fields' row, between controls
     }
-    if (uy >= gm.y0 && uy < gm.y1 && ux >= kPad - 16 && ux < kCardW - kPad + 16) {
+    if (uy >= gm.y0 && uy < gm.y1 && ux >= kX0 - 16 && ux < kCardW - kPad + 16) {
       h.row = i;
       return h;
     }
@@ -686,9 +766,24 @@ void CommitEdit() {
   g_card_dirty = true;
 }
 
+// Open tab t (a click on it, Up / Down, or a test's panelrow for a row on another tab). Logged for the tests.
+void SetTab(int t) {
+  t = (t % kTabCount + kTabCount) % kTabCount;
+  if (t == g_tab) return;
+  CommitEdit();
+  g_tab = t;
+  g_list = -1;
+  g_hover = g_hover_item = g_hover_part = -1;
+  g_card_dirty = true;
+  fprintf(stderr, "[panel-tab] %ls\n", kTabs[t]);
+  fflush(stderr);
+}
+
 void Activate(const Hit& h) {
   if (g_focus >= 0 && !(h.part == g_focus * 3 + 1)) CommitEdit();
-  if (h.entry >= 0 && g_list >= 0) {
+  if (h.tab >= 0) {
+    SetTab(h.tab);
+  } else if (h.entry >= 0 && g_list >= 0) {
     const int i = g_list;
     g_list = -1;
     if (h.entry != g_value[i]) {
@@ -805,7 +900,7 @@ void SettingsPanelToggle() {
   g_open = now;
   g_list = -1;
   g_focus = -1;
-  g_hover = g_hover_item = g_hover_part = -1;
+  g_hover = g_hover_item = g_hover_part = g_hover_tab = -1;
   g_press = -100000;
   g_card_dirty = g_bg_dirty = true;
   fprintf(stderr, "[panel] %s\n", now ? "opened (F1)" : "closed");
@@ -833,6 +928,7 @@ bool SettingsPanelRow(const char* key, const char* choice) {
     const Item& it = kItems[i];
     if (_stricmp(it.key, key) != 0) continue;
     if (!Visible(i) || !Enabled(i)) return false;
+    SetTab(TabOf(i));  // as a player would: open the row's tab first
     Hit h;
     if (it.kind == kChoice) {
       int entry = -1;
@@ -880,6 +976,10 @@ bool SettingsPanelEvent(const void* ev, int, int) {
         g_card_dirty = true;
         return true;
       }
+      if (g_list < 0 && (k == SDLK_UP || k == SDLK_DOWN)) {  // Up / Down: the tab above or below
+        SetTab(g_tab + (k == SDLK_DOWN ? 1 : -1));
+        return true;
+      }
       if (!e.key.repeat && (k == SDLK_F1 || k == SDLK_ESCAPE)) {
         if (g_list >= 0 && k == SDLK_ESCAPE) {
           g_list = -1;
@@ -897,7 +997,8 @@ bool SettingsPanelEvent(const void* ev, int, int) {
       return true;
     case SDL_MOUSEMOTION: {
       const Hit h = HitTest(e.motion.x, e.motion.y);
-      if (h.row != g_hover || h.entry != g_hover_item || h.part != g_hover_part) {
+      if (h.row != g_hover || h.entry != g_hover_item || h.part != g_hover_part || h.tab != g_hover_tab) {
+        g_hover_tab = h.tab;
         g_hover = h.row;
         g_hover_item = h.entry;
         g_hover_part = h.part;

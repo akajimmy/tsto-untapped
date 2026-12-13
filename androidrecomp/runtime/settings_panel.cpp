@@ -121,7 +121,7 @@ struct Item {
 };
 
 // Rows other rows point at (depends, under). The static_asserts after the table keep them right when a row is added.
-constexpr int kRowIcons = 1, kRowNewStore = 8, kRowMouse = 10;
+constexpr int kRowIcons = 1, kRowNewStore = 9, kRowMouse = 11;
 
 // Nick's wording (2026-12-03).
 constexpr Item kItems[] = {
@@ -136,6 +136,9 @@ constexpr Item kItems[] = {
     {L"APPEARANCE", true, kToggle, "IconsBuilding", "ARC_INDICATOR_SCALE_BUILDING", L"Building rewards", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", true, kToggle, "IconsGround", "ARC_INDICATOR_SCALE_GROUND", L"Pickups on the ground", nullptr,
+     kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
+    // Nick, 2026-12-13: the land price tags too.
+    {L"APPEARANCE", true, kToggle, "IconsLand", "ARC_INDICATOR_SCALE_LAND", L"Land price tags", nullptr,
      kNow, true, -1, nullptr, 0, 0, kRowIcons, 2},
     {L"APPEARANCE", false, kChoice, "Font", "ARC_FONT", L"Game Font", nullptr, kNext, false, -1, kFonts, 3, 2},
     {L"APPEARANCE", false, kChoice, "SmoothEdges", "ARC_RENDER_SCALE", L"Smooth Edges",

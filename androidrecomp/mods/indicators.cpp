@@ -21,8 +21,8 @@
 // test had to run it again to measure icons where they are drawn.
 // Which icons follow the zoom (Nick, 2026-12-05: "all/none/customize"): ARC_INDICATOR_SCALE unset or 1 = all, 0 =
 // none, custom = by group, each on unless its setting is 0: ARC_INDICATOR_SCALE_QUEST (types 1 and 44, the quest
-// marks), _JOB (43, the thumbs up), _GROUND (dropped pieces: 5, 6, 7, 8, 26, 45) and _BUILDING (every other type:
-// rent, a building's reward icon, timers). All are read live, once a frame (the F1 panel).
+// marks), _JOB (43, the thumbs up), _GROUND (dropped pieces: 5, 6, 7, 8, 26, 45), _LAND (11, the price tags on land
+// that can be bought) and _BUILDING (every other type: rent, a building's reward icon, timers). All are read live, once a frame (the F1 panel).
 // ARC_INDICATOR_SCALE=0 turns this off; ARC_INDICATOR_ZOOM_REF (default 0.75, the game's starting zoom) is the zoom at
 // which they have the game's size.
 
@@ -105,9 +105,12 @@ void ScaleItem(uint64_t item, float s) {
   // the matrix stack and draws the graphic through it, so the item's scale reaches the picture and the tap area
   // alike (run pickup-scaled against pickup-plain, zoom 0.3, pictures). An earlier note here said the picture
   // kept its size; that was wrong.
-  // Land price tags (type 11, 285 x 105, in land placing mode) sit under their own controller and are placed
-  // differently; scaling and shifting them left their tap area off the tag (Nick, 2026-12-01: land could not
-  // be bought; run land11: with scaling off a tap on a tag opens the buy confirmation). Left as the game has them.
+  // Land price tags (type 11, 285 x 105, in land placing mode) follow the zoom too since 2026-12-13 (Nick: add them
+  // to the Keep Icons in Proportion list; group Land). They were left out on 2026-12-01 because scaling them moved
+  // their tap area off the tag (run land11), but the scaling then ran as a pass after the frame that undid itself
+  // later; now it is applied right after the game's own placement (PlaceHook), whose last lines place a tag with the
+  // same formula as other icons (x = anchor - w/4, y = anchor - h), and the tag's button test inverts the same
+  // matrix the drawing uses (IconBox leaves type 11 to the game's test).
   // Zero-size types that DO draw through their own matrix and so can be scaled (2026-12-01):
   // ARC_INDICATOR_ZERO_TYPES=43,NN lists them (default below, once confirmed by runs).
   static const std::set<int> zero_ok = [] {
@@ -126,7 +129,7 @@ void ScaleItem(uint64_t item, float s) {
     }
     return out;
   }();
-  if ((w == 0 && h == 0 && !zero_ok.count(type)) || type == 11) return;
+  if (w == 0 && h == 0 && !zero_ok.count(type)) return;
   const bool unshifted = type == 1 || type == 28 || type == 44;
   const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
   const float offy = unshifted ? 0.f : static_cast<float>(h);
@@ -186,7 +189,8 @@ void FlyStepHook(Hooked& h) {
   if (done) g_fly.erase(it);
 }
 
-// The group of icons a type belongs to, for the F1 panel's Customize: 0 quest, 1 job done, 2 building, 3 ground.
+// The group of icons a type belongs to, for the F1 panel's Customize: 0 quest, 1 job done, 2 building, 3 ground,
+// 4 land price tags.
 int IconGroup(int32_t type) {
   switch (type) {
     case 1:
@@ -201,6 +205,8 @@ int IconGroup(int32_t type) {
     case 26:
     case 45:
       return 3;
+    case 11:
+      return 4;
     default:
       return 2;
   }
@@ -209,15 +215,16 @@ int IconGroup(int32_t type) {
 // Whether a group's icons follow the zoom now. The settings are live (the F1 panel) and read once a frame.
 bool GroupOn(int group) {
   static long frame = -1;
-  static bool on[4] = {true, true, true, true};
+  static bool on[5] = {true, true, true, true, true};
   if (frame != FrameNumber()) {
     frame = FrameNumber();
     const char* all = Setting("ARC_INDICATOR_SCALE");
     const bool custom = all && (*all == 'c' || *all == 'C');
     const bool every = !all || (!custom && *all != '0');
-    static const char* const kNames[4] = {"ARC_INDICATOR_SCALE_QUEST", "ARC_INDICATOR_SCALE_JOB",
-                                          "ARC_INDICATOR_SCALE_BUILDING", "ARC_INDICATOR_SCALE_GROUND"};
-    for (int g = 0; g < 4; ++g) on[g] = custom ? !SettingOff(kNames[g]) : every;
+    static const char* const kNames[5] = {"ARC_INDICATOR_SCALE_QUEST", "ARC_INDICATOR_SCALE_JOB",
+                                          "ARC_INDICATOR_SCALE_BUILDING", "ARC_INDICATOR_SCALE_GROUND",
+                                          "ARC_INDICATOR_SCALE_LAND"};
+    for (int g = 0; g < 5; ++g) on[g] = custom ? !SettingOff(kNames[g]) : every;
   }
   return on[group];
 }

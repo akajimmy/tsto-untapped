@@ -99,7 +99,8 @@ if ($settings.ContainsKey("ShrinkIndicatorsWithZoom")) {
     $envs.ARC_INDICATOR_SCALE = $(switch ($settings.ShrinkIndicatorsWithZoom) { "no" { "0" } "custom" { "custom" } default { "1" } })
 }
 $iconGroups = [ordered]@{ IconsQuest = "ARC_INDICATOR_SCALE_QUEST"; IconsJob = "ARC_INDICATOR_SCALE_JOB"
-    IconsBuilding = "ARC_INDICATOR_SCALE_BUILDING"; IconsGround = "ARC_INDICATOR_SCALE_GROUND" }
+    IconsBuilding = "ARC_INDICATOR_SCALE_BUILDING"; IconsGround = "ARC_INDICATOR_SCALE_GROUND"
+    IconsLand = "ARC_INDICATOR_SCALE_LAND" }
 foreach ($k in $iconGroups.Keys) {
     if ($settings.ContainsKey($k)) { $envs[$iconGroups[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }

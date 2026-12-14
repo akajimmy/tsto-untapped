@@ -1,117 +1,129 @@
 # The Simpsons: Tapped Out: Untapped
 
-*The Simpsons: Tapped Out*, running natively on Windows. Not an emulator: the game's own Android code is converted to C and built into a normal Windows program, on your PC, from your own copy of the game.
+EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped" is a native PC port of "The Simpsons: Tapped Out" optimized for control on a PC.
 
-![The title screen, running natively on Windows](docs/images/tsto-intro-title.png)
+![The title screen, running on Windows](docs/images/tsto-intro-title.png)
 
-EA switched Tapped Out's servers off in January 2025. Untapped brings the game back on the desktop in one of two ways:
+![A whole town on screen, zoomed out](docs/images/untapped-town.png)
 
-- **Online, on Project Springfield.** Your town lives on the Project Springfield community server (https://teamtsto.org/), as it would on a phone.
-- **Offline, on your PC.** Your town lives on a small server on your own PC, which starts and stops with the game. No account, and no internet once it is set up.
+**This is 1.0 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
 
-This is a free fan project. It is not made, endorsed or supported by Electronic Arts, Disney, Fox or Project Springfield, and it contains no game code, pictures or other game files. You bring your own copy of the game.
+## Two ways to play
+
+Choose your server mode during setup:
+
+* **Online, on Project Springfield.** Your town is on the Project Springfield community server (https://teamtsto.org/), and can be accessed from other devices.
+* **Offline, on your PC.** Your town is on a small server on your own PC that starts and stops with the game. No account or internet connection required after setup.
+
+## What's different from the phone game
+
+Many improvements have been added to improve the play experience on desktop. Most are optional and can be switched on and off through the F1 settings menu.
+
+* **Native Mouse Support.** Removed the touch emulation. Click things normally to select. Drag with the right button, or use W A S D, to move around. Right click a building to pick it up.
+* **Zoom with the wheel,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town.
+* **Icons that shrink when you zoom out,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
+* **Enhanced Shopping Experience,** if you want it, designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
+* **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
+* **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.
+* **Toggle Fullscreen** with F11 or resize the window to any size.
+* **Town portraits** are saved to your Pictures folder.
+* **Put the SPRING in Springfield! Mode** overrides the winter look for those who prefer green all year round.
+* **Font override,** if you prefer less stylized text.
+
+![The new store: categories, a grid of cards and a detail pane](docs/images/untapped-store.png)
+
+![The F1 settings](docs/images/untapped-settings.png)
+
+![Zoomed in](docs/images/untapped-zoom-in.png)
 
 ## Installing
 
-1. Get the game's Android file (the APK):
-   - **for the online version:** Project Springfield's APK, version 4.70.5, from https://teamtsto.org/, and a Project Springfield account;
-   - **for the offline version:** EA's own APK of the game, version 4.69.5.
-2. Download **Tapped Out Untapped Setup** from this repository's Releases page and run it.
-3. Choose online or offline, point it at the APK, and choose a folder.
+Requires: Windows 10 (1809 or later) or Windows 11, 64-bit, ~6.5 GB free (10 GB for offline), internet during setup.
 
-The setup then builds the game on your PC:
+1. Get the game's Android file (the APK).
 
-- it takes the game's code and pictures out of your APK;
-- it downloads free tools (a compiler and a few libraries, about 240 MB) and checks each one against a checksum written into the setup;
-- it converts the game's code to C and compiles it. That takes about 15 minutes on a fast PC, and can take an hour on a slow one;
-- **offline only:** it also downloads the local server (sp00nznet's tsto-springfield, from GitHub) and the game's content from EA's content server, about 3.4 GB, for as long as EA still offers it.
+   * **Online:** Project Springfield's APK, version 4.70.5 (https://teamtsto.org/), plus a Project Springfield account.
+   * **Offline:** EA's own APK, version 4.69.5.
+2. Download **Tapped Out Untapped Setup** from the Releases page and run it.
+3. Pick online or offline, point it at the APK, pick a folder.
 
-Everything goes into the folder you choose, and no administrator rights are needed. The setup is not signed, so Windows SmartScreen warns about it the first time: choose More info, then Run anyway.
+The setup builds the game from the APK on your PC. Be patient, this can take about 15 minutes on a fast PC and longer on a slow one.
 
-**What you need:** Windows 10 (version 1809 or later) or Windows 11, 64-bit; about 6.5 GB of free space (10 GB for the offline version); an internet connection while setting up.
+### What the setup does
 
-**The first start** takes much longer than later ones: the game asks to download the rest of its content, about 4 GB online (from Project Springfield) or 3 GB offline (from the copy the setup made). Say yes.
+* It takes the game's code and pictures out of your APK.
+* It downloads free tools, a compiler and a few libraries, about 240 MB. Each one is checked against a checksum written into the setup.
+* It converts the game's code to C and compiles it.
+* **Offline only:** it downloads the local server (sp00nznet's tsto-springfield, from GitHub) and the game's content from EA's content server, about 3.4 GB, for as long as EA keeps that server up.
 
-**Updating:** run a newer setup into the same folder. Your town, settings and sign-in are kept.
+Everything goes into the folder you picked. It doesn't need administrator rights.
 
-**Uninstalling:** through Windows' list of apps. It asks whether to keep your content, settings and sign-in, and asks twice before it deletes an offline town.
+### Updating and uninstalling
+
+* **Update:** run a newer setup into the same folder. Your town, settings and sign-in stay.
+* **Uninstall:** from Windows' list of apps. It asks whether to keep your content, settings and sign-in, and asks twice before deleting an offline town.
 
 ## Playing
 
-Start **Tapped Out** from the Start menu or the shortcut the setup made.
+Start **Tapped Out** from the Start menu.
 
-| Control | What it does |
-|---|---|
-| Left mouse button | Tap: press buttons, collect, select |
-| Right mouse button, held and dragged, or W A S D | Move around town |
-| Right click on a building or decoration | Pick it up to move it |
-| Mouse wheel | Zoom in and out |
-| F1 | Settings |
-| F11 | Fullscreen on and off |
-| Escape | The phone's Back button: closes menus; in town it asks to quit |
-
-**Online:** sign in with the game's own login. The server emails you a code, which you type in. Click a text box to type into it; Ctrl+V pastes. If the game asks which town to keep, keep the one on the server.
-
-**New to Project Springfield?** Play the tutorial to its end first; the game then takes you back to the Start screen, and its login is in the Friends screen under Account Management. Use **Log In** with any email address: logging in with an email that has no account yet creates one. Don't use Sign Up; it stops at a minimum-age warning that this version of the game never clears.
-
-**Offline:** there is nothing to sign in to. To bring a town along, give the setup a town backup file; it also reads teamtsto.org backups.
-
-## What it adds to the game
-
-All of these are in the settings (F1 in the game, or **Tapped Out Settings**), and each can be set back to the phone game's behaviour.
-
-- **Desktop mouse:** a click presses what is under it and a drag moves the town, instead of the mouse acting as a finger.
-- **Zoom:** further out and further in than on a phone (0.3 to 1.5, or limits of your own), with the wheel, at the speed you choose. The game starts at the zoom it was closed at.
-- **Icons in proportion:** the icons floating over buildings and characters shrink as you zoom out, all of them or by kind.
-- **A new store,** if you want it: a category column, a grid of cards and a detail pane, with the cards per row and the size of the screen to choose. The game's own store stays the default.
-- **Rewards:** one pile per reward, collected without waiting.
-- **Smooth edges:** the town drawn at 1.5 or 2 times the window's size and scaled down.
-- **The font:** plain, the cartoon font, or whatever the server chooses.
-- **Small fixes:** the store always opens at its first page, and job lists at the top.
-
-## What does not work yet
-
-- **NoWinter** (the green town without snow) does nothing yet in a copy the setup installed.
-- **The offline version** has been tested less than the online one. The tutorial, saving and loading work; the store, the events and large towns have so far only been played on Project Springfield's content.
-- **Donuts, offline:** the local server always reports the same donut count. It is a number in that server's code, not a setting.
-- **Real-money purchases** and EA's other online services are gone for good; the port switches the real-money store off.
+|Control|What it does|
+|-|-|
+|Left click|Tap: press buttons, collect, select|
+|Right button held and dragged, or W A S D|Move around town|
+|Right click on a building or decoration|Pick it up to move it|
+|Mouse wheel|Zoom|
+|F1|Settings|
+|F11|Fullscreen on and off|
+|Escape|Equivalent to a mobile Back button. Closes menus; quits.|
 
 ## If something goes wrong
 
-- **Show log** in Tapped Out Settings opens the folder with the game's logs. If the setup itself stopped, its log is build\setup.log in the install folder.
-- Before you share a game log: it can hold your account id and a temporary sign-in token. It does not hold your email address or the login code.
-- The build folder is only needed to build again faster. You can delete it to save about 1.5 GB; an update then takes longer.
+* **Check the logs.** They are all in the install folder:
+  * build\setup.log: the setup, everything it and its tools said.
+  * app\\_springfield.log (online) or app\\_play.log (offline): the game's last session. **Show log** in Tapped Out Settings opens it. The session before is kept beside it, with -prev in the name.
+  * app\\_launcher.log: starting the game, before the game's own log begins.
+  * app\\_server-play.log (offline only): the local server.
+* Before you share a game log, know that it can hold your account id and a temporary sign-in token. It doesn't hold your email address or the login code.
+* The build folder is only there to make the next build faster. Delete it to get about 1.5 GB back; the next update then takes longer.
+
+## How it works
+
+The renderer, the simulation and the town are all in one 28 MB ARM64 library inside the APK (libscorpio.so, Bight Games' Scorpio engine). A small Java bridge owns the window, the graphics and the touch input.
+
+The port replaces Android with a Windows host:
+
+* a loader that maps the library;
+* a layer that answers the calls it makes into Android's C library, OpenGL and OpenAL;
+* a window with mouse and keyboard input.
+
+A lifter converts the ARM64 machine code to C, and an ordinary compiler builds that for your PC's processor. The game's own functions run unchanged. The mouse, the zoom, the store and the rest are small hooks around them.
+
+More detail:
+
+* docs\ARCHITECTURE.md: how the pieces fit together.
+* CODE-MAP.md: what is where in the game's code, as found while making the port.
+* docs\triage-libscorpio-arm64.md: measurements of the game's library.
+* androidrecomp\docs: the loader, the lifter, the runtime and the Android layer. None of that is specific to this game.
 
 ## Building from source
 
-The setup is a wrapper around one script, which can also be run by hand from a clone of this repository:
+The setup is a wrapper around one script. You can run it yourself from a clone of this repository:
 
 1. Run: py setup\install.py APK FOLDER
 2. For the offline version, add: --server local
 
-Any Python 3 can start it; it downloads its own Python 3.13 and the same tools as the setup, writes its progress and a full log to FOLDER\build, and can be stopped and run again (finished steps are skipped). setup\make_setup.py builds the setup .exe itself, with Inno Setup.
-
-## How it works
-
-Tapped Out is not a Java game. Everything that matters, the renderer, the simulation and the town, is in one 28 MB ARM64 library inside the APK (libscorpio.so, Bight Games' Scorpio engine). The Java side is a small bridge that owns the window, the graphics and the touch input.
-
-So the port replaces Android with a Windows host: a loader that maps the library, a layer that answers the calls it makes into Android's C library, OpenGL and OpenAL, and a window with mouse and keyboard input. A lifter converts the ARM64 machine code to C, which an ordinary compiler builds for the PC's processor. The game's own functions run unchanged; the port's additions (the mouse, the zoom, the store and the rest) are small hooks around them.
-
-For the details:
-
-- docs\ARCHITECTURE.md: how the pieces fit together.
-- CODE-MAP.md: what is where in the game's code, as found while making the port.
-- docs\triage-libscorpio-arm64.md: measurements of the game's library.
-- androidrecomp\docs: the loader, the lifter, the runtime and the Android layer, none of which is specific to this game.
+Any Python 3 can start it. It downloads its own Python 3.13 and the same tools as the setup, writes its progress and a full log to FOLDER\build, and can be stopped and run again (finished steps are skipped). setup\make_setup.py builds the setup .exe, with Inno Setup.
 
 ## Credits
 
-- **sp00nznet** started this port (tstorecomp) and wrote the kit under it (androidrecomp, folded into this repository with its history). This repository is a fork of that work: https://github.com/sp00nznet
-- **The offline server** is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server (https://github.com/d-fens/tsto_server). It has no licence, so it is not part of this project: it stays a submodule, and the setup downloads it from GitHub.
-- **Project Springfield** (https://teamtsto.org/) runs the community server the online version plays on.
+* **sp00nznet** started this port (tstorecomp) and wrote the kit under it (androidrecomp, folded into this repository with its history). This repository is a fork of that work: https://github.com/sp00nznet
+* **The offline server** is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server (https://github.com/d-fens/tsto_server). It has no licence, so it isn't part of this project: it stays a submodule, and the setup downloads it from GitHub.
+* **Project Springfield** (https://teamtsto.org/) runs the community server the online version plays on.
 
-## Licence
+## Licence and disclaimer
 
 The code in this repository is MIT licensed; see LICENSE.
 
-*The Simpsons: Tapped Out* and The Simpsons belong to Electronic Arts, Disney and Fox. This project is not affiliated with or endorsed by any of them, and it ships no game code, pictures, sounds or other game content.
+This is a free fan project. *The Simpsons: Tapped Out* and The Simpsons belong to Electronic Arts, Disney and Fox. This project isn't made, endorsed or supported by any of them, or by Project Springfield. It ships no game code, pictures, sounds or other game content.
+

@@ -3075,10 +3075,74 @@ int main(int argc, char** argv) {
         static std::string pending;
         static bool have_pending = false;
         static std::string latest;  // the field's text as it stands (what Android's text box would hand back)
+        // A field that is rebuilt while it is typed into (2026-12-14, Nick's game: a fault in the text callback
+        // 0x12c8760 after two keys in the Friends menu's Add Friend box). That menu shows itself again (ShowMenu 76)
+        // whenever its box hands over text, which destroys the box and its keyboard object; the next key then
+        // re-armed the dead object and setText locked its mutex, null by then. A phone never meets this: it sends the
+        // text once. So the box is remembered by its element id (the text widget, vtable 0x1a52058, holds its
+        // keyboard at +0x170 and gives the keyboard a pointer to its own +0x118 at keyboard +8; id at +0x90), and
+        // when the keyboard object is no longer one (its vtable 0x1a42df0 is gone after the destructor), the shown
+        // menus are searched for the text widget with that id and typing carries on with its keyboard. If there is
+        // none, nothing is sent and typing ends.
+        static int32_t field_id = 0;
+        static bool field_has_id = false;
+        // Once a box has been rebuilt under the typing, its menu treats every hand-over as a finished entry (the
+        // Find More Friends search runs on each one), so the rest of that typing is held and handed over once, when
+        // typing ends: the phone's way.
+        static bool field_deferred = false;
+        auto kb_rd8 = [](uint64_t at) -> uint64_t {
+          uint64_t v = 0;
+          if (at && ReadableHere(reinterpret_cast<const void*>(at), 8)) memcpy(&v, reinterpret_cast<const void*>(at), 8);
+          return v;
+        };
+        auto kb_alive = [&](uint64_t kb) { return kb && kb_rd8(kb) == ctx.image_base + 0x1a42df0; };
+        auto kb_widget_of = [&](uint64_t kb) -> uint64_t {
+          const uint64_t listener = kb_rd8(kb + 8);
+          const uint64_t widget = listener > 0x118 ? listener - 0x118 : 0;
+          return widget && kb_rd8(widget) == ctx.image_base + 0x1a52058 && kb_rd8(widget + 0x170) == kb ? widget : 0;
+        };
+        auto kb_find = [&](int32_t id) -> uint64_t {
+          const uint64_t base = ctx.image_base;
+          const uint64_t mgr = kb_rd8(base + 0x1ae0128);
+          uint64_t found = 0;
+          int visited = 0;
+          std::function<void(uint64_t, int)> walk = [&](uint64_t node, int depth) {
+            if (!node || found || depth > 24 || ++visited > 6000) return;
+            const uint64_t vt = kb_rd8(node);
+            if (vt < base + 0x1900000 || vt > base + 0x1b10000) return;
+            if (vt == base + 0x1a52058 && static_cast<int32_t>(kb_rd8(node + 0x90)) == id) {
+              const uint64_t kb = kb_rd8(node + 0x170);
+              if (kb_alive(kb)) { found = kb; return; }
+            }
+            auto children_at = [&](uint64_t list) -> bool {
+              const uint64_t b = kb_rd8(list), e = kb_rd8(list + 8);
+              if (!b || e < b || (e - b) % 8 || e - b > 8 * 2000) return false;
+              for (uint64_t q = b; q < e; q += 8) walk(kb_rd8(q), depth + 1);
+              return true;
+            };
+            const uint64_t list = kb_rd8(node + 0xe0);
+            if (list && children_at(list)) return;
+            const uint64_t holder = kb_rd8(node + 0x138);
+            if (holder && kb_rd8(holder + 0xe0)) children_at(kb_rd8(holder + 0xe0));
+          };
+          if (!mgr) return 0;
+          for (int mid = 0; mid <= 0x9a && !found; ++mid) {
+            const uint64_t menu = kb_rd8(mgr + 0x80 + mid * 8);
+            if (!menu || !ReadableHere(reinterpret_cast<const void*>(menu + 0xa5), 1) ||
+                *reinterpret_cast<const uint8_t*>(menu + 0xa5) != 1)
+              continue;
+            walk(kb_rd8(menu + 0x10), 0);
+          }
+          return found;
+        };
         std::string initial;
         if (arc::ShimTakeKeyboardRequest(&initial)) {
           window.StartTextEntry(initial);
           field = *current_field;
+          const uint64_t widget = kb_alive(field) ? kb_widget_of(field) : 0;
+          field_has_id = widget != 0;
+          field_deferred = false;
+          field_id = widget ? static_cast<int32_t>(kb_rd8(widget + 0x90)) : 0;
           have_pending = false;
           latest = initial;
           // Show the current text again at once (the game hid its label when it opened the keyboard).
@@ -3097,7 +3161,26 @@ int main(int argc, char** argv) {
                   waiting ? "still waits" : "is not waiting", have_pending ? " (a change is about to be sent)" : "");
           if (waiting && !have_pending) { pending = latest; have_pending = true; }
         }
-        if (alive && set_text && have_pending && (!once || ended)) {
+        // The box was rebuilt since the last key: carry on with the new one, or stop.
+        if (field && !kb_alive(field) && (have_pending || ended)) {
+          const uint64_t again = field_has_id ? kb_find(field_id) : 0;
+          fprintf(stderr, "[keyboard] frame %ld: the field's keyboard object is gone (the menu was rebuilt); %s\n", frames,
+                  again ? "the rest goes to the rebuilt field when typing ends" : "no rebuilt field found, typing ends, nothing sent");
+          if (*current_field == field) *current_field = 0;
+          field = again;
+          if (again) field_deferred = true;
+          if (!again) {
+            have_pending = false;
+            if (!ended) window.TypeEnter();
+          }
+        }
+        if (alive && set_text && have_pending && field == 0 && *current_field != 0 && !kb_alive(*current_field)) {
+          // Never hand text to an object that is not a keyboard.
+          fprintf(stderr, "[keyboard] frame %ld: the game's open field is not a keyboard object; nothing sent\n", frames);
+          *current_field = 0;
+          have_pending = false;
+        }
+        if (alive && set_text && have_pending && (!(once || field_deferred) || ended)) {
           if (field && *current_field == 0) {
             // The game finished the last one: re-arm the way its open routine 0x12c86ec does, by recording the
             // keyboard object again and calling 0x14276c0(keyboard, 1), the "editing began" step that tells the

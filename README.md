@@ -2,7 +2,7 @@
 
 EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped" is a native PC port of "The Simpsons: Tapped Out" optimized for control on a PC.
 
-![The title screen, running on Windows](docs/images/tsto-intro-title.png)
+![The title screen, running on Windows](docs/images/untapped-title.png)
 
 ![A whole town on screen, zoomed out](docs/images/untapped-town.png)
 
@@ -44,7 +44,7 @@ Requires: Windows 10 (1809 or later) or Windows 11, 64-bit, ~6.5 GB free (10 GB 
 
    * **Online:** Project Springfield's APK, version 4.70.5 (https://teamtsto.org/), plus a Project Springfield account.
    * **Offline:** EA's own APK, version 4.69.5.
-2. Download **Tapped Out Untapped Setup** from the Releases page and run it.
+2. Download **Tapped Out Untapped Setup** from the [Releases page](../../releases) and run it.
 3. Pick online or offline, point it at the APK, pick a folder.
 
 The setup builds the game from the APK on your PC. Be patient, this can take about 15 minutes on a fast PC and longer on a slow one.
@@ -101,10 +101,10 @@ A lifter converts the ARM64 machine code to C, and an ordinary compiler builds t
 
 More detail:
 
-* docs\ARCHITECTURE.md: how the pieces fit together.
-* CODE-MAP.md: what is where in the game's code, as found while making the port.
-* docs\triage-libscorpio-arm64.md: measurements of the game's library.
-* androidrecomp\docs: the loader, the lifter, the runtime and the Android layer. None of that is specific to this game.
+* [docs\ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together.
+* [CODE-MAP.md](CODE-MAP.md): what is where in the game's code, as found while making the port.
+* [docs\triage-libscorpio-arm64.md](docs/triage-libscorpio-arm64.md): measurements of the game's library.
+* [androidrecomp\docs](androidrecomp/docs): the loader, the lifter, the runtime and the Android layer. None of that is specific to this game.
 
 ## Building from source
 
@@ -123,7 +123,7 @@ Any Python 3 can start it. It downloads its own Python 3.13 and the same tools a
 
 ## Licence and disclaimer
 
-The code in this repository is MIT licensed; see LICENSE.
+The code in this repository is MIT licensed; see [LICENSE](LICENSE).
 
 This is a free fan project. *The Simpsons: Tapped Out* and The Simpsons belong to Electronic Arts, Disney and Fox. This project isn't made, endorsed or supported by any of them, or by Project Springfield. It ships no game code, pictures, sounds or other game content.
 

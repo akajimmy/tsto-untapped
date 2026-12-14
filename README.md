@@ -2,6 +2,8 @@
 
 EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped" is a native PC port of "The Simpsons: Tapped Out" optimized for control on a PC.
 
+[![AI assisted](https://img.shields.io/badge/AI-assisted-5b8def)](#credits) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-2ea44f)](LICENSE)
+
 ![The title screen, running on Windows](docs/images/untapped-title.png)
 
 ![A whole town on screen, zoomed out](docs/images/untapped-town.png)

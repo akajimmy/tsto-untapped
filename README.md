@@ -121,6 +121,8 @@ Any Python 3 can start it. It downloads its own Python 3.13 and the same tools a
 * **The offline server** is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server (https://github.com/d-fens/tsto_server). It has no licence, so it isn't part of this project: it stays a submodule, and the setup downloads it from GitHub.
 * **Project Springfield** (https://teamtsto.org/) runs the community server the online version plays on.
 
+AI usage: this application was developed with the aid of AI coding tools, but was designed, reviewed, and tested by a human.
+
 ## Licence and disclaimer
 
 The code in this repository is MIT licensed; see [LICENSE](LICENSE).

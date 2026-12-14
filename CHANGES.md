@@ -10,6 +10,7 @@ The first public version of The Simpsons: Tapped Out: Untapped. It starts from s
 - Sound, saving, events and quest chains work. Typing into text boxes works, with Ctrl+V to paste.
 - Signing in to Project Springfield works, with the code the server emails you.
 - Quitting goes through the game's own Quit dialog, and the game waits for its last save to reach the server before it closes.
+- The portrait of your Springfield (the camera button in move mode) works: Save puts the picture in your Pictures folder, under Tapped Out Untapped.
 - Crashes fixed, among them:
   - a crash when zooming out on a first start, after the house was placed in the tutorial;
   - a graphics buffer freed while still in use;
@@ -28,11 +29,11 @@ The first public version of The Simpsons: Tapped Out: Untapped. It starts from s
 ### Settings, all optional
 
 - Zoom limits further out and further in than on a phone, and the game starts at the zoom it was closed at.
-- The floating icons shrink as you zoom out, all of them or by kind, and are easier to click.
+- The floating icons and the land price tags shrink as you zoom out, all of them or by kind, and are easier to click.
 - A new store: a category column, a grid of cards, a Featured page and a detail pane. The game's own store stays the default; it now always opens at its first page, and the Kwik-E-Mart popup no longer flashes.
 - Rewards in one pile each, collected without waiting.
 - Smooth edges, the choice of font, and NoWinter (the town without snow).
-- Settings are changed in the F1 panel in the game or in Tapped Out Settings; each player's settings.ini is their own and starts from settings-default.ini.
+- Settings are changed in the F1 panel in the game (four tabs: Look, Controls, Store, Gameplay) or in Tapped Out Settings; each player's settings.ini is their own and starts from settings-default.ini.
 
 ### The setup
 

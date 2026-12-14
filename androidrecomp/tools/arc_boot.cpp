@@ -253,8 +253,16 @@ void SaveFrame(const char* path, int w, int h) {
     }
   }
   std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);
+  // Rows packed with no padding: at the default alignment of 4 a width that is not a multiple of 4 (2126) pads
+  // every row and the picture came out sheared and grey (run resize-twice, 2026-12-13). Put back afterwards.
+  auto store = reinterpret_cast<void (*)(unsigned, int)>(arc::ShimResolveGL("glPixelStorei"));
+  auto geti = reinterpret_cast<void (*)(unsigned, int*)>(arc::ShimResolveGL("glGetIntegerv"));
+  int pack = 4;
+  if (geti) geti(0x0D05 /* GL_PACK_ALIGNMENT */, &pack);
+  if (store) store(0x0D05, 1);
   read(0, 0, w, h, 0x1907 /* GL_RGB */, 0x1401 /* GL_UNSIGNED_BYTE */,
        rgb.data());
+  if (store) store(0x0D05, pack);
   FILE* f = fopen(path, "wb");
   if (!f) {
     fprintf(stderr, "cannot write %s\n", path);
@@ -2792,6 +2800,43 @@ int main(int argc, char** argv) {
                             "closes\n", other);
             any_hud = false;
           }
+          // The task list (menu 3, CustomHUDSidebar, vtable 0x1a09ac8) counts the rows that fit only once: its
+          // size method (method 7, 0xc22718) works out (menu height - three main-HUD elements) / tile height - 1
+          // into +0x110 and skips that whenever +0x110 is not 0. A phone's screen never changes height; here the
+          // count from a 1440-high screen was kept at 1080, the list (anchored bottom left, built upwards) ran
+          // to the top of the screen and covered the idle-citizens button (Nick 2026-12-13: fullscreen, F11,
+          // window to the 1080p monitor, F11; run resize-twice: the list 881 px high at all three sizes). So
+          // the count is cleared and the game counts again when it lays the list out: now, in the re-show
+          // below, or when the popup that hides the HUD closes. Not while the list stays up with no re-layout.
+          // ARC_SIDEBAR_RECOUNT=0 turns it off.
+          static const bool sidebar_recount = [] {
+            const char* e = getenv("ARC_SIDEBAR_RECOUNT");
+            return !(e && *e == '0');
+          }();
+          uint64_t recounted_sidebar = 0;  // the list whose count was cleared for the re-show below
+          int rows_before = 0;
+          if (alive && sidebar_recount && mgr) {
+            uint64_t sidebar = 0, vt = 0;
+            memcpy(&sidebar, reinterpret_cast<const void*>(mgr + 0x80 + 3 * 8), 8);
+            if (sidebar && ReadableHere(reinterpret_cast<const void*>(sidebar), 0x118))
+              memcpy(&vt, reinterpret_cast<const void*>(sidebar), 8);
+            if (vt == ctx.image_base + 0x1a09ac8) {
+              const bool showing = *reinterpret_cast<const uint8_t*>(sidebar + 0xa5) != 0;
+              const bool relaid_now = any_hud && handler;
+              int rows = 0;
+              memcpy(&rows, reinterpret_cast<const void*>(sidebar + 0x110), 4);
+              if (rows != 0 && (relaid_now || !showing)) {
+                const int zero = 0;
+                memcpy(reinterpret_cast<void*>(sidebar + 0x110), &zero, 4);
+                if (relaid_now) recounted_sidebar = sidebar, rows_before = rows;
+                fprintf(stderr, "[window] task list: row count %d cleared, the game counts again for %dx%d (%s)\n",
+                        rows, window.width(), window.height(),
+                        relaid_now ? "in the re-show below" : "when the list is next shown");
+              } else if (rows != 0) {
+                fprintf(stderr, "[window] task list: row count %d kept (the list stays up with no re-layout)\n", rows);
+              }
+            }
+          }
           if (alive && any_hud && handler) {
             // HUDHandler's own hide (0x12552c4, HideHUD: called by the game before minigames, popups and other
             // screens), the pair of its re-show below.
@@ -2820,6 +2865,12 @@ int main(int argc, char** argv) {
             const bool ok = method && c.rc == 0;
             fprintf(stderr, "[window] HUD handler %#llx re-show (+%#llx): %s\n", static_cast<unsigned long long>(handler),
                     static_cast<unsigned long long>(method ? method - ctx.image_base : 0), ok ? "done" : "FAILED");
+            if (ok && recounted_sidebar) {
+              int rows = 0;
+              memcpy(&rows, reinterpret_cast<const void*>(recounted_sidebar + 0x110), 4);
+              fprintf(stderr, "[window] task list: %d rows for %dx%d (was %d)%s\n", rows, window.width(),
+                      window.height(), rows_before, rows == 0 ? "; not counted yet" : "");
+            }
             if (!ok) {
               ReportFrames();
               ReportRegisters(&ctx);

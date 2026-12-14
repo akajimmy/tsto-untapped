@@ -4,6 +4,10 @@ https://cdn.projectspringfield.com:<zero-padded 443>/static/ ; the port redirect
 server but does not terminate TLS, so the DLC index download failed ("Error Giveup", Cannot Connect screen).
 The lifted code reads this string from the mapped library at run time: no re-lift or rebuild needed.
 A copy of the unpatched file is kept beside it as libscorpio.so.orig (checked before writing)."""
+# This folder has its own re.py (the reverse-engineering helper). Started as a script, Python would put this
+# folder first on its search path and that file would hide the standard re module, so the folder is taken off.
+import os as _os, sys as _sys
+_sys.path[:] = [p for p in _sys.path if _os.path.abspath(p or '.') != _os.path.dirname(_os.path.abspath(__file__))]
 import hashlib, os, shutil, sys
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'work', 'lib', 'arm64-v8a', 'libscorpio.so')

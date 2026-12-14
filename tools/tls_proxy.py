@@ -5,6 +5,10 @@ and forwards each connection's decrypted bytes to the local server on 127.0.0.1:
 never connects anywhere else. Each connection is logged with the TLS version and cipher the client agreed,
 which is the proof that the game's own (recompiled) OpenSSL completed a handshake.
 """
+# This folder has its own re.py (the reverse-engineering helper). Started as a script, Python would put this
+# folder first on its search path and that file would hide the standard re module, so the folder is taken off.
+import os as _os, sys as _sys
+_sys.path[:] = [p for p in _sys.path if _os.path.abspath(p or '.') != _os.path.dirname(_os.path.abspath(__file__))]
 import os
 import socket
 import ssl

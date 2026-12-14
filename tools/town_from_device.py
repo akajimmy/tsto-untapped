@@ -5,6 +5,10 @@ follows as a little-endian 32-bit number -- and then a LandMessage protobuf, whi
 keeps in towns/. This strips the header, checks the length, parses the message to prove it is a town, prints a
 summary and writes the bare protobuf. SRC is only read; DST must not exist yet.
 """
+# This folder has its own re.py (the reverse-engineering helper). Started as a script, Python would put this
+# folder first on its search path and that file would hide the standard re module, so the folder is taken off.
+import os as _os, sys as _sys
+_sys.path[:] = [p for p in _sys.path if _os.path.abspath(p or '.') != _os.path.dirname(_os.path.abspath(__file__))]
 import os
 import struct
 import sys

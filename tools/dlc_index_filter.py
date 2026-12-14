@@ -18,6 +18,10 @@ The original index is copied to <name>.orig once and never written again, so
 --restore always has something true to go back to.
 """
 
+# This folder has its own re.py (the reverse-engineering helper). Started as a script, Python would put this
+# folder first on its search path and that file would hide the standard re module, so the folder is taken off.
+import os as _os, sys as _sys
+_sys.path[:] = [p for p in _sys.path if _os.path.abspath(p or '.') != _os.path.dirname(_os.path.abspath(__file__))]
 import argparse
 import os
 import re

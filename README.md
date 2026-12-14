@@ -8,7 +8,7 @@ EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped
 
 ![A whole town on screen, zoomed out](docs/images/untapped-town.png)
 
-**This is 1.0 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
+**This is 1.0.1 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
 
 ## Two ways to play
 

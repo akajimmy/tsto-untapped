@@ -1180,8 +1180,22 @@ int Regcomp(void* preg, const char* pattern, int cflags) {
   auto flags = (cflags & 1) ? std::regex::extended : std::regex::basic;
   if (cflags & 2) flags |= std::regex::icase;
   if (cflags & 4) flags |= std::regex::nosubs;
+  // bionic's word marks "[[:<:]]" (start of a word) and "[[:>:]]" (end of a word) are not in std::regex's POSIX
+  // grammars. A pattern that has them is compiled in the ECMAScript grammar, which can say the same thing with
+  // look-ahead: the next character is / is not a word character (letter, digit, underscore). The patterns that
+  // use the marks (the server settings' qualifiers: escaped dots, groups, alternatives, [0-9]+) read the same in
+  // both grammars.
+  std::string translated;
+  if (strstr(pattern, "[[:<:]]") || strstr(pattern, "[[:>:]]")) {
+    translated = pattern;
+    for (size_t at; (at = translated.find("[[:>:]]")) != std::string::npos;)
+      translated.replace(at, 7, "(?![A-Za-z0-9_])");
+    for (size_t at; (at = translated.find("[[:<:]]")) != std::string::npos;)
+      translated.replace(at, 7, "\\b(?=[A-Za-z0-9_])");
+    flags = std::regex::ECMAScript | (flags & (std::regex::icase | std::regex::nosubs));
+  }
   try {
-    auto* re = new std::regex(pattern, flags);
+    auto* re = translated.empty() ? new std::regex(pattern, flags) : new std::regex(translated, flags);
     r->re_magic = kRegexMagic;
     r->re_nsub = re->mark_count();
     r->re_endp = pattern + strlen(pattern);
@@ -1216,7 +1230,9 @@ int Regexec(const void* preg, const char* string, uint64_t nmatch, void* pmatch,
   bool found = false;
   try {
     found = std::regex_search(begin, end, m, re, mflags);
-    if (found && end - begin <= 4096) {
+    // Not for a pattern with word marks (compiled as ECMAScript, see Regcomp): cutting the range short would hide
+    // the next character from its look-ahead.
+    if (found && end - begin <= 4096 && !(re.flags() & std::regex::ECMAScript)) {
       // Leftmost-longest: from the leftmost start, the longest end that still matches.
       const char* start = m[0].first;
       for (const char* e = end; e > m[0].second; --e) {

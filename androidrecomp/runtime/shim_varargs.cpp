@@ -404,7 +404,21 @@ void RegcompCtx(Arm64Ctx* c) {
     return e && *e && *e != '0';
   }();
   const uint64_t from = c->x[30] - c->image_base;
-  if (all || (from >= 0xe27100 && from < 0xe271e8)) {
+  // The server settings' per-device overrides (local, 2026-12-14). A setting may be listed several times, as NAME
+  // and as NAME.android.row.4.10.2 and the like; the reply handler 0xde5c80 reads the qualifiers of each entry
+  // with five patterns (0xdd34b0: version, region, store, platform, language, each ending in the word-end mark
+  // "[[:>:]]") through the search helper 0xe2808c, and takes an entry only when its qualifiers equal the device's
+  // (0xdd3cd8). With regcomp refused the qualifiers all came out empty, so every entry matched every device and
+  // a later one replaced the plain one: CoppaEnabledRow read 0 from the 4.10.2 / 4.10.3 entries, the age check
+  // (CoppaVerifyState) never ran, the "old enough" flag stayed 0 and the Friends account page hid its Invite
+  // button. The helper has other callers (asset names among them, see above), so it gets the real regcomp only
+  // when it was called from the qualifier reader: its frame record holds the address it returns to.
+  bool qualifiers = false;
+  if (from >= 0xe2808c && from < 0xe2808c + 206 * 4 && c->x[29]) {
+    const uint64_t helper_ret = reinterpret_cast<const uint64_t*>(c->x[29])[1] - c->image_base;
+    qualifiers = helper_ret >= 0xdd34b0 && helper_ret < 0xdd34b0 + 358 * 4;
+  }
+  if (all || qualifiers || (from >= 0xe27100 && from < 0xe271e8)) {
     c->x[0] = static_cast<uint64_t>(static_cast<uint32_t>(ShimRegcomp(
         reinterpret_cast<void*>(c->x[0]), reinterpret_cast<const char*>(c->x[1]), static_cast<int>(c->x[2]))));
   } else {

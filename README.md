@@ -121,7 +121,7 @@ Any Python 3 can start it. It downloads its own Python 3.13 and the same tools a
 
 * **sp00nznet** started this port (tstorecomp) and wrote the kit under it (androidrecomp, folded into this repository with its history). This repository is a fork of that work: https://github.com/sp00nznet
 * **The offline server** is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server (https://github.com/d-fens/tsto_server). It has no licence, so it isn't part of this project: it stays a submodule, and the setup downloads it from GitHub.
-* **Project Springfield** (https://teamtsto.org/) runs the community server the online version plays on. Thank you to the Project Springfield team, as listed on that site: **BodNJenie** (server developer), **Ethan Primmer** (API developer), **Dractiums** (tooling developer), **Solar Dragon** and **Firedtom** (content modders), and **Rudeboy**, **HellRider**, **Joee** and **Auracle** (Discord staff).
+* **Project Springfield** (https://teamtsto.org/) runs the community server the online version plays on. Thank you to the Project Springfield team: **BodNJenie** (server developer), **Ethan Primmer** (API developer), **Dractiums** (tooling developer), **Solar Dragon** and **Firedtom** (content modders), and **Rudeboy**, **HellRider**, **Joee** and **Auracle** (Discord staff).
 
 **Untapped is fully unofficial.** It has no affiliation with Electronic Arts, with sp00nznet, d-fens or anyone else named above, or with Project Springfield. The credits say whose work this builds on or connects to; none of them made, reviewed, endorsed or supports this project, so please don't take problems with Untapped to them.
 

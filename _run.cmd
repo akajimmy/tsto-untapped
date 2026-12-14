@@ -66,6 +66,8 @@ if defined ARC_TEST_TOWN (
 )
 rem The test build, always: set here so an ARC_BUILD left over from elsewhere cannot point a test at stable\.
 set ARC_BUILD=build-opt
+rem ARC_TEST_BUILD=FOLDER (full path): test another build instead, e.g. the stable folder of a copy the setup built.
+if defined ARC_TEST_BUILD set ARC_BUILD=%ARC_TEST_BUILD%
 call "%HERE%run-tsto.bat" --frames=%FRAMES% --shot=%OUT%\shots\%NAME%.ppm %TAPS% > "%LOG%" 2>&1
 set RC=%ERRORLEVEL%
 copy /y "%KEEP%" "%TOWN%" > nul

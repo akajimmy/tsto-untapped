@@ -1,4 +1,7 @@
-"""make_setup.py VERSION --iscc ISCC.exe [--python-zip FILE] [--out DIR] -- builds the setup .exe.
+"""make_setup.py VERSION --iscc ISCC.exe [--label beta] [--python-zip FILE] [--out DIR] -- builds the setup .exe.
+
+--label WORD: what a player reads becomes "1.0 WORD" (the file name, the wizard, Windows' app list); VERSION stays the
+number in the .exe's own version field.
 
 The port's files come from the last commit (git archive), never from the working folder, so nothing uncommitted and no
 game data can get in. Python's embeddable package is the one install.py names, checked against its checksum.
@@ -31,11 +34,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("version")
     ap.add_argument("--iscc", required=True)
+    ap.add_argument("--label", help="a word after the version a player reads, e.g. beta")
     ap.add_argument("--python-zip")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "setup"))
     a = ap.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+", a.version):
         sys.exit("the version has to look like 1.0.0")
+    if a.label and not re.fullmatch(r"[a-z]+( [0-9]+)?", a.label):
+        sys.exit("the label has to be a word, e.g. beta or beta 2")
+    display = a.version
+    if a.label:
+        display = (a.version[:-2] if a.version.endswith(".0") else a.version) + " " + a.label
     changed = subprocess.run(["git", "status", "--porcelain", "--"] + FILES, cwd=ROOT, capture_output=True, text=True,
                              check=True).stdout
     if changed:
@@ -72,9 +81,9 @@ def main():
         with zipfile.ZipFile(wheel) as z, open(os.path.join(stage, "cacert.pem"), "wb") as f:
             f.write(z.read("certifi/cacert.pem"))
         os.makedirs(a.out, exist_ok=True)
-        subprocess.run([a.iscc, "/Qp", "/DVersion=" + a.version, "/DStage=" + stage, "/DPythonZip=" + name,
+        subprocess.run([a.iscc, "/Qp", "/DVersion=" + a.version, "/DDisplay=" + display, "/DStage=" + stage, "/DPythonZip=" + name,
                         "/DOut=" + os.path.abspath(a.out), os.path.join(HERE, "setup.iss")], check=True)
-        made = os.path.join(os.path.abspath(a.out), "Tapped Out Untapped Setup %s.exe" % a.version)
+        made = os.path.join(os.path.abspath(a.out), "Tapped Out Untapped Setup %s.exe" % display)
         print("%s\n%d files of the port, %.1f MB, SHA-256 %s" % (made, len(names), os.path.getsize(made) / 1e6,
                                                                install.sha256(made)))
     finally:

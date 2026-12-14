@@ -1,8 +1,8 @@
 # Changes
 
-## First release (setup 0.9.2), December 2026
+## 1.0 beta, December 2026
 
-The first public version of The Simpsons: Tapped Out: Untapped. It starts from sp00nznet's tstorecomp, which booted the game into the tutorial on Windows with the HUD not yet drawn, and makes it a game you can play from start to end. The work is about 470 commits, from 30 November to 11 December 2026.
+The first public version of The Simpsons: Tapped Out: Untapped. It starts from sp00nznet's tstorecomp, which booted the game into the tutorial on Windows with the HUD not yet drawn, and makes it a game you can play from start to end. The work is about 470 commits, from 30 November to 13 December 2026.
 
 ### The game plays
 

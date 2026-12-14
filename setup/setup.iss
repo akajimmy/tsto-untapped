@@ -15,14 +15,18 @@
 #ifndef Version
   #error Run make_setup.py
 #endif
+; Display is what a player reads ("1.0 beta"); Version is numbers only, for Windows' own version field.
+#ifndef Display
+  #define Display Version
+#endif
 #define Name "The Simpsons: Tapped Out: Untapped"
 #define Short "Tapped Out Untapped"
 
 [Setup]
 AppId={{6C2B8C0E-6B0F-4F5C-9C55-7B0A5D0F4E21}
 AppName={#Name}
-AppVersion={#Version}
-AppVerName={#Name} {#Version}
+AppVersion={#Display}
+AppVerName={#Name} {#Display}
 VersionInfoVersion={#Version}
 VersionInfoDescription={#Short} Setup
 DefaultDirName={autopf}\{#Short}
@@ -44,7 +48,7 @@ ArchiveExtraction=full
 Compression=lzma2
 SolidCompression=no
 OutputDir={#Out}
-OutputBaseFilename={#Short} Setup {#Version}
+OutputBaseFilename={#Short} Setup {#Display}
 ; What install.py wants free for the online version: the build and the content the game downloads. The offline one
 ; needs about 3.5 GB more; install.py checks the real figure before it starts.
 ExtraDiskSpaceRequired=6815744000

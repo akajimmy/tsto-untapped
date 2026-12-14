@@ -131,6 +131,9 @@ struct StoreGridFact {
 };
 struct StoreGridCardIn {
   float w = 0, h = 0;      // the cell, in pixels
+  // The window against the size the card was drawn for (1.0 at 2560x1440): the caller has divided the cell by it
+  // and scales the card's element by it. Not used by the layout itself (the unit is 6 pixels at every size).
+  float fit = 1.0f;
   bool pane = false;       // the detail pane's form, not a card of the rows
   bool selected = false;   // rows: the outline of the selected card
   bool locked = false;     // lock icon, greyed picture, what is needed in place of the price

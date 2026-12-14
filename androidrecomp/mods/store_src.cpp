@@ -1069,6 +1069,12 @@ bool g_grid_relay = false;    // the page is to be laid again (a new selection)
 // kGridAwaitFrames frames on, at most kGridAwaitTries times for one category (a file that never loads must not keep
 // re-laying it). (Tried 2026-12-07 with the element's own size, which never came: runs art4, art5.)
 bool g_grid_unsized = false, g_grid_hide_unsized = false;
+// The grid's cards follow the window (Nick 2026-12-14, a 1920x1080 screen: "shrinking images way too small, fonts too
+// large. needs to scale with screen size"). A card's words, sprites and layout unit have a fixed size in pixels while its cell
+// shrinks with the window, so at 1080 the name strip took the cell and left the picture a small box.
+// Each card is laid in a cell of the size it has at 2560x1440 (area 2369 x 1094) and its element scaled to the
+// real cell, so everything on it keeps the proportions it was drawn for. ARC_STORE_CARD_FIT=0 switches it off.
+float g_grid_fit = 1.0f;
 int g_grid_await = 0, g_grid_await_tries = 0;
 uint64_t g_grid_await_cat = 0;
 constexpr int kGridAwaitFrames = 6, kGridAwaitTries = 8;
@@ -2259,6 +2265,15 @@ void GridCards(uint64_t menu, uint64_t arg) {
     if (!keep_sel && (sel < first || sel >= first + per_page || sel >= count)) sel = first;
     g_grid_sel = sel, g_grid_sel_cat = cat;
     const float pane_w = std::round(static_cast<float>(width) * 0.22f);
+    {
+      static const bool fit_off = SettingOff("ARC_STORE_CARD_FIT");
+      float fit = std::min(static_cast<float>(width) / 2369.0f, static_cast<float>(height) / 1094.0f);
+      if (fit_off || std::fabs(fit - 1.0f) < 0.02f) fit = 1.0f;
+      fit = std::clamp(fit, 0.35f, 3.0f);
+      if (g_log && fit != g_grid_fit)
+        Log("[store-src] Grid card fit: area %dx%d, cards laid at %.3f of their 1440 size\n", width, height, fit);
+      g_grid_fit = fit;
+    }
     // (room kept right of the rows for the scrollbar when the cards do not all fit on one page)
     const int32_t rows_needed = GridFeaturedSections(menu)
                                     ? static_cast<int32_t>(FeaturedRows(Ptr(menu + kMenuCategory), cols).size())
@@ -2271,7 +2286,8 @@ void GridCards(uint64_t menu, uint64_t arg) {
       Set<uint64_t>(block + 8, Ptr(Ptr(st + kCsBuffers) + 8 * slot));
       ReleaseSlot(menu, slot);
       const uint64_t from = Ptr(block + 8);
-      uint64_t e = GridMockCard(menu, place, slot, w, h, !pane && first + place == sel, pane);
+      uint64_t e = GridMockCard(menu, place, slot, w / g_grid_fit, h / g_grid_fit, !pane && first + place == sel, pane);
+      if (e && g_grid_fit != 1.0f) CallHooked(0x13fb5b4, Regs{e}.S(0, g_grid_fit).S(1, g_grid_fit));
       if (!e) {
         alignas(8) int32_t card_w[2] = {0, 0};
         e = Card(menu, place, slot, Addr(card_w));
@@ -4725,6 +4741,7 @@ uint64_t GridStoredCard(uint64_t menu, uint64_t card, int32_t index, int32_t slo
   if (g_log)
     Log("[store-src] Grid stored card %d: \"%s\" kind %d, %d left%s\n", index, in.name.c_str(),
         Get<int32_t>(card + kCardType), left, pane ? " (pane)" : "");
+  in.fit = g_grid_fit;
   in.id_card = pane ? kIdInvUse + slot : kIdCard + slot;
   in.id_info = kIdInfo + slot;
   in.id_buy = kIdInvUse + slot;
@@ -4799,6 +4816,7 @@ uint64_t GridMockCard(uint64_t menu, int32_t index, int32_t slot, float w, float
   if (g_log)
     Log("[store-src] Grid card %d: \"%s\" price \"%s\" colour %08x coin %d locked %d\n", index, in.name.c_str(),
         in.price.c_str(), in.price_colour, in.coin ? 1 : 0, in.locked ? 1 : 0);
+  in.fit = g_grid_fit;
   in.id_card = kIdCard + slot, in.id_info = kIdInfo + slot, in.id_buy = kIdRowBuy + slot;
   in.no_touch = g_grid_no_touch;
   in.hide_unsized = g_grid_hide_unsized;

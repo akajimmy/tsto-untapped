@@ -2,6 +2,8 @@
 
 What is known about the game's code and the port, ordered by area. Look here before searching for anything; add to it the same day something new is found, in the section for its area.
 
+**Where the scripts are (moved 2026-12-14 to shorten the repository's front page):** the build and test scripts (_env.cmd, _build_opt.cmd, _build_lifted.cmd, _build_kit.cmd, _lift.cmd, _run.cmd, _reset_town.ps1, _restart_server.ps1) are in scripts; ppm2png.py, install_dlc.py, dlc_index_filter.py, patch_dlc_host.py, make_tutorial_town.py, town_from_device.py, tls_proxy.py and tls-selftest.cmd are in tools; play.cmd, play-native.cmd, launcher.cmd and launcher.ps1 are in launcher; this map is in docs. Entries below name them without the folder. Each script still works on the project folder and writes its log there. play.ps1, run-tsto.bat and the settings stay in the project folder, which is the app folder the launcher program looks for.
+
 All addresses are image offsets in libscorpio.so (Tapped Out 4.70.5; the shipped copy is in lib-shipped, and test runs use work\lib, which differs only in the content address; see "Version pin and start-up self-check"). The lifted C for an address is in androidrecomp\generated, in the function named fn0_ADDRESS.
 
 Each entry says how it is known: **confirmed** (seen in a run: log, trace, watch or save) or **static** (read from the code only; a guess until a run shows it).

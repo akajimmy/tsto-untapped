@@ -11,7 +11,7 @@ import ssl
 import sys
 import threading
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder (this file is in tools)
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9443
 UPSTREAM = ("127.0.0.1", 9000)
 

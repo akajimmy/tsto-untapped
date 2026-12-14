@@ -4,7 +4,7 @@
 # window, -Test builds the window and closes it at once (a check that it loads).
 param([switch]$List, [string]$Set = "", [switch]$Test)
 $ErrorActionPreference = "Stop"
-$T = $PSScriptRoot
+$T = Split-Path $PSScriptRoot -Parent
 . "$T\profiles\profiles.ps1"
 
 if ($List) {
@@ -83,7 +83,7 @@ $play.SetBounds(160, 252, 140, 34)
 $play.Add_Click({
     if ($listBox.SelectedIndex -lt 0) { return }
     Set-CurrentServerProfileId $profiles[$listBox.SelectedIndex].Id
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$T\play.cmd`"" -WorkingDirectory $T
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$T\launcher\play.cmd`"" -WorkingDirectory $T
     $form.Close()
 })
 $form.Controls.Add($play)

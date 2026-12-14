@@ -25,7 +25,7 @@ foreach ($i in 1..3) {
   }
   Start-Sleep -Milliseconds 1000
 }
-$msg = "SERVER DOWN: $url did not answer ($why). Start the test server first (_restart_server.ps1 for the local one); no test run."
+$msg = "SERVER DOWN: $url did not answer ($why). Start the test server first (scripts\_restart_server.ps1 for the local one); no test run."
 $msg
 if ($Log) { Add-Content -Path $Log -Value "=== $msg" }
 exit 1

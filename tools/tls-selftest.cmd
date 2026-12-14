@@ -6,14 +6,14 @@ rem host allowlist (nothing outside this PC can be looked up or reached), and ce
 rem ARC_PATH_MAP trust store -- here tlstest\cacerts-test = Android's 145 CAs + the test certificate.
 rem Pass: _tlsproxy.log shows "handshake ok" lines and the game reaches town. Log: _tls-selftest.log.
 setlocal
-set T=%~dp0
+for %%i in ("%~dp0..") do set "T=%%~fi\"
 set FRAMES=%1
 if "%FRAMES%"=="" set FRAMES=1200
 powershell -NoProfile -Command "try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 3).StatusCode | Out-Null; exit 0 } catch { exit 1 }"
-if errorlevel 1 ( echo local server on 9000 is not running - start it first ^(_reset_town.ps1^) & exit /b 1 )
+if errorlevel 1 ( echo local server on 9000 is not running - start it first ^(scripts\_reset_town.ps1^) & exit /b 1 )
 powershell -NoProfile -Command "try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 9443); $c.Close(); exit 0 } catch { exit 1 }"
 if errorlevel 1 (
-  start "" /b "%T%.venv\Scripts\python.exe" -u "%T%tls_proxy.py" > "%T%_tlsproxy.log" 2> "%T%_tlsproxy.err"
+  start "" /b "%T%.venv\Scripts\python.exe" -u "%T%tools\tls_proxy.py" > "%T%_tlsproxy.log" 2> "%T%_tlsproxy.err"
   powershell -NoProfile -Command "Start-Sleep 2"
 )
 set ARC_SERVER=https://127.0.0.1:9443

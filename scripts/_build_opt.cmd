@@ -5,15 +5,16 @@ rem (delayed expansion: %ERRORLEVEL% inside the block below was read before the 
 rem logged "exit 0", 2026-12-08)
 setlocal EnableDelayedExpansion
 call "%~dp0_env.cmd"
+rem TSTO_ROOT (set by _env.cmd): the project folder, one above this scripts folder.
 set OPT=%1
 if "%OPT%"=="" set OPT=/O2
 set J=%2
 if "%J%"=="" set J=6
-cd /d "%~dp0androidrecomp"
+cd /d "%TSTO_ROOT%androidrecomp"
 (
   echo === configure %OPT% %DATE% %TIME%
   cmake -S . -B build-opt -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated -DARC_BOOT_OPT=%OPT% "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN%" -DVCPKG_TARGET_TRIPLET=x64-windows
   echo === build %DATE% %TIME%
   cmake --build build-opt --target arc_boot -j %J%
   echo === exit !ERRORLEVEL! !DATE! !TIME!
-) > "%~dp0_build_opt.log" 2>&1
+) > "%TSTO_ROOT%_build_opt.log" 2>&1

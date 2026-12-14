@@ -23,7 +23,7 @@ ever read.
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder (this file is in tools)
 SERVER = os.path.join(HERE, "server")
 sys.path.insert(0, SERVER)
 sys.path.insert(0, os.path.join(SERVER, "proto"))

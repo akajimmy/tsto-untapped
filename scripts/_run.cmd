@@ -13,7 +13,7 @@ rem Test runs are silent (2026-11-30, Nick: "mute your test runs"): the audio pa
 rem (ARC_AUDIO_SILENT), so sound code is still tested. ARC_AUDIO_SILENT=0 makes them audible; ARC_NO_AUDIO=1
 rem leaves audio out altogether.
 if not defined ARC_AUDIO_SILENT set ARC_AUDIO_SILENT=1
-set HERE=%~dp0
+for %%i in ("%~dp0..") do set "HERE=%%~fi\"
 set OUT=%HERE%testruns
 if not exist "%OUT%\shots" mkdir "%OUT%\shots"
 set NAME=%1

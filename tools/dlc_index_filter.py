@@ -25,7 +25,7 @@ import shutil
 import sys
 import zipfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder (this file is in tools)
 DLC = os.path.join(HERE, "server", "dlc")
 
 # The index the client asks for is chosen by its version, which run-tsto.bat

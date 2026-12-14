@@ -6,7 +6,7 @@ The lifted code reads this string from the mapped library at run time: no re-lif
 A copy of the unpatched file is kept beside it as libscorpio.so.orig (checked before writing)."""
 import hashlib, os, shutil, sys
 
-LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'work', 'lib', 'arm64-v8a', 'libscorpio.so')
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'work', 'lib', 'arm64-v8a', 'libscorpio.so')
 ORIG_SHA = '162772cd6ec9d6e9ac1bc55995c357888d918d21e80541b0ecde470b4132cf64'
 OLD = b'https://cdn.projectspringfield.com:' + b'0' * 43 + b'443/static/'
 HEAD, TAIL = b'http://127.0.0.1:', b'9000/gameassets/'

@@ -13,7 +13,7 @@ if ($left) { throw "server still running ($left processes)" }
 Copy-Item $Pristine $town -Force
 if ((Get-FileHash $town).Hash -ne (Get-FileHash $Pristine).Hash) { throw 'copy mismatch' }
 $stamp = Get-Date -Format 'HHmmss'
-Start-Process -FilePath "$t\.venv-server\Scripts\python.exe" -ArgumentList '-u', 'tsto_server.py' -WorkingDirectory "$t\server" `
+Start-Process -FilePath "$t\.venv-server\Scripts\python.exe" -ArgumentList '-u', "`"$t\tools\tsto_server_fetch.py`"" -WorkingDirectory "$t\server" `
     -WindowStyle Hidden -RedirectStandardOutput "$t\logs\server-$stamp.log" -RedirectStandardError "$t\logs\server-$stamp.err"
 Start-Sleep 4
 $code = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9000/probe -TimeoutSec 5).StatusCode

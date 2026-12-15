@@ -244,7 +244,10 @@ if ($p.LocalServer -eq "yes") {
     try { Invoke-WebRequest -UseBasicParsing "$($p.Server.TrimEnd('/'))/probe" -TimeoutSec 3 | Out-Null; $up = $true } catch {}
     if (-not $up) {
         Write-Host "starting the local server..."
-        $startedServer = Start-Process -FilePath $serverPython -ArgumentList "-u", "tsto_server.py" `
+        # tools\tsto_server_fetch.py is the same server with one addition: a package it does not have (another
+        # language's, say) is fetched from EA when the game asks for it.
+        $serverScript = $(if (Test-Path "$T\tools\tsto_server_fetch.py") { "`"$T\tools\tsto_server_fetch.py`"" } else { "tsto_server.py" })
+        $startedServer = Start-Process -FilePath $serverPython -ArgumentList "-u", $serverScript `
             -WorkingDirectory "$T\server" -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput "$T\_server-play.log" -RedirectStandardError "$T\_server-play.err"
         foreach ($i in 1..30) {

@@ -445,6 +445,9 @@ class Install:
         else:
             self.put(src("profiles", "springfield.ini"), "app", "profiles", "springfield.ini")
         self.put(src("tools", "mod_scripts.py"), "app", "tools", "mod_scripts.py")
+        # The local server's start (play.ps1): content not installed is fetched from EA when the game asks for it.
+        self.put(src("tools", "tsto_server_fetch.py"), "app", "tools", "tsto_server_fetch.py")
+        self.put(src("setup", "ea_content.py"), "app", "tools", "ea_content.py")
         for n in os.listdir(src("mods", "art")):
             if n.endswith(".png"):
                 self.put(src("mods", "art", n), "app", "mods", "art", n)

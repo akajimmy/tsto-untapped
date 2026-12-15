@@ -1612,6 +1612,11 @@ void Handle(size_t index, Arm64Ctx* c) {
                           args.size() > 1
                               ? reinterpret_cast<const char*>(args[1])
                               : "(set empty)");
+          // The game's own preference call is written to the file now (local, 2026-12-15). Only the SDK's store
+          // ("setValue") is followed by a "synchronize"; the game's setSharedPreference is not, so a language
+          // chosen in Options (key "language") was in memory only and the next start was back in the old one.
+          // The volume preferences above are written the same way. CODE-MAP "Languages other than English".
+          if (strcmp(name, "setValue") != 0) SyncPreferences();
         }
         c->x[0] = 0;
         return;

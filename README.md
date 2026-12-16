@@ -15,7 +15,7 @@ EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped
 Choose your server mode during setup:
 
 * **Online, on Project Springfield.** Your town is on the Project Springfield community server (https://teamtsto.org/), and can be accessed from other devices.
-* **Offline, on your PC.** Your town is on a small server on your own PC that starts and stops with the game. No account or internet connection required after setup.
+* **Offline, on your PC.** Your town is on a small server on your own PC that starts and stops with the game. No account or internet connection required after setup, except to download another language's files the first time you choose it.
 
 ## What's different from the phone game
 
@@ -83,7 +83,7 @@ Start **Tapped Out** from the Start menu.
 
 * **Check the logs.** They are all in the install folder:
   * build\setup.log: the setup, everything it and its tools said.
-  * app\\_springfield.log (online) or app\\_play.log (offline): the game's last session. **Show log** in Tapped Out Settings opens it. The session before is kept beside it, with -prev in the name. The first line of app\\_play.log is the address of the local server's dashboard. For information about configuring the local server, refer to sp00nznet's GitHub page: https://github.com/sp00nznet/tsto-springfield
+  * app\\_springfield.log (online) or app\\_play.log (offline): the game's last session. **Show log** in Tapped Out Settings opens its folder. The session before is kept beside it, with -prev in the name. The first line of app\\_play.log is the address of the local server's dashboard. For information about configuring the local server, refer to sp00nznet's GitHub page: https://github.com/sp00nznet/tsto-springfield
   * app\\_launcher.log: starting the game, before the game's own log begins.
   * app\\_server-play.log (offline only): the local server.
 * Before you share a game log, know that it can hold your account id and a temporary sign-in token. It doesn't hold your email address or the login code.

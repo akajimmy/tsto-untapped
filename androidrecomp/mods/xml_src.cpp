@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -379,9 +380,38 @@ void DropSections() {
   for (const auto& s : old) Call(kDeleteSection, {s.second});
 }
 
+// ARC_TRACE_SECTIONS=1: the sections built outside a substitution, how often each and the time they took (with what
+// they include), at the end of a load.
+std::mutex g_others_lock;
+std::unordered_map<std::string, std::pair<long, double>> g_others;
+void TraceSection(Hooked& h) {
+  std::string key(GameString{h.X(1)}.View());
+  key += '|';
+  key += GameString{h.X(2)}.View();
+  const auto t0 = std::chrono::steady_clock::now();
+  h.Original();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::lock_guard<std::mutex> g(g_others_lock);
+  auto& o = g_others[key];
+  ++o.first, o.second += ms;
+}
+void ReportSections() {
+  std::lock_guard<std::mutex> g(g_others_lock);
+  if (g_others.empty()) return;
+  std::vector<std::pair<std::string, std::pair<long, double>>> v(g_others.begin(), g_others.end());
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
+  long n = 0;
+  double ms = 0;
+  for (const auto& e : v) n += e.second.first, ms += e.second.second;
+  Log("[xml-src] other sections: %ld built, %zu different, %.0f ms\n", n, v.size(), ms);
+  for (size_t i = 0; i < v.size() && i < 25; ++i)
+    Log("[xml-src]   %5ld x %7.1f ms  %.90s\n", v[i].second.first, v[i].second.second, v[i].first.c_str());
+}
+
 void BuildSectionHook(Hooked& h) {
   SectionCall* const c = t_section;
-  if (!c || c->step != 0) return h.Original();
+  static const bool trace = SettingIs("ARC_TRACE_SECTIONS", '1');
+  if (!c || c->step != 0) return trace ? TraceSection(h) : h.Original();
   const uint64_t fresh = h.X(0);
   std::string key(GameString{h.X(1)}.View());
   key += '|';
@@ -523,6 +553,7 @@ void XmlFrame() {
           "%ld not kept\n",
           g_subst.calls.load(), g_subst.reused.load(), g_subst.asked.load(), g_subst.other.load(),
           g_subst.not_kept.load());
+    ReportSections();
     if (SubstMode() && SectionMode())
       Log("[xml-src] sections: %ld built, %ld reused within their frame; check: %ld compared, %ld different\n",
           g_section_stats.built.load(), g_section_stats.reused.load(), g_section_stats.checked.load(),

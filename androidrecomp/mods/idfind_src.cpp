@@ -287,9 +287,81 @@ void FindHook(Hooked& h) {
   if (g_stats.calls == 100 || g_stats.calls == 1000 || g_stats.calls == 10000 || g_stats.calls % 100000 == 0) Report();
 }
 
+// The first building of a type, 0x113dec8(scene, &type id) (2026-12-16): a walk over every building and decoration of
+// the town from the first on. Conditions in the game's data ask it ("is there a ..., in what state"), and buildings
+// whose look depends on one ask it every frame: 2.6 percent of a frame in a town of 3,921 buildings, for the same few
+// types again and again. Here an answer is kept until the frame ends. It is worked out again at once when the list
+// changed (a building added or removed) or the building no longer answers the question.
+//
+// The list is the double-ended queue inside [scene + 0x5b0] + 8: first entry +0x18, end of its block +0x28, the
+// block's place in the map +0x30, end of the list +0x38; 32 buildings a block. A building counts when its type
+// (+0x1f0) has the id asked (+0x40) and neither bit 1 of +0x1d1 nor bit 0 of +0x64 is set.
+//
+// ARC_SRC_TYPEFIND: unset or 1 this runs; 0 the game's own; check: both, compared ("[typefind-src]").
+constexpr uint64_t kFirstOfType = 0x113dec8;
+
+struct TypeAnswers {
+  long frame = -1;
+  uint64_t list = 0, begin = 0, end = 0;
+  std::unordered_map<uint64_t, uint64_t> first;  // type id -> building, or 0
+};
+thread_local TypeAnswers t_types;
+long g_type_calls = 0, g_type_walks = 0, g_type_different = 0;
+int g_type_mode = 1;  // 0 the game's routine, 1 this, 2 check
+
+bool IsOfType(uint64_t building, uint64_t type_id) {
+  return building && Ref<uint64_t>(Ref<uint64_t>(building + 0x1f0) + 0x40) == type_id &&
+         !(Ref<uint8_t>(building + 0x1d1) & 2) && !(Ref<uint8_t>(building + 0x64) & 1);
+}
+
+uint64_t FirstOfType(uint64_t scene, uint64_t type_id) {
+  const uint64_t list = Ref<uint64_t>(Ref<uint64_t>(scene + 0x5b0) + 8);
+  const uint64_t begin = Ref<uint64_t>(list + 0x18), end = Ref<uint64_t>(list + 0x38);
+  TypeAnswers& t = t_types;
+  if (t.frame != FrameNumber() || t.list != list || t.begin != begin || t.end != end) {
+    t.frame = FrameNumber();
+    t.list = list, t.begin = begin, t.end = end;
+    t.first.clear();
+  }
+  const auto known = t.first.find(type_id);
+  if (known != t.first.end() && (!known->second || IsOfType(known->second, type_id))) return known->second;
+  ++g_type_walks;
+  uint64_t at = begin, block_end = Ref<uint64_t>(list + 0x28), slot = Ref<uint64_t>(list + 0x30), found = 0;
+  while (at != end) {
+    const uint64_t building = Ref<uint64_t>(at);
+    if (IsOfType(building, type_id)) {
+      found = building;
+      break;
+    }
+    at += 8;
+    if (at == block_end) {
+      slot += 8;
+      at = Ref<uint64_t>(slot);
+      block_end = at + 0x100;
+    }
+  }
+  t.first[type_id] = found;
+  return found;
+}
+
+void FirstOfTypeHook(Hooked& h) {
+  const uint64_t ours = FirstOfType(h.X(0), Ref<uint64_t>(h.X(1)));
+  ++g_type_calls;
+  if (g_type_mode == 1) return h.SetX(0, ours);
+  h.Original();
+  if (h.X(0) != ours && ++g_type_different <= 20)
+    Log("[typefind-src] DIFFERENT at frame %ld: source %#llx, the game %#llx\n", FrameNumber(),
+        static_cast<unsigned long long>(ours), static_cast<unsigned long long>(h.X(0)));
+  if (g_type_calls == 50 || g_type_calls == 1000 || g_type_calls % 20000 == 0)
+    Log("[typefind-src] check: %ld calls, %ld walks, %ld different\n", g_type_calls, g_type_walks, g_type_different);
+}
+
 }  // namespace
 
 void InstallIdFind() {
+  if (SettingOff("ARC_SRC_TYPEFIND")) g_type_mode = 0;
+  if (SettingIs("ARC_SRC_TYPEFIND", 'c')) g_type_mode = 2;
+  if (g_type_mode) Hook(kFirstOfType, FirstOfTypeHook);
   if (Mode() == 0) return;
   Hook(kFind, FindHook);
 }

@@ -14,8 +14,8 @@
 0x8f0d28   # store show category, the tab switch (4 direct calls): mods\store_src.cpp ShowHook
 0x97afb0   # store item parser (1 direct call, from 0x95f568 in 0x95f39c): mods\store_src.cpp ParseItemHook
 0x12ac160  # floating text over the town (14 direct calls): mods\landing_src.cpp FloatingShowHook, check mode only
-0x129dc34  # HUD: an element flies to a counter (4 direct calls): mods\landing_src.cpp HudFlyToHook, check mode only
-0x129e088  # HUD: an element flies to a listed counter (4 direct calls): mods\landing_src.cpp HudFlyToListedHook, check mode only
+0x129dc34  # HUD: an element flies to a counter (4 direct calls): mods\landing_src.cpp HudFlyToHook
+0x129e088  # HUD: an element flies to a listed counter (4 direct calls): mods\landing_src.cpp HudFlyToListedHook
 0x103f500  # reward getter: money (91 direct calls): mods\reward_src.cpp MoneyHook
 0x103f66c  # reward getter: XP (69 direct calls): mods\reward_src.cpp XpHook
 0x103f7d8  # reward getter: donuts (90 direct calls): mods\reward_src.cpp DonutsHook
@@ -56,3 +56,6 @@
 0x11e9d0c  # BuildingInstance show (1 direct call, from 0xeed4d0): mods\town.cpp BuildingShowProbeHook (ARC_SPRITE_PROBE=1)
 0xc26710   # menu 19 makes one row (mods\joblist.cpp MakeRowHook: jobs that cannot be started, left out)
 0x1145008  # the order objects are drawn in (1 direct call, from 0x1144ea4): mods\drawsort_src.cpp SortHook, check mode and times only
+0x1441f84  # art atlas: one picture loaded into a page (1 direct call, from 0x1441cc0): mods\camera.cpp AtlasLoadHook
+0x1441cc0  # art atlas: one page's update (8 direct calls, from 0x143d76c): mods\camera.cpp AtlasUpdateHook
+0x113dec8  # the first building of a type (77 direct calls): mods\idfind_src.cpp FirstOfTypeHook

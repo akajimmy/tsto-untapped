@@ -87,34 +87,7 @@ uint64_t Base() { return g_base; }
 // Whether [addr, addr + n) can be read, found by reading one byte of each 4 KB page under a fault guard (2026-12-16).
 // Asking Windows instead (VirtualQuery, a system call) for every field the mods read was 20 to 50 percent of a town
 // frame. A stack's guard page is put back as it was: reading it would use it up.
-static int ProbeFilter(const EXCEPTION_POINTERS* e) {
-  const EXCEPTION_RECORD* r = e->ExceptionRecord;
-  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
-    return EXCEPTION_EXECUTE_HANDLER;
-  if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION) {
-    void* at = reinterpret_cast<void*>(r->ExceptionInformation[1]);
-    MEMORY_BASIC_INFORMATION info;
-    DWORD old;
-    if (VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT)
-      VirtualProtect(at, 1, info.Protect | PAGE_GUARD, &old);
-    return EXCEPTION_EXECUTE_HANDLER;
-  }
-  return EXCEPTION_CONTINUE_SEARCH;
-}
-static __declspec(noinline) bool Probe(uint64_t addr, size_t n) {
-  if (addr < 0x10000 || addr >= 0x7fffffff0000ull) return false;
-  const uint64_t last = addr + (n ? n - 1 : 0);
-  if (last < addr) return false;
-  __try {
-    for (uint64_t at = addr;;) {
-      (void)*reinterpret_cast<const volatile char*>(at);
-      if ((at >> 12) == (last >> 12)) return true;
-      at = ((at >> 12) + 1) << 12;
-    }
-  } __except (ProbeFilter(GetExceptionInformation())) {
-    return false;
-  }
-}
+static bool Probe(uint64_t addr, size_t n) { return arc::TouchReadable(addr, addr + (n ? n - 1 : 0)); }
 // ARC_READ_CHECK=query asks Windows as before; =both does both and logs the first differences (a test).
 static const int g_read_check = [] {
   const char* e = getenv("ARC_READ_CHECK");

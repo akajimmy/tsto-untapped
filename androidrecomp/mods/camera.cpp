@@ -1,6 +1,11 @@
 // camera.cpp -- the town camera: zoom limits, wheel zoom, zoom memory, the HUD zoom buttons and zoom bar image, and
 // key panning (local, 2026-11-30 .. 12-02; moved from arc_boot.cpp 2026-12-02). CODE-MAP "Zoom".
 
+#include <vector>
+#include <utility>
+#include <map>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -341,6 +346,70 @@ void RaiseAtlasLimits() {
   }
 }
 
+// Animation pictures loaded again and again (2026-12-16). Each frame the page update 0x1441cc0(page) goes through the
+// pictures asked for and not on the page. The places of pictures nobody shows now are in a list, oldest first, with
+// their names: a picture still there is taken back as it is, otherwise the oldest place is given to it and the picture
+// is unpacked and uploaded (0x1441f84). A texture is added (0x14412c4) only when no place is free at all. So a page
+// holds little more than what is shown at one moment, and every walking character's next step is loaded anew: 12 a
+// frame in a town with 275 characters, 8 percent of the frame, with 3 of 8 textures in use.
+// So a page that keeps loading gets another texture while it is under its own limit: kLoadsToGrow loads within
+// kGrowEvery frames, one texture at a time, and at most ARC_ATLAS_GROW_MB in all (default 96; 0 = off).
+// ARC_ATLAS_TRACE=1 logs the loads of every 200 frames and how many different pictures they were.
+// Only pages of small pictures (49 or 78 to a texture: characters and small decorations): a texture of 9 or fewer is
+// the same memory for little.
+constexpr int kGrowEvery = 60, kLoadsToGrow = 60, kSmallPictures = 40;
+struct PageLoads {
+  long window = 0;  // the frame the count started at
+  int loads = 0;
+  std::map<std::array<uint64_t, 3>, int> names;  // trace only
+};
+std::map<uint64_t, PageLoads> g_page_loads;
+bool g_atlas_trace = false;
+float g_grow_mb = 0, g_grown_mb = 0;
+
+int PageIndex(uint64_t page) {
+  const uint64_t mgr = Ptr(At(0x1ae0118));
+  for (int i = 0; i < 8; ++i)
+    if (Get<uint64_t>(mgr + 0x38 + 8 * i) == page) return i;
+  return -1;
+}
+
+void AtlasLoadHook(Hooked& h) {
+  PageLoads& p = g_page_loads[h.X(0)];
+  ++p.loads;
+  if (g_atlas_trace) {
+    const uint64_t name = h.X(1);
+    ++p.names[{Ref<uint64_t>(name), Ref<uint64_t>(name + 8), Ref<uint32_t>(name + 0x10)}];
+  }
+  h.Original();
+}
+
+void AtlasUpdateHook(Hooked& h) {
+  const uint64_t page = h.X(0);
+  h.Original();
+  const auto found = g_page_loads.find(page);
+  if (found == g_page_loads.end()) return;
+  PageLoads& p = found->second;
+  const long now = FrameNumber();
+  const int every = g_atlas_trace && g_grow_mb <= 0 ? 200 : kGrowEvery;
+  if (now - p.window < every) return;
+  const int used = Get<int32_t>(page + 0xae0), limit = Get<int32_t>(page + 0xae4);
+  const int wide = Get<int32_t>(page + 0xaf0), high = Get<int32_t>(page + 0xaf4);
+  if (g_atlas_trace)
+    Log("[atlas] frames %ld-%ld page %d: %d loads, %zu pictures; %d per texture of %dx%d, %d of %d textures\n", p.window,
+        now, PageIndex(page), p.loads, p.names.size(), Get<int32_t>(page + 0xad0), wide, high, used, limit);
+  const float mb = static_cast<float>(wide) * static_cast<float>(high) * 4.f / 1048576.f;
+  if (p.window && p.loads >= kLoadsToGrow && Get<int32_t>(page + 0xad0) >= kSmallPictures && used < limit && g_grown_mb + mb <= g_grow_mb) {
+    g_grown_mb += mb;
+    Call(0x14412c4, {page});
+    Log("[atlas] page %d: %d pictures loaded in %ld frames, a texture added: %d of %d (%.0f MB added so far)\n",
+        PageIndex(page), p.loads, now - p.window, Get<int32_t>(page + 0xae0), limit, g_grown_mb);
+  }
+  p.window = now;
+  p.loads = 0;
+  p.names.clear();
+}
+
 // Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
 // the whole building pops out"; "find a way to extend whatever the range is beyond the screen size"). A town
 // object's visibility update 0x1046cec (13 callers) hides it unless it is within the screen diagonal of the screen
@@ -370,6 +439,12 @@ void InstallCamera() {
   Hook(0x10544e4, WideCullHook);
   Hook(0x11dac8c, BuildingCullHook);
   Hook(0x143d298, AtlasPageHook);
+  g_atlas_trace = SettingIs("ARC_ATLAS_TRACE", '1');
+  g_grow_mb = SettingFloat("ARC_ATLAS_GROW_MB", 96.f);
+  if (g_atlas_trace || g_grow_mb > 0) {
+    Hook(0x1441f84, AtlasLoadHook);
+    Hook(0x1441cc0, AtlasUpdateHook);
+  }
 }
 
 // Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44

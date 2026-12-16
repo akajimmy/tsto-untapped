@@ -148,6 +148,7 @@ class Window {
   // `strlen` on the result. Release on the thread that holds it before taking
   // it on another.
   bool MakeCurrent(std::string* err);
+  bool IsCurrent() const;  // the GL context is current on the calling thread
   void ReleaseCurrent();
 
   int width() const { return width_; }

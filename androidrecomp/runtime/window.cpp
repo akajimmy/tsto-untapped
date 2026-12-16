@@ -440,6 +440,8 @@ bool Window::MakeCurrent(std::string* err) {
   return true;
 }
 
+bool Window::IsCurrent() const { return context_ && SDL_GL_GetCurrentContext() == context_; }
+
 void Window::ReleaseCurrent() {
   if (window_)
     SDL_GL_MakeCurrent(static_cast<SDL_Window*>(window_), nullptr);
@@ -1120,6 +1122,7 @@ bool Window::MakeCurrent(std::string* err) {
   if (err) *err = "built without SDL2";
   return false;
 }
+bool Window::IsCurrent() const { return false; }
 void Window::ReleaseCurrent() {}
 bool Window::PumpEvents() { return false; }
 bool Window::NextPointer(Pointer*) { return false; }

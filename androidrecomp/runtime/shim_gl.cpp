@@ -41,6 +41,59 @@
 
 namespace arc {
 
+#if defined(_WIN32)
+// Whether every byte of first..last can be read, found by reading one byte of each 4 KB page under a fault guard. Used
+// for the draws' client memory here and for every field the mods read (mods\game_pc.cpp).
+//
+// The reads must stay in a function of their own that is never inlined (2026-12-16): clang guards only the CALLS inside
+// a __try block. With the reads written in the block itself it left the guard out of the program, and the first
+// unreadable page ended the game (case weather-source). ShimCheckReadGuard tries it at every start.
+static __declspec(noinline) void TouchPages(uintptr_t first, uintptr_t last) {
+  for (uintptr_t at = first;;) {
+    (void)*reinterpret_cast<const volatile char*>(at);
+    if ((at >> 12) == (last >> 12)) return;
+    at = ((at >> 12) + 1) << 12;
+  }
+}
+static int TouchFilter(const EXCEPTION_POINTERS* e) {
+  const EXCEPTION_RECORD* r = e->ExceptionRecord;
+  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
+    return EXCEPTION_EXECUTE_HANDLER;
+  if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION) {  // put the guard back: the read used it up
+    void* at = reinterpret_cast<void*>(r->ExceptionInformation[1]);
+    MEMORY_BASIC_INFORMATION info;
+    DWORD old;
+    if (VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT)
+      VirtualProtect(at, 1, info.Protect | PAGE_GUARD, &old);
+    return EXCEPTION_EXECUTE_HANDLER;
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+__declspec(noinline) bool TouchReadable(uint64_t first, uint64_t last) {
+  if (first < 0x10000 || last >= 0x7fffffff0000ull || last < first) return false;
+  __try {
+    TouchPages(first, last);
+    return true;
+  } __except (TouchFilter(GetExceptionInformation())) {
+    return false;
+  }
+}
+// At every start, before anything relies on it: a readable page followed by one that is not, and one with a guard
+// that must still be there afterwards.
+void ShimCheckReadGuard() {
+  char* p = static_cast<char*>(VirtualAlloc(nullptr, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (!p) return;
+  DWORD old;
+  VirtualProtect(p + 0x1000, 0x1000, PAGE_NOACCESS, &old);
+  VirtualProtect(p + 0x2000, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);
+  const uint64_t a = reinterpret_cast<uint64_t>(p);
+  const bool good = TouchReadable(a, a + 0xfff) && !TouchReadable(a + 0x800, a + 0x1000) &&
+                    !TouchReadable(a + 0x2000, a + 0x2001) && !TouchReadable(a + 0x2000, a + 0x2001);
+  VirtualFree(p, 0, MEM_RELEASE);
+  fprintf(stderr, "[boot] guarded memory reads: %s\n", good ? "ok" : "WRONG ANSWER");
+}
+#endif
+
 #if defined(ARC_HAVE_SDL2)
 namespace {
 
@@ -877,32 +930,6 @@ bool MemoryReadableAsk(uintptr_t first, uintptr_t last) {
   }
   return true;
 }
-int TouchFilter(const EXCEPTION_POINTERS* e) {
-  const EXCEPTION_RECORD* r = e->ExceptionRecord;
-  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
-    return EXCEPTION_EXECUTE_HANDLER;
-  if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION) {  // put the guard back: the read used it up
-    void* at = reinterpret_cast<void*>(r->ExceptionInformation[1]);
-    MEMORY_BASIC_INFORMATION info;
-    DWORD old;
-    if (VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT)
-      VirtualProtect(at, 1, info.Protect | PAGE_GUARD, &old);
-    return EXCEPTION_EXECUTE_HANDLER;
-  }
-  return EXCEPTION_CONTINUE_SEARCH;
-}
-__declspec(noinline) bool MemoryReadableTouch(uintptr_t first, uintptr_t last) {
-  if (first < 0x10000 || last >= 0x7fffffff0000ull || last < first) return false;
-  __try {
-    for (uintptr_t at = first;;) {
-      (void)*reinterpret_cast<const volatile char*>(at);
-      if ((at >> 12) == (last >> 12)) return true;
-      at = ((at >> 12) + 1) << 12;
-    }
-  } __except (TouchFilter(GetExceptionInformation())) {
-    return false;
-  }
-}
 #endif
 bool MemoryReadable(uintptr_t first, uintptr_t last) {
 #if defined(_WIN32)
@@ -910,7 +937,7 @@ bool MemoryReadable(uintptr_t first, uintptr_t last) {
     const char* e = getenv("ARC_GL_CHECK_CLIENT");
     return e && strcmp(e, "query") == 0;
   }();
-  return ask ? MemoryReadableAsk(first, last) : MemoryReadableTouch(first, last);
+  return ask ? MemoryReadableAsk(first, last) : TouchReadable(first, last);
 #else
   (void)first;
   (void)last;

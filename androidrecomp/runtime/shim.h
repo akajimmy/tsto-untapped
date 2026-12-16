@@ -23,6 +23,11 @@
 
 namespace arc {
 
+#if defined(_WIN32)
+bool TouchReadable(uint64_t first, uint64_t last);  // every byte of first..last can be read (shim_gl.cpp)
+void ShimCheckReadGuard();                          // tries it on pages that cannot be read; once at start
+#endif
+
 // Host address for an imported symbol, or 0 if nothing here provides it.
 uint64_t ShimResolve(const char* name);
 

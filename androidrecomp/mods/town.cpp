@@ -400,13 +400,25 @@ void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas) {
 // menu 19, rebuilds the rows and shows it again, at the new size. The other states with this window: see g_panel_state.
 bool RequestBuildingPanelRefresh() {
   const uint64_t st = g_panel_state.load();
-  if (!st || FrameNumber() - g_panel_frame.load() > 3 || !Readable(st, 0x2d8)) return false;
-  const uint64_t vt = Ref<uint64_t>(st);
-  if (vt == At(0x19ed378)) Ref<uint8_t>(st + 0x2d5) = 1;
-  else if (vt == At(0x19f8088)) Ref<uint8_t>(st + 0x9c) = 1;
-  else if (vt == At(0x19f13f0)) Ref<uint8_t>(st + 0x438) = 1;
-  else if (vt == At(0x19f7168)) g_census_again = true;
-  else return false;
+  const long ago = FrameNumber() - g_panel_frame.load();
+  // Each kind by its own size (2026-12-16, case building-windows: the census, a smaller object, was asked for 0x2d8
+  // bytes like the building's, and now and then was refused).
+  const uint64_t vt = st && ago <= 3 && Readable(st, 8) ? Ref<uint64_t>(st) : 0;
+  const auto set = [&](uint64_t off) {
+    if (!Readable(st + off, 1)) return false;
+    Ref<uint8_t>(st + off) = 1;
+    return true;
+  };
+  bool done = false;
+  if (vt == At(0x19ed378)) done = set(0x2d5);
+  else if (vt == At(0x19f8088)) done = set(0x9c);
+  else if (vt == At(0x19f13f0)) done = set(0x438);
+  else if (vt == At(0x19f7168)) done = g_census_again = true;
+  if (!done) {
+    Log("[window] building panel: state %#llx, last update %ld frames ago, vtable +%#llx, 0x2d8 bytes readable %d\n",
+        static_cast<unsigned long long>(st), ago, static_cast<unsigned long long>(vt ? vt - At(0) : 0), st ? Readable(st, 0x2d8) : 0);
+    return false;
+  }
   return true;
 }
 

@@ -1213,17 +1213,21 @@ void ReportHwWatchCounts() {
 // offset (a vtable names the class: tools\vtnames.py). For "which object owns this buffer". Test runs only:
 // it takes the heap lock (see the ARC_HEAP_SUMMARY note about heap locks on the window thread).
 // Offsets of qwords in [b, b+n) that lie in [lo, hi], up to max; -1 if reading the block faulted.
-static int ScanBlock(uint64_t b, size_t n, uint64_t lo, uint64_t hi, size_t* out, int max) {
+// (The reads are in a function of their own: clang guards only the calls in a __try block; see TouchPages, shim_gl.cpp.)
+static __declspec(noinline) int ScanBlockReads(uint64_t b, size_t n, uint64_t lo, uint64_t hi, size_t* out, int max) {
   int got = 0;
+  for (size_t k = 0; k + 8 <= n && got < max; k += 8) {
+    const uint64_t v = *reinterpret_cast<const volatile uint64_t*>(b + k);
+    if (v >= lo && v <= hi) out[got++] = k;
+  }
+  return got;
+}
+static int ScanBlock(uint64_t b, size_t n, uint64_t lo, uint64_t hi, size_t* out, int max) {
   __try {
-    for (size_t k = 0; k + 8 <= n && got < max; k += 8) {
-      const uint64_t v = *reinterpret_cast<const volatile uint64_t*>(b + k);
-      if (v >= lo && v <= hi) out[got++] = k;
-    }
+    return ScanBlockReads(b, n, lo, hi, out, max);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
-  return got;
 }
 
 void ReportOwners(uint64_t lo, uint64_t hi, uint64_t image_base) {
@@ -1591,6 +1595,14 @@ struct EntryCall {
   arc::Window* window;
 };
 
+// The GL context stays on the guest thread (2026-12-16). It used to be handed over four times a frame: to the guest
+// thread for the game's frame and back to the main thread to present it. A phone draws and presents on one thread, and
+// each hand-over makes the driver finish its queue first. Now the frame is presented on the guest thread as well; only
+// a playing cutscene is still drawn on the main thread, where its decoder was made. ARC_GL_HANDOVER=1 is the old way.
+bool g_gl_on_guest = false;
+long long g_pump_us = 0, g_calls = 0, g_calls_us = 0;  // the same for window events and for calls into the game
+long long g_swap_us = 0;  // time in the buffer swap since the last [frame] line
+
 #if defined(_WIN32)
 DWORD WINAPI RunEntry(void* p) {
   EntryCall* e = static_cast<EntryCall*>(p);
@@ -1598,7 +1610,7 @@ DWORD WINAPI RunEntry(void* p) {
   // that is this one. Without it the engine's calls have no context to act on,
   // which fails quietly rather than loudly: glGetString(GL_EXTENSIONS) answers
   // null and the engine takes strlen of it.
-  if (e->window) {
+  if (e->window && !e->window->IsCurrent()) {
     std::string err;
     if (!e->window->MakeCurrent(&err))
       printf("  could not make the GL context current: %s\n", err.c_str());
@@ -1613,7 +1625,7 @@ DWORD WINAPI RunEntry(void* p) {
   // Hand the context back before this thread ends, or the next step cannot
   // take it: a context left current on a thread that no longer exists is not
   // available to claim elsewhere.
-  if (e->window) e->window->ReleaseCurrent();
+  if (e->window && !g_gl_on_guest) e->window->ReleaseCurrent();
   return 0;
 }
 #endif
@@ -2163,6 +2175,14 @@ int main(int argc, char** argv) {
   // One guest call on a thread of its own, which is where the big stack and
   // the GL context live. Arguments go in ctx.x before the call; the result
   // comes back the same way.
+#if defined(_WIN32)
+  struct Worker {
+    HANDLE go = nullptr, done = nullptr, thread = nullptr;
+    EntryCall* call = nullptr;
+    const std::function<void()>* job = nullptr;  // host work to do on the guest thread instead of a call
+  };
+  static Worker w;
+#endif
   auto call_guest = [&](uint64_t addr, EntryCall* call) {
     call->ctx = &ctx;
     call->target = addr;
@@ -2182,12 +2202,8 @@ int main(int argc, char** argv) {
     // a minute at 13 fps). A phone runs all of this on one GL thread; so does this now.
     // ARC_THREAD_PER_CALL=1 goes back to a thread per call.
     static const bool per_call = getenv("ARC_THREAD_PER_CALL") != nullptr;
-    struct Worker {
-      HANDLE go = nullptr, done = nullptr, thread = nullptr;
-      EntryCall* call = nullptr;
-    };
-    static Worker w;
     if (!per_call && !w.thread) {
+      g_gl_on_guest = want_window && !getenv("ARC_GL_HANDOVER");
       w.go = CreateEventA(nullptr, FALSE, FALSE, nullptr);
       w.done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
       w.thread = CreateThread(
@@ -2196,7 +2212,8 @@ int main(int argc, char** argv) {
             Worker* wk = static_cast<Worker*>(p);
             for (;;) {
               WaitForSingleObject(wk->go, INFINITE);
-              RunEntry(wk->call);
+              if (wk->job) (*wk->job)();
+              else RunEntry(wk->call);
               SetEvent(wk->done);
             }
           },
@@ -2205,8 +2222,11 @@ int main(int argc, char** argv) {
     }
     if (!per_call && w.thread) {
       w.call = call;
+      const auto t0 = std::chrono::steady_clock::now();
       SetEvent(w.go);
       WaitForGuestThread(w.done);
+      ++g_calls;
+      g_calls_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     } else {
       // 512 MB reserved. It is address space, not memory: only the pages the
       // guest actually touches are ever committed.
@@ -2220,6 +2240,17 @@ int main(int argc, char** argv) {
     }
 #else
     call->rc = CallGuarded(&ctx, addr, &call->code);
+#endif
+  };
+  // Host work that needs the GL context, done where the context is.
+  auto on_guest_thread = [&](const std::function<void()>& job) {
+#if defined(_WIN32)
+    w.job = &job;
+    SetEvent(w.go);
+    WaitForGuestThread(w.done);
+    w.job = nullptr;
+#else
+    job();
 #endif
   };
 
@@ -2599,6 +2630,9 @@ int main(int argc, char** argv) {
                      }
                      return c.rc == 0;
                    });
+#if defined(_WIN32)
+    arc::ShimCheckReadGuard();
+#endif
     mods::Install();
     auto hooks_checked = [&]() {
       const int bad = game::pc::HookErrors() + g_host_override_errors;
@@ -2678,7 +2712,13 @@ int main(int argc, char** argv) {
       }
     }
     StartStallWatch(&ctx);
-    while (alive && window.PumpEvents()) {
+    const auto pump_events = [&] {
+      const auto t0 = std::chrono::steady_clock::now();
+      const bool open = window.PumpEvents();
+      g_pump_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+      return open;
+    };
+    while (alive && pump_events()) {
       if (window.TakeResized()) {
         const auto t0 = std::chrono::steady_clock::now();
         fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
@@ -3734,6 +3774,10 @@ int main(int argc, char** argv) {
         DialogBox d;
         if (!on || !arc::ShimLoadCompleted() || error_state() || !dialog_box(&d, false)) return false;
         *menu = d.menu;
+        // A screen of these that opened after the dialog lies over it, and the click is its (2026-12-16, case portrait:
+        // the town picture's preview, 153, over a message: Save counted as outside the message and closed it).
+        for (const int over : {8, 9, 10, 11, 31, 34, 35, 66, 110, 152, 153, 154})
+          if (menu_since[over] > menu_since[d.menu]) return false;
         if (button_at(x, y, false) && last_hit_menu >= 0 && d.menus[last_hit_menu]) return false;
         constexpr float kEdge = 10;  // (a frame's corners are pictures beside the panels)
         return x < d.x0 - kEdge || x > d.x1 + kEdge || y < d.y0 - kEdge || y > d.y1 + kEdge;
@@ -4279,6 +4323,19 @@ int main(int argc, char** argv) {
         }
         // Up: the button's own release when the mouse is still over it, otherwise a cancel.
         const bool over = button_at(q.x, q.y, false) == b;
+        // A message (MessageAction, screen 12) takes the game's button handler back in every frame (0xee95bc) and keeps
+        // the one it took it from at +0x88. With another screen opened over it (the town picture's preview over
+        // "Sideshow Bob has been spotted", case portrait, 2026-12-16) that screen's first press answered the hidden
+        // message instead: Save did nothing until a second click. The press goes to the kept handler; the message
+        // takes over again in its next update. Handler is the message's object + 0x30.
+        if (over && last_hit_menu > 12 && menu_since[12] && menu_since[last_hit_menu] > menu_since[12]) {
+          const uint64_t handler = ui_rd8(B + 0x1afa340);
+          const uint64_t kept = handler && ui_rd8(handler) == B + 0x1a14c78 ? ui_rd8(handler + 0x58) : 0;
+          if (kept && ui_rd8(kept) > B && ui_rd8(kept) < B + 0x1b10000) {
+            memcpy(reinterpret_cast<void*>(B + 0x1afa340), &kept, 8);
+            fprintf(stderr, "[mouseui] screen %d lies over a message: the press goes to the screen\n", last_hit_menu);
+          }
+        }
         if (over) ui_guest(B + 0x13ff570, {b});
         else if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
         fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s\n", frames, q.x, q.y, over ? "button released (click)" : "cancelled");
@@ -5024,6 +5081,28 @@ int main(int argc, char** argv) {
                                                               reinterpret_cast<uint64_t>(vext.c_str()), 0, 0,
                                                               static_cast<uint64_t>(flags)});
             fprintf(stderr, "[script] playvideo %s flags %d: %s\n", vpath.c_str(), flags, ok ? "started" : "FAILED");
+            if (!ok) alive = false;
+            return true;
+          }
+          // runscript=PACKAGE:NAME (tests, 2026-12-16): run one of the game's scripts, as the town picture's preview runs
+          // its tip (0x9a9da4..0x9a9f24): a script reference (0x106dce4) set from the text (0x106e0d0), an empty
+          // argument list (0xf76960), ScriptManager_Run 0xf78110, then both taken down again.
+          if (a.rfind("runscript=", 0) == 0) {
+            static std::string name;
+            name = a.substr(10);
+            alignas(16) static uint8_t ref[0x100];
+            alignas(16) static uint64_t text[3], args[3];
+            memset(ref, 0, sizeof ref);
+            memset(args, 0, sizeof args);
+            text[0] = reinterpret_cast<uint64_t>(name.c_str());  // the game's string: text, its end, the end of its room
+            text[1] = text[0] + name.size();
+            text[2] = text[1] + 1;
+            const uint64_t B = ctx.image_base, r = reinterpret_cast<uint64_t>(ref), l = reinterpret_cast<uint64_t>(args);
+            const uint64_t scripts = ui_rd8(B + 0x1adf7e8);
+            const bool ok = scripts && guest(B + 0x106dce4, {r}) && guest(B + 0x106e0d0, {r, reinterpret_cast<uint64_t>(text)}) &&
+                            guest(B + 0xf76960, {l, 0}) && guest(B + 0xf78110, {scripts, r, 0, l, 0, 1, 0, 0}) &&
+                            guest(B + 0xf77088, {l}) && (!args[0] || guest(B + 0x19bdd50, {args[0]})) && guest(B + 0x106dd48, {r});
+            fprintf(stderr, "[script] runscript %s: %s\n", name.c_str(), ok ? "run" : "FAILED");
             if (!ok) alive = false;
             return true;
           }
@@ -6454,6 +6533,7 @@ int main(int argc, char** argv) {
       if (census) arc_census_clear();
       const auto render_t0 = std::chrono::steady_clock::now();
       alive = call(render, {});
+      const auto render_t1 = std::chrono::steady_clock::now();
       {
         const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                               std::chrono::steady_clock::now() - render_t0)
@@ -6473,7 +6553,9 @@ int main(int argc, char** argv) {
       // The guest thread gives the context up when it returns, so the present
       // -- and a capture, which is a GL call like any other -- has to take it.
       std::string err;
-      if (!window.MakeCurrent(&err)) {
+      const bool present_there = g_gl_on_guest && !video_on;
+      if (g_gl_on_guest && video_on) on_guest_thread([&] { window.ReleaseCurrent(); });
+      if (!present_there && !window.MakeCurrent(&err)) {
         // Silently skipping the present here is how a frame that rendered
         // perfectly still reaches nobody.
         static bool said = false;
@@ -6564,6 +6646,7 @@ int main(int argc, char** argv) {
             }
           }
         }
+        const auto present_frame = [&] {
         // With a render scale, the game's frame is in the port's own target: copied down to the window first.
         arc::ShimGlTargetResolve(window.width(), window.height());
         // The playing cutscene over the game's frame (see video_end above), before any screenshot of the frame.
@@ -6607,7 +6690,10 @@ int main(int argc, char** argv) {
                   window.height());
           pending_shot.clear();
         }
+        const auto swap_t0 = std::chrono::steady_clock::now();
         window.Present();
+        g_swap_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - swap_t0)
+                         .count();
         arc::ShimGlTargetNext(window.width(), window.height(), video_on);
 #if defined(_WIN32)
         // ARC_GL_FINISH=1 (local, 2026-11-30): glFinish after each present, to test whether the driver's 1 GB
@@ -6619,7 +6705,46 @@ int main(int argc, char** argv) {
           if (fin && gl_finish) gl_finish();
         }
 #endif
-        window.ReleaseCurrent();
+        };
+        if (present_there) {
+          on_guest_thread(present_frame);
+        } else {
+          present_frame();
+          window.ReleaseCurrent();
+        }
+        // ARC_MIN_FRAME_MS=n (test runs only, set by regress.ps1; 2026-12-16): a frame takes at least this long. The
+        // test scripts act at frame numbers while the game's own events (rewards landing, the autosave, a video) take
+        // real time, so every gain in speed broke tests that had nothing wrong.
+        {
+          static const int min_ms = [] { const char* e = getenv("ARC_MIN_FRAME_MS"); return e ? atoi(e) : 0; }();
+          if (min_ms > 0) {
+            static auto next = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            if (now < next) std::this_thread::sleep_until(next);
+            next = std::chrono::steady_clock::now() + std::chrono::milliseconds(min_ms);
+          }
+        }
+        // ARC_FRAME_TIMES=1: where a frame's time goes, averaged over 200 frames: the game's call, the buffer swap
+        // within the present, the present with its hand-overs, and the rest (events, input, scripts).
+        {
+          static const bool times = getenv("ARC_FRAME_TIMES") != nullptr;
+          static auto last = std::chrono::steady_clock::now();
+          static long long call_us = 0, present_us = 0;
+          const auto us = [](auto d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+          call_us += us(render_t1 - render_t0);
+          present_us += us(std::chrono::steady_clock::now() - render_t1);
+          if (frames % 200 == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            const double all = us(now - last) / 200e3, c = call_us / 200e3, p = present_us / 200e3;
+            if (times)
+              fprintf(stderr, "[frame] to %ld: %.2f ms a frame: game %.2f, present %.2f (swap %.2f), rest %.2f (window events %.2f, "
+                              "%.1f other calls into the game %.2f)\n",
+                      frames, all, c, p, g_swap_us / 200e3, all - c - p, g_pump_us / 200e3,
+                      g_calls / 200.0 - 1, g_calls_us / 200e3 - c);
+            last = now;
+            call_us = present_us = g_swap_us = g_pump_us = g_calls = g_calls_us = 0;
+          }
+        }
       }
       if (frame_limit && frames >= frame_limit) break;
       if (g_quit_requested) {
@@ -6674,8 +6799,7 @@ int main(int argc, char** argv) {
              std::chrono::steady_clock::now() - t0 < std::chrono::seconds(flush_s)) {
         alive = call(render, {});
         std::string err;
-        window.MakeCurrent(&err);
-        window.ReleaseCurrent();
+        if (!g_gl_on_guest && window.MakeCurrent(&err)) window.ReleaseCurrent();
       }
       const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
       if (arc::ShimSavesDone() > before)
@@ -6702,8 +6826,7 @@ int main(int argc, char** argv) {
           }
           alive = call(render, {});
           std::string err;
-          window.MakeCurrent(&err);
-          window.ReleaseCurrent();
+          if (!g_gl_on_guest && window.MakeCurrent(&err)) window.ReleaseCurrent();
         }
         const double ut = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();
         fprintf(stderr, "[save] exit: upload %s after %.1f s (sent %lld bytes, received %lld since the save began)\n",

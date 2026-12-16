@@ -55,3 +55,4 @@
 0x11e9c98  # BuildingInstance hide (1 direct call, from 0xeed5ac): mods\town.cpp BuildingHideHook, the sprite guard
 0x11e9d0c  # BuildingInstance show (1 direct call, from 0xeed4d0): mods\town.cpp BuildingShowProbeHook (ARC_SPRITE_PROBE=1)
 0xc26710   # menu 19 makes one row (mods\joblist.cpp MakeRowHook: jobs that cannot be started, left out)
+0x1145008  # the order objects are drawn in (1 direct call, from 0x1144ea4): mods\drawsort_src.cpp SortHook, check mode and times only

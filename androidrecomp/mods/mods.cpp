@@ -76,6 +76,7 @@ void Install() {
   detail::InstallTitle();
   detail::InstallDownload();
   detail::InstallTap();
+  detail::InstallDrawSort();
 }
 
 bool Frame(const FrameIn& in, FrameOut* out) {

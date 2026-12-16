@@ -249,6 +249,7 @@ void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_
 void PortPictures();  // pictures.cpp: makes sure the game knows the port's own pictures (ARC_PORT_PICTURES)
 void InstallDownload();  // download.cpp: the dialog for content downloads of 100 MB or more (ARC_LARGE_DOWNLOAD)
 void InstallTap();    // tap.cpp: a click on a building's own ground goes to it (ARC_TAP_FOOTPRINT=0 turns it off)
+void InstallDrawSort();  // drawsort_src.cpp: placing the objects in the draw order (ARC_SRC_SORT)
 
 bool TownShowing(uint64_t mgr);                                         // town.cpp
 void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas);   // town.cpp

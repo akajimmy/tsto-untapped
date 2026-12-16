@@ -101,6 +101,9 @@ constexpr Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"},
 constexpr Choice kStoreLayouts[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
 // New Job List (Nick, 2026-12-16: "behind an option like we did with shop"): the same words, used from the next list on.
 constexpr Choice kJobLists[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
+// Job Lists by the Idle Button (Nick, 2026-12-16: "three modes: never, always, only when using the idle
+// button"). The ini words no and yes are the first version's toggle, so an older settings.ini still reads right.
+constexpr Choice kIdleModes[] = {{"no", "", L"Never"}, {"yes", "1", L"Always"}, {"button", "button", L"Only from the idle button"}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -180,9 +183,9 @@ constexpr Item kItems[] = {
      kNow, true, -1, nullptr, 0, 0},
     // Gameplay
     {L"LISTS", false, kToggle, "JobList", "ARC_JOB_LIST", L"New Job List",
-     L"Compact, click anywhere on a job, sort by time or cash per hour", kNow, false, -1, kJobLists, 2, 0},
-    {L"LISTS", false, kToggle, "JobListAtIdle", "ARC_JOB_LIST_CORNER", L"Open Job Lists Beside the Idle Button",
-     L"Always in the same place, for giving out one job after another", kNow, false, -1, nullptr, 0, 0},
+     L"Compact, sortable lists for jobs, buildings and the Town Census", kNow, false, -1, kJobLists, 2, 0},
+    {L"LISTS", false, kChoice, "JobListAtIdle", "ARC_JOB_LIST_CORNER", L"Job Lists by the Idle Button",
+     L"In one place, for giving out one job after another", kNow, false, -1, kIdleModes, 3, 0},
     {L"LISTS", true, kToggle, "JobListTop", "ARC_JOBLIST_TOP", L"Always Start at Top of Job Lists", nullptr, kNow,
      true, -1, nullptr, 0, 0},
     {L"DROPS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
@@ -207,6 +210,7 @@ bool IsFont(int i) { return kItems[i].choices == kFonts; }
 bool IsIcons(int i) { return kItems[i].choices == kIcons; }
 bool IsScale(int i) { return kItems[i].choices == kScales; }
 bool IsSpeed(int i) { return kItems[i].choices == kSpeeds; }
+bool IsIdle(int i) { return kItems[i].choices == kIdleModes; }
 
 int g_value[kCount];
 float g_zoom[2] = {0.3f, 1.5f};  // the custom limits: furthest out, closest in
@@ -274,7 +278,7 @@ void Load() {
       if (IniValue(lines, it.key, &v)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (_stricmp(v.c_str(), it.choices[c].ini) == 0) idx = c;
-      } else if ((IsFont(i) || IsIcons(i) || IsScale(i) || IsSpeed(i)) && getenv(it.env)) {
+      } else if ((IsFont(i) || IsIcons(i) || IsScale(i) || IsSpeed(i) || IsIdle(i)) && getenv(it.env)) {
         for (int c = 0; c < it.nchoices; ++c)
           if (*it.choices[c].env && _stricmp(getenv(it.env), it.choices[c].env) == 0) idx = c;
       } else if (IsZoom(i) && (getenv("ARC_ZOOM_MIN") || getenv("ARC_ZOOM_MAX"))) {

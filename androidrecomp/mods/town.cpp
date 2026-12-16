@@ -187,10 +187,28 @@ void SpriteDrawHook(Hooked& h) {
 
 // GameState_BuildingSelected (vtable 0x19ed378) as last seen by its update (method 7, 0x805a04, called through the
 // vtable): the resize code sets its refresh byte (+0x2d5) when the building panel is up (2026-12-01).
-std::atomic<uint64_t> g_building_state{0};
-void BuildingStateUpdateHook(Hooked& h) {
-  g_building_state.store(h.X(0));
+// 2026-12-16: menu 19 is also the window of three other states, and the dump's broke on a resize (the game's own too,
+// run g15): GameState_SpecialEventJobList (the dump and depots; update 0x904ad4, its byte +0x9c), GameState_JobList
+// (buildings with their own list of jobs; update 0x85ead4, its byte +0x438) and GameState_Census (update 0x8e09ec,
+// empty: no byte of its own, so the window is hidden and shown again as its entry 0x8e012c does). The state that is open
+// is the one whose update ran last.
+std::atomic<uint64_t> g_panel_state{0};
+std::atomic<long> g_panel_frame{-100};
+std::atomic<bool> g_census_again{false};
+void PanelStateUpdateHook(Hooked& h) {
+  g_panel_state.store(h.X(0));
+  g_panel_frame.store(FrameNumber());
   h.Original();
+}
+void CensusUpdateHook(Hooked& h) {
+  const uint64_t state = h.X(0);
+  PanelStateUpdateHook(h);
+  if (!g_census_again.exchange(false)) return;
+  const uint64_t mgr = Ref<uint64_t>(At(0x1ae0128));
+  Call(0x1294380, Regs{mgr, 0x13});
+  Call(0xc28c84, Regs{Call(0x1293234, Regs{mgr, 0x13, 1}).x0, 0});
+  Call(0x1292e70, Regs{mgr, 0x13, state + 0x28, 0, 0, 0});
+  Call(0x129467c, Regs{state + 0x30});
 }
 
 // WholeLandSession (singleton class 11BGSingletonI16WholeLandSessionE; method 5 0xdd66d0 is its per-frame update,
@@ -310,7 +328,10 @@ namespace detail {
 
 void InstallTown() {
   Hook(0x724abc, WarningSoundHook);
-  Hook(0x805a04, BuildingStateUpdateHook);
+  Hook(0x805a04, PanelStateUpdateHook);
+  Hook(0x904ad4, PanelStateUpdateHook);
+  Hook(0x85ead4, PanelStateUpdateHook);
+  Hook(0x8e09ec, CensusUpdateHook);
   Hook(0xdd66d0, LandSessionUpdateHook);
   Hook(0x891a10, CharacterPanelHook);
   g_probe = SettingIs("ARC_SPRITE_PROBE", '1');
@@ -370,13 +391,16 @@ void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas) {
 // The building panel (menu 19) after a resize (2026-12-01; run rz4): hiding and re-showing it from outside crashed
 // the next frame. The game's own refresh: when GameState_BuildingSelected's byte +0x2d5 is set, its update (method
 // 7, 0x805a04) closes any popup (0xbc31a0) and calls the panel builder 0x801f30(state, mode +0x2b4), which hides
-// menu 19, rebuilds the rows and shows it again, at the new size.
+// menu 19, rebuilds the rows and shows it again, at the new size. The other states with this window: see g_panel_state.
 bool RequestBuildingPanelRefresh() {
-  const uint64_t st = g_building_state.load();
-  uint64_t svt = 0;
-  if (st && Readable(st, 0x2d8)) svt = Ref<uint64_t>(st);
-  if (svt != At(0x19ed378)) return false;
-  Ref<uint8_t>(st + 0x2d5) = 1;
+  const uint64_t st = g_panel_state.load();
+  if (!st || FrameNumber() - g_panel_frame.load() > 3 || !Readable(st, 0x2d8)) return false;
+  const uint64_t vt = Ref<uint64_t>(st);
+  if (vt == At(0x19ed378)) Ref<uint8_t>(st + 0x2d5) = 1;
+  else if (vt == At(0x19f8088)) Ref<uint8_t>(st + 0x9c) = 1;
+  else if (vt == At(0x19f13f0)) Ref<uint8_t>(st + 0x438) = 1;
+  else if (vt == At(0x19f7168)) g_census_again = true;
+  else return false;
   return true;
 }
 

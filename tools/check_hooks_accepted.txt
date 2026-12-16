@@ -6,3 +6,7 @@
 0x978d3c   # Old store, options press: the one direct call is its thunk 0x979198 (x0 - 0x30, then a jump), which has the same hook (OptionsPressHook)
 0x979360   # Old store, options text: the one direct call is its thunk 0x9794ac (a jump), which has the same hook (OptionsTextHook)
 0x89485c   # Character job list, button press: the one direct call is the state's second interface 0x8956b8 (x0 - 0x28, then a jump), which has its own hook (PressSecondHook) running the same source
+0x8e0a10   # Town census, button press: the one direct call is the second interface 0x8e0c20 (x0 - 0x30, then a jump), which has the same hook (CensusPressHook)
+0x125a3e4  # HUD button press: the one direct call is a second-interface copy 0x125adf0 (a jump); presses of the idle button arrive at 0x125a3e4 itself (runs im4 to im8, case job-list-idle-button)
+0x85ee54   # Building with its own jobs, button press: the one direct call is the second interface 0x85f6a0 (x0 - 0x290, then a jump), which has the same hook (WindowPressHook)
+0x904b70   # Dump and depots, button press: the one direct call is the second interface 0x905014 (x0 - 0x28, then a jump), which has the same hook (WindowPressHook)

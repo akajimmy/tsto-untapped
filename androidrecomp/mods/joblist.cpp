@@ -8,7 +8,8 @@
 //
 //   ARC_JOB_LIST_CORNER=1 (JobListAtIdle = yes): the job list, this one or the game's own, opens just right of the idle
 //   citizens button, so one after another can be given a job without following the list around the screen (Nick,
-//   2026-12-16).
+//   2026-12-16). ARC_JOB_LIST_CORNER=button (JobListAtIdle = button): only when that button opened it; a citizen clicked
+//   in town, or a quest's Do it, still opens the list where the game puts it (Nick, 2026-12-16).
 //
 // The panel stays the game's: GameState_CharacterSelected (vtable 0x19f3388) gathers the jobs, its data provider
 // (0x19f3598) gives every word and picture, menu 19's scrolling list holds the rows and the game's own press ids start
@@ -22,7 +23,9 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "game.h"
@@ -53,7 +56,7 @@ constexpr uint64_t kMenuContentH = 0x4d0, kMenuStripShrink = 0x4e8, kMenuStripCl
 // The scrolling list.
 constexpr uint64_t kListVisibleW = 0x100, kListVisibleH = 0x104, kListScrollY = 0x11c;
 
-constexpr int32_t kIdStart = 0x662c, kIdBuy = 0x6243, kIdClose = 0x7e5, kIdSort = 0x7f10;
+constexpr int32_t kIdStart = 0x662c, kIdBuy = 0x6243, kIdClose = 0x7e5, kIdSort = 0x7f10, kIdHide = 0x7f11;
 
 // Colours (RGBA).
 constexpr uint32_t kBack = 0x16181cf0, kLine = 0x33373eff, kHeadLine = 0x777777ff, kButton = 0x33373eff,
@@ -90,6 +93,11 @@ void Hide(uint64_t e) {
   Ref<uint8_t>(e + 0xcd) = 0;
   Call(kSetShown, Regs{e, 0});
 }
+void Show(uint64_t e) {
+  if (!e) return;
+  Ref<uint8_t>(e + 0xcd) = 1;
+  Call(kSetShown, Regs{e, 1});
+}
 // A rectangle's own width and height (0x1404270, 0x1404250).
 void RectWidth(uint64_t e, int w) { Call(0x1404270, Regs{e, static_cast<uint32_t>(w)}); }
 void RectHeight(uint64_t e, int h) { Call(0x1404250, Regs{e, static_cast<uint32_t>(h)}); }
@@ -114,6 +122,7 @@ struct TempString {
 struct Row {
   uint64_t touch = 0;  // 0 for a locked row
   float y = 0;
+  float x = 0, w = 0, h = 0;  // 0 wide: the whole row
 };
 struct Pending {  // a picture whose file is not loaded yet: fitted when it is
   uint64_t e = 0;
@@ -122,9 +131,12 @@ struct Pending {  // a picture whose file is not loaded yet: fitted when it is
 };
 struct Panel {
   bool on = false;  // the menu's present build is this list
+  bool own_rows = false;  // ... and some of its rows are the game's own
+  bool general = false;  // ... a window of any other rows (kKinds), not a character's jobs
   uint64_t menu = 0, root = 0, arg = 0, provider = 0, character = 0, info = 0;
   float k = 1.0f;   // the window against 2560x1440, for the sizes
   int width = 0, rows = 0, locked = 0, go_to = -1;
+  int cannot = 0, hidden = 0;  // rows that cannot be started, and how many of them are left out
   float list_y = 0;  // the list's place in the frame
   uint64_t list = 0, foot = 0, foot_in = 0;
   // The back's pieces that follow the list's height (the costume strip opens and closes).
@@ -193,11 +205,14 @@ struct Words {
 // from its place down whatever its scale; a line's box in the mockup starts 0.21 of the size above the capitals.
 constexpr float kLineHeight = 0.93f, kCapsDown = 0.21f;
 constexpr char kProbe[] = "Hxg";
+// The character window's font method: a building's window answers the same two elements with one bold font. For a row of
+// this type it reads nothing of its provider.
+constexpr uint64_t kRowFonts = 0x89602c;
 Words Text(uint64_t parent, std::string words, bool bold, float units, uint32_t colour, float x, float y, float most,
            bool right = false) {
   Words out;
   if (words.empty()) return out;
-  const uint64_t e = detail::StorePlainText(g_p.menu, bold ? 0x24 : 0x25, 0x1f, 0, kProbe, 2000.0f, 4);
+  const uint64_t e = detail::StorePlainText(g_p.menu, bold ? 0x24 : 0x25, 0x1f, 0, kProbe, 2000.0f, 4, kRowFonts);
   if (!e) return out;
   AddChild(parent, e);
   const float line = detail::WordsHeight(e);
@@ -259,9 +274,13 @@ bool FitPicture(const Pending& p) {
   SetPosition(p.e, std::round(p.centred ? p.x + (p.w - w * s) * 0.5f : p.x), std::round(p.middle - h * s * 0.5f));
   return true;
 }
-float Picture(uint64_t parent, int index, int instance, float x, float middle, float h) {
-  const uint64_t e = Call(0x127eddc, Regs{g_p.menu, static_cast<uint64_t>(index), 0x1f, static_cast<uint64_t>(instance), 0, 0}).x0;
-  if (!e) return 0.0f;
+float PlacePicture(uint64_t parent, uint64_t e, float x, float middle, float h);
+float Picture(uint64_t parent, int index, int instance, float x, float middle, float h, int page = 0x1f) {
+  const uint64_t e = Call(0x127eddc, Regs{g_p.menu, static_cast<uint64_t>(index), static_cast<uint64_t>(page),
+                                          static_cast<uint64_t>(instance), 0, 0}).x0;
+  return e ? PlacePicture(parent, e, x, middle, h) : 0.0f;
+}
+float PlacePicture(uint64_t parent, uint64_t e, float x, float middle, float h) {
   AddChild(parent, e);
   const Pending p{e, x, middle, 1.6f * h, h, false};
   if (FitPicture(p)) {
@@ -283,6 +302,14 @@ int Sort() {
   for (int i = 1; v && i < 3; ++i)
     if (!std::strcmp(v, kSortKeys[i])) return i;
   return 0;
+}
+// What a press does, with an arrow after it, up to x = right. The arrow is a picture: the Simpsons font has no such
+// character and drew a box (Nick, 2026-12-16). Returns how wide it all is.
+float Act(uint64_t parent, const std::string& words, uint32_t colour, float right, float y) {
+  if (words.empty()) return 0.0f;
+  const float a = P(8);
+  Art(parent, "mod_job_arrow.rgb", colour, right - a, y + P(3.2f), a, 32.0f);
+  return Text(parent, words, false, 11, colour, right - a - P(1), y, 0, true).w + a + P(1);
 }
 int64_t JobSeconds(uint64_t job) { return std::llround(Call(0xec5bbc, Regs{job}).s0); }
 // The cash one run of the job pays, as the row shows it (0x82d768: the job's reward 0xec24f4 with what changes it added
@@ -315,9 +342,38 @@ std::string Number(int64_t n) {
 // The provider's fill 0x892944(provider, character, jobs, costumes, first locked, first "Go to" or -1, job to show): the
 // jobs are put in the chosen order before anything uses it, within the game's three groups (can be started, needs
 // something first, locked), because the row numbers of the last two are what the game tells them apart by.
+// The switch for jobs that cannot be started now, whatever the reason (Nick, 2026-12-16: "does not distinguish between
+// character busy, building not owned, etc"). They are the last two groups, so the state's own list is cut short: the
+// rows, their numbers and the state's later passes over them all follow from it. All stay when nothing can be started,
+// or when a quest asked for one of them.
+bool HideCannot() {
+  const char* v = Setting("ARC_JOB_LIST_CANNOT");
+  return v && !std::strcmp(v, "hide");
+}
+int g_cannot = 0, g_hidden = 0;  // of the list filled last
 void ProviderFillHook(Hooked& h) {
   const int sort = Sort();
   const uint64_t character = h.X(1), jobs = h.X(2);
+  g_cannot = g_hidden = 0;
+  if (SettingOn("ARC_JOB_LIST") && character && jobs) {
+    const uint64_t begin = Ref<uint64_t>(jobs), end = Ref<uint64_t>(jobs + 8), asked = h.X(6);
+    const int64_t n = static_cast<int64_t>(end - begin) / 8;
+    const int64_t locked = static_cast<int32_t>(h.X(4)), go_to = static_cast<int32_t>(h.X(5));
+    const int64_t can = go_to >= 0 ? go_to : locked;
+    if (n > 0 && n < 2000 && can >= 0 && can <= locked && locked <= n) {
+      g_cannot = static_cast<int>(n - can);
+      const uint64_t* const v = reinterpret_cast<const uint64_t*>(begin);
+      const bool wanted = asked && std::any_of(v + can, v + n, [&](uint64_t job) {
+        return job && Ref<int32_t>(job + 0x48) == Ref<int32_t>(asked + 0x48);
+      });
+      if (HideCannot() && can > 0 && can < n && !wanted) {
+        g_hidden = g_cannot;
+        Ref<uint64_t>(jobs + 8) = begin + 8 * can;
+        h.SetX(4, static_cast<uint64_t>(can));
+        h.SetX(5, 0xffffffffull);
+      }
+    }
+  }
   if (sort && SettingOn("ARC_JOB_LIST") && character && jobs) {
     const uint64_t begin = Ref<uint64_t>(jobs), end = Ref<uint64_t>(jobs + 8), info = Ref<uint64_t>(character + 0x1b0);
     const int64_t n = static_cast<int64_t>(end - begin) / 8;
@@ -357,15 +413,45 @@ uint64_t JobProvider(uint64_t menu) {
 }
 int Count(uint64_t menu, int component) { return Ref<int32_t>(menu + kMenuCounts + 8 * component); }
 
+// ARC_JOB_LIST_LOG=1: which row types (components) a window of menu 19 is made of, and whose words it shows.
+void LogRowTypes(uint64_t menu) {
+  std::string what;
+  for (int c = 0; c <= 0x31; ++c) {
+    char b[32];
+    const int n = Count(menu, c);
+    if (n > 0 && n < 100000) snprintf(b, sizeof b, " %#x:%d", c, n), what += b;
+  }
+  const uint64_t w = Ptr(menu + 0x28), vt = w ? Ptr(w) : 0, p = vt == At(kWrapperVt) ? Ptr(w + 8) : w;
+  Log("[menu19] provider vtable %#llx, rows%s\n", static_cast<unsigned long long>(p ? Ptr(p) - At(0) : 0), what.c_str());
+}
+
+int GeneralRows(uint64_t menu);
+uint64_t AnyProvider(uint64_t menu);
+void ForgetGeneral();
+void HideRows(uint64_t menu);
+
 // The panel's size routine 0xc253b8: how many bytes of elements the build may take. The own frame's and rows' are added.
 void PanelSizeHook(Hooked& h) {
   const uint64_t menu = h.X(0);
   h.Original();
+  if (g_log) LogRowTypes(menu);
   g_p = Panel();
+  ForgetGeneral();
   if (!SettingOn("ARC_JOB_LIST")) return;
   const uint64_t provider = JobProvider(menu);
-  if (!provider) return;
+  if (!provider) {
+    const int rows = GeneralRows(menu);
+    if (!rows || !AnyProvider(menu)) return;
+    g_p.on = g_p.general = true;
+    g_p.menu = menu, g_p.provider = AnyProvider(menu), g_p.rows = rows;
+    HideRows(menu);
+    if (Ptr(g_p.provider) == At(kProviderVt)) g_p.character = Ref<uint64_t>(g_p.provider + kProvCharacter);  // (an event's list)
+    Ref<int64_t>(menu + 8) += 0x8000 + 0x3800ll * rows;
+    detail::PortPictures();
+    return;
+  }
   g_p.on = true;
+  g_p.cannot = g_cannot, g_p.hidden = g_hidden;
   g_p.menu = menu, g_p.provider = provider;
   g_p.character = Ref<uint64_t>(provider + kProvCharacter);
   g_p.info = Ref<uint64_t>(g_p.character + 0x1b0);
@@ -378,10 +464,64 @@ void PanelSizeHook(Hooked& h) {
 float RowHeight() { return P(38.0f); }
 constexpr float kPad = 12.0f;
 
+constexpr uint32_t kSpend = 0x7a2352ff;  // under the mouse, a row whose press spends donuts
+constexpr uint32_t kPink = 0xd6338aff, kBlue = 0x0a78ccff, kIdle = 0x7ed957ff;
+float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon = nullptr);
+
+// The game's words for one of its text keys, in the player's language.
+std::string GameWords(const char* key, const char* otherwise) {
+  const uint64_t p = Call(0xe24a7c, Regs{Addr(key), 0}).x0;
+  const char* const s = reinterpret_cast<const char*>(p);
+  return p && Readable(p, 1) && *s && std::strcmp(s, key) ? s : otherwise;
+}
+// What is missing for a "Go to" job (0x11cb7b0: a building or a character that can be had) is either for sale or in
+// the inventory already; the press handler 0x895180 asks the same question and opens the one or the other.
+bool InInventory(uint64_t job) {
+  const uint64_t missing = job ? Call(0x11cb7b0, Regs{g_p.character, job}).x0 : 0;
+  const uint64_t inventory = Ref<uint64_t>(At(0x1ae10e8));
+  if (!missing || !inventory) return false;
+  const bool building = static_cast<int32_t>(Method(missing, 0x48, Regs{missing}).x0) == 1;
+  const int32_t n = static_cast<int32_t>(building ? Call(0xfba1c8, Regs{inventory, missing + 0x68}).x0
+                                                  : Call(0xfba824, Regs{inventory, missing}).x0);
+  return n > 0;
+}
+// The button of a row that needs something the player can get (Nick, 2026-12-16: "Store", in the pink of "Get Now").
+float StoreTab(uint64_t parent, bool inventory, float h) {
+  std::string words = inventory ? GameWords("UI_Inventory", "Inventory") : GameWords("UI_Store", "Store");
+  if (words == "The Store") words = "Store";  // (the game's English; its other languages have the bare word or their own)
+  return Tab(parent, words, inventory ? kBlue : kPink, static_cast<float>(g_p.width), h);
+}
+// Who a job waits for, when all it needs is a character who is in town but busy: the job's partners for this character
+// (0xec35ec: entries with the partner's definition at +0x10), one of them at work, and the game names that one as what
+// the job requires. Empty otherwise.
+std::string WaitsFor(uint64_t job, const std::string& required) {
+  const uint64_t list = job && !required.empty() ? Call(0xec35ec, Regs{job, g_p.info}).x0 : 0;
+  uint64_t b = 0, e = 0;
+  if (!list || !Read(list, &b) || !Read(list + 8, &e) || !b || e < b || e - b > 8 * 100) return std::string();
+  const uint64_t town = Call(0x105d988, Regs{}).x0;
+  for (; town && b < e; b += 8) {
+    const uint64_t entry = Ref<uint64_t>(b), who = entry ? Ref<uint64_t>(entry + 0x10) : 0;
+    if (!who) continue;
+    const uint64_t citizen = Call(0x113dbe8, Regs{town, static_cast<uint64_t>(Ref<uint32_t>(who + 0x48))}).x0;
+    if (!citizen || !Ref<uint64_t>(citizen + 0x1d0)) continue;
+    const char* const n = reinterpret_cast<const char*>(Method(who, 0x28, Regs{who}).x0);
+    if (n && Readable(Addr(n), 1) && required == n) return required;
+  }
+  return std::string();
+}
+
 // One row's words and pictures. held: the copy that shows under the mouse, white on blue.
 void RowContents(uint64_t parent, int row, int instance, bool locked, bool held) {
   const float w = static_cast<float>(g_p.width), h = RowHeight(), right = w - P(kPad);
   if (held) Rect(parent, kHover, 0, 0, w, h);
+  const std::string waits = locked ? WaitsFor(JobAt(g_p.provider, row), Say(9, 9, instance)) : std::string();
+  if (!waits.empty()) {  // nothing to unlock and nothing to press: somebody has to finish first
+    if (g_log) Log("[joblist] row %d waits for somebody busy\n", row);
+    Ref<uint64_t>(Ref<uint64_t>(g_p.menu + kMenuLockedTable) + 8 * 5) =
+        Text(parent, Say(5, 9, instance), true, 14, kLockedName, P(kPad), P(4), right - P(kPad)).e;
+    Text(parent, "Needs " + waits, false, 11.5f, kGrey, P(kPad), P(21), right - P(kPad));
+    return;
+  }
   if (locked) {
     const uint64_t lock = Call(0x127eb54, Regs{g_p.menu, Addr("ICO_GENR_LOCK"), 0}).x0;
     float lock_w = 0.0f;
@@ -406,19 +546,21 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
   const bool buy = !Part(7, 0x1f, instance);
   const bool quest = job && (Call(0xe234ec, Regs{job, g_p.info}).x0 & 1);
 
-  // Right: the time, and under it what a press does. "Start" only under the mouse; a price or "Go to" always.
-  const bool under = held || go_to || buy;
-  const Words time = Text(parent, Say(0x26, 0x1f, instance), true, 16, held ? kWhite : go_to ? kRed : kWhite, right,
+  // Right: the time, and under it what a press does: "Start" under the mouse, or a price. A job that needs something
+  // has the store's button there, and its time beside that.
+  const bool under = !go_to && (held || buy);
+  const float edge = go_to ? StoreTab(parent, InInventory(job), h) - P(8) : right;
+  const Words time = Text(parent, Say(0x26, 0x1f, instance), true, 16, held ? kWhite : go_to ? kRed : kWhite, edge,
                           under ? P(3.5f) : P(10), 0, true);
-  float side = time.w;
-  if (buy) {
+  float side = right - edge + time.w;
+  if (buy && !go_to) {
     const Words price = Text(parent, Say(0x13, 0x1f, instance), false, 11, held ? kWhite : kDim, right, P(21.5f), 0, true);
     const float ph = P(12);
     const float pw = Picture(parent, 0x19, instance, right - price.w - P(3) - 1.2f * ph, P(28), ph);
     side = std::max(side, price.w + P(3) + std::max(pw, 1.2f * ph));
   } else if (under) {
     const std::string act = Say(9, 0x1f, instance);
-    side = std::max(side, Text(parent, act.empty() ? act : act + " \xe2\x80\xba", false, 11, held ? kWhite : kDim, right, P(21.5f), 0, true).w);
+    side = std::max(side, Act(parent, act, held ? kWhite : kDim, right, P(21.5f)));
   }
 
   // Left: the name, and under it what the job pays, in the game's parts (any currency; separators for tiers).
@@ -446,15 +588,609 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
   }
 }
 
+// ---- the other windows of menu 19 -------------------------------------------------------------------------------------
+
+// The dump, the railyard's depots, the Town Census and a building's small windows are all this menu with other row types
+// (Nick, 2026-12-16: "find the general case here"; "a generic layout that any building with an action button can take
+// advantage of"). Two cases, and nothing in either knows a building, a currency or an event:
+//   - any building's window: the new frame (picture, name, close) around the rows as the game builds them, its own
+//     buttons included (Nick, 2026-12-16: "the buttons can keep the vanilla style").
+//   - the list of people and their work (kKinds): the few row types that are about a person or a job under way, which
+//     have a face, a time and an order of their own, like the character's job list.
+struct Kind {
+  int component;
+  int face, name, sub;  // sub: a line under the name
+  int time;
+  int act, id;          // the button's words and press id (+ the row's number)
+  int lock_part, buy_part;      // the provider's part number: locked; the button is act (else a price)
+  int price, price_icon, buy_id;
+  int more_part;                // the provider's part for the second and third reward (-1: none asked)
+  int rewards[3][2];            // picture, amount
+  uint32_t button;              // the button's colour on a row without a time
+  int group;                    // where the row goes in its window
+  int tip = 0;                  // a line of its own ("Earns extra Metal, Plastic, and Glass!")
+};
+constexpr Kind kKinds[] = {
+    // component, face, name, sub, time, act, id, lock, buy, price, icon, buy id, more, rewards, colour, group
+    {0x06, 0x29, 0x2a, 0, 0x2e, 8, 0x662c, 6, 7, 0x13, 0x19, 0x5e5a, 9, {{0x24, 0x23}, {0x25, 0x26}, {0x27, 0x28}}, kBlue, 0},
+    {0x07, 0x29, 0x2a, 0, 0x2c, 8, 0x662c, 6, 7, 0x13, 0x19, 0x5e5a, 9, {{0x26, 0x25}, {0x27, 0x28}}, kBlue, 0},
+    {0x0d, 4, 5, 7, 0, 0, 0, -2, -1, 0, 0, 0, -1, {}, kBlue, 3},
+    {0x15, 0x0e, 0x0f, 0x0d, 0, 7, 0x9bf2, -1, -1, 0, 0, 0, -1, {}, kBlue, 2},
+    {0x1d, 0x1a, 0x1b, 0, 0x19, 0x0c, 0x2b1f, -1, -1, 0, 0, 0, -1, {}, kBlue, 1},
+    {0x21, 0x2a, 0x2b, 0, 0x30, 9, 0xaaa3, 6, 7, 0x14, 0x1a, 0x13a8, 0x19, {{0x25, 0x24}, {0x26, 0x27}, {0x28, 0x29}}, kPink, 4, 0x2d},
+};
+// Not rows: the header, the costume strip, the words under the header, and the money above the window.
+constexpr int kAround[] = {0, 0x0a, 0x19, 0x1a, 0x28, 0x2d, 0x2e};
+// The people's windows by whose words they show; only the people behind their rows are read from them.
+constexpr uint64_t kResourceVt = 0x19f2ac0, kBuildingJobsVt = 0x19f1578, kCensusVt = 0x19f72c0,
+                   kBuildingVt = 0x19ef168, kFarmVt = 0x19ef5b8;
+
+// The elements of a row type whose heights the menu adds up to place the next row (0xc26710, and the same in 0xc27a44 and
+// 0xc27e94); the first one always counts. This is how the menu stacks, not how a row looks: the new row's height goes in
+// the first, nothing in the others.
+constexpr int kTypes = 0x2d;
+constexpr int kHeights[kTypes][5] = {
+    {}, {}, {}, {1}, {1, 2}, {1, 2}, {2, 3}, {2, 3}, {2, 3}, {}, {}, {2, 3}, {7, 2, 3, 4, 5}, {2, 3}, {1, 2}, {1, 2},       // 0x00
+    {2, 3}, {5}, {1}, {1}, {1}, {1}, {1, 2}, {1, 0x3b}, {1}, {}, {}, {1, 2}, {1}, {5, 6}, {2, 3, 4, 6}, {},                // 0x10
+    {1}, {2}, {}, {2}, {5}, {1}, {1}, {1, 2}, {}, {1}, {1, 2}, {1, 2}, {1, 2},                                            // 0x20
+};
+bool CanRestyle(int component) { return component >= 0 && component < kTypes && kHeights[component][0]; }
+
+const Kind* KindOf(int component) {
+  for (const Kind& k : kKinds)
+    if (k.component == component) return &k;
+  return nullptr;
+}
+uint64_t AnyProvider(uint64_t menu) {
+  const uint64_t w = Ptr(menu + 0x28);
+  return w && Ptr(w) == At(kWrapperVt) ? Ptr(w + 8) : w;
+}
+// The number of rows of a window this is for: a building's, the census, an event's list of a character's jobs. 0 for the
+// menu's other uses (the languages, power-ups, the unemployment office), and for a row type the menu stacks by itself.
+int GeneralRows(uint64_t menu) {
+  const uint64_t provider = AnyProvider(menu), vt = provider ? Ptr(provider) - At(0) : 0;
+  if (vt != kBuildingVt && vt != kResourceVt && vt != kFarmVt && vt != kBuildingJobsVt && vt != kCensusVt && vt != kProviderVt) return 0;
+  int rows = 0;
+  for (int c = 0; c <= 0x31; ++c) {
+    const int n = Count(menu, c);
+    if (n <= 0 || std::find(std::begin(kAround), std::end(kAround), c) != std::end(kAround)) continue;
+    if (n > 5000 || !CanRestyle(c)) {
+      static uint64_t said = 0;
+      if (!(said >> c & 1)) Log("[joblist] a window with rows of type %#x stays the game's\n", c);
+      said |= 1ull << c;
+      return 0;
+    }
+    rows += n;
+  }
+  return rows;
+}
+
+struct Person {
+  std::string name;
+  uint64_t job = 0;   // the job they are doing
+  std::string work;   // the job they would do here, where the window knows it
+  bool in_town = false, full = false;
+};
+// Who a row is about, where the window keeps its people (the game's words give only the job's name on most rows).
+Person WhoIs(int component, int instance) {
+  Person out;
+  const uint64_t p = g_p.provider, vt = Ptr(p) - At(0);
+  uint64_t who = 0, what = 0;  // the citizen in town, and what they are (their definition)
+  const auto pair = [&](uint64_t vector, int i) -> uint64_t {
+    uint64_t b = 0, e = 0;
+    return Read(vector, &b) && Read(vector + 8, &e) && b && i >= 0 && b + 16ull * i < e ? b + 16ull * i : 0;
+  };
+  if (vt == kResourceVt) {
+    uint64_t b = 0, e = 0;
+    if (!Read(p + 0x10, &b) || !Read(p + 0x18, &e) || !b || b + 0x48ull * instance + 0x48 > e) return out;
+    const uint64_t row = b + 0x48ull * instance;
+    who = Ref<uint64_t>(row + 0x18), what = Ref<uint64_t>(row + 0x10);
+    out.full = Ref<int32_t>(row + 4) == 3;
+    if (const uint64_t job = Ref<uint64_t>(row + 8); job && Readable(job, 0x50)) {
+      const char* const n = reinterpret_cast<const char*>(Method(job, 0x28, Regs{job}).x0);
+      if (n && Readable(Addr(n), 1)) out.work = n;
+    }
+  } else if (vt == kCensusVt) {
+    if (const uint64_t a = pair(p - 0x28 + 0x70, instance)) who = Ref<uint64_t>(a);
+  } else if (vt == kBuildingJobsVt) {
+    const uint64_t s = p - 0x28;
+    uint64_t a = 0;
+    if (component == 0x15) a = pair(s + 0x330, instance);
+    if (component == 6) {
+      const int first = static_cast<int>((Ref<uint64_t>(s + 0x320) - Ref<uint64_t>(s + 0x318)) / 16);
+      a = instance < first ? pair(s + 0x318, instance) : pair(s + 0x378, instance - first);
+    }
+    if (a) who = Ref<uint64_t>(a);
+    uint64_t b = 0, e = 0;  // a job under way here: the window keeps the jobs themselves
+    if (component == 0x1d && Read(s + 0x348, &b) && Read(s + 0x350, &e) && b && instance >= 0 && b + 8ull * instance < e)
+      out.job = Ref<uint64_t>(b + 8ull * instance);
+  }
+  if (who && Readable(who, 0x1d8)) {
+    out.in_town = true;
+    out.job = Ref<uint64_t>(who + 0x1d0);
+    if (!what) what = Ref<uint64_t>(who + 0x1b0);
+  }
+  if (what && Readable(what, 8)) {
+    const char* const n = reinterpret_cast<const char*>(Method(what, 0x28, Regs{what}).x0);
+    if (n && Readable(Addr(n), 1)) out.name = n;
+  }
+  return out;
+}
+// The time left of a job under way, in the game's words (0x8e6d50 gives a row of type 0x1d its words).
+std::string TimeLeft(uint64_t job) {
+  if (!job || !Readable(job, 0x40)) return std::string();
+  TempString s;
+  alignas(4) int32_t n = 0;
+  const uint64_t p = Call(0x8e6d50, Regs{job, 0x19, Addr(&n), Addr(&s)}).x0;
+  return p && n > 0 && n < 100 && Readable(p, static_cast<size_t>(n)) ? std::string(reinterpret_cast<const char*>(p), static_cast<size_t>(n))
+                                                                      : std::string();
+}
+// How much of a job under way is done, 0 to 1 (0xfab338: all its seconds, 0xfab350: those gone by).
+float Done(uint64_t job) {
+  if (!job || !Readable(job, 0x40)) return 0.0f;
+  const float all = Call(0xfab338, Regs{job}).s0, gone = Call(0xfab350, Regs{job}).s0;
+  return all > 0.0f ? std::clamp(gone / all, 0.0f, 1.0f) : 0.0f;
+}
+// Donuts just spent on a job make it run through in a few seconds, and until it is through the same press takes them
+// back. The press (0x9650dc) tells the two apart by the job's method +0x10 (job, 0): an object with something in it while
+// the rush runs (then it calls +0x30, which undoes it; otherwise +0x20, which starts it). The time gone by, 0xfab350,
+// already runs at the rush's speed.
+bool Rushing(uint64_t job) {
+  if (!job || !Readable(job, 0x40)) return false;
+  const uint64_t rush = Method(job, 0x10, Regs{job, 0}).x0;
+  return rush && Readable(rush, 8) && Ref<uint64_t>(rush);
+}
+float SecondsLeft(uint64_t job) {
+  return job && Readable(job, 0x40) ? std::max(0.0f, Call(0xfab338, Regs{job}).s0 - Call(0xfab350, Regs{job}).s0) : 0.0f;
+}
+
+// A time that runs: said again now and then while the window is open.
+struct Clock {
+  uint64_t job = 0;               // the job, or 0: the provider's own words for it
+  int component = 0, instance = 0, element = 0;
+  uint64_t e[2] = {};             // the plain and the pressed copy
+  float right = 0, scale = 1.0f;
+  std::string said;
+  uint64_t bar[2] = {};           // the filled part of a progress bar, plain and pressed
+  float bar_w = 0;                // the whole bar
+  uint64_t spend[2] = {}, stop[2] = {};  // its buttons: Speed Up, and Cancel while that runs
+  bool rushing = false;
+};
+struct GeneralRow {
+  uint64_t top = 0;
+  std::vector<Row> touch;       // what can be pressed in it, against its top
+  const Kind* kind = nullptr;   // null: the generic layout
+  float h = 0;
+  std::string tip;
+  int instance = 0;
+  Person who;
+  std::string name;
+  float left = 0;
+};
+std::vector<GeneralRow> g_rows;
+std::vector<Clock> g_clocks;
+uint64_t g_sort_words[2] = {};   // the census's sort button: its words, plain and pressed
+uint64_t g_building = 0;         // the building last selected (0x80e4c8)
+
+std::string ClockWords(const Clock& c) { return c.job ? TimeLeft(c.job) : Say(c.element, c.component, c.instance); }
+
+// The census's order.
+constexpr const char* kCensusKeys[] = {"idle", "name", "time"};
+constexpr const char* kCensusNames[] = {"Idle first", "A to Z", "Time left"};
+int CensusSort() {
+  const char* v = Setting("ARC_CENSUS_SORT");
+  for (int i = 1; v && i < 3; ++i)
+    if (!std::strcmp(v, kCensusKeys[i])) return i;
+  return 0;
+}
+bool Census() { return g_p.provider && Ptr(g_p.provider) == At(kCensusVt); }
+
+uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle, float h, float* w);
+// A button as the game draws them: a tab from the panel's right edge with its point to the left. Returns its left edge.
+float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon) {
+  const float h = P(24), y = std::round((row_h - h) * 0.5f), end = edge - P(10) - (icon ? P(20) : 0.0f);
+  const Words t = Text(parent, words, false, 14, kWhite, end, y + P(3), P(130), true);
+  const float left = std::round(end - t.w - P(6));
+  float tip_w = 0.0f;
+  const uint64_t box = Container(parent);
+  Rect(box, colour, left, y, edge - left, h);
+  if (const uint64_t tip = NamedIcon(box, "BUT_GENR_HORIZONTALARROW_SM", left, y + h * 0.5f, h, &tip_w)) SetColour(tip, colour);
+  if (const uint64_t kids = Ptr(parent + 0xe0)) {  // (made after its words, whose width it needs: the words go last)
+    uint64_t* const b = reinterpret_cast<uint64_t*>(Ref<uint64_t>(kids));
+    uint64_t* const e = reinterpret_cast<uint64_t*>(Ref<uint64_t>(kids + 8));
+    if (t.e && e - b > 1) std::swap(e[-1], e[-2]);
+  }
+  float icon_w = 0.0f;
+  if (icon) NamedIcon(parent, icon, edge - P(8), y + h * 0.5f, P(17), &icon_w);
+  return left - tip_w;
+}
+uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle, float h, float* w) {
+  const uint64_t e = Call(0x127eb54, Regs{g_p.menu, Addr(name), 0}).x0;
+  if (!e) return 0;
+  AddChild(parent, e);
+  const float eh = static_cast<float>(Height(e)), s = eh > 0.0f ? h / eh : 1.0f;
+  *w = static_cast<float>(Width(e)) * s;
+  SetScale(e, s, s);
+  SetPosition(e, std::round(right - *w), std::round(middle - eh * s * 0.5f));
+  return e;
+}
+
+void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
+  const Kind& k = *r.kind;
+  const int c = k.component, i = r.instance;
+  const float w = static_cast<float>(g_p.width), h = r.h, right = w - P(kPad);
+  if (held) Rect(parent, c == 0x1d ? kSpend : kHover, 0, 0, w, h);
+  const bool locked = k.lock_part == -2 || (k.lock_part >= 0 && Part(k.lock_part, c, i));
+  const bool buy = !locked && k.buy_part >= 0 && !Part(k.buy_part, c, i);
+  const bool person = c == 0x15, working = c == 0x1d;
+  const bool census = Census(), idle = person && r.who.in_town && !r.who.job;
+  const bool waits = person && !census;        // somebody busy elsewhere
+  const bool store = c == 0x21 && !buy;         // somebody the player does not have yet
+  const uint32_t white = held ? kWhite : locked ? kLockedName : kWhite, grey = held ? kWhite : locked ? kLockedText : kGrey,
+                 dim = held ? kWhite : kDim;
+
+  // Right: the time, and under it what a press does; a button where the row has no time of its own.
+  float side = 0.0f;
+  const std::string act = k.act && !locked && !buy ? Say(k.act, c, i) : std::string();
+  if (locked) {
+    if (const uint64_t lock = NamedIcon(parent, "ICO_GENR_LOCK", right, h * 0.5f, P(18), &side)) SetColour(lock, 0xffffff80);
+  } else if (store) {  // as a job that needs a building: the store's button, and the time beside it
+    const float edge = StoreTab(parent, false, RowHeight()) - P(8);
+    side = right - edge + Text(parent, Say(k.time, c, i), true, 16, held ? kWhite : kRed, edge, P(10), 0, true).w;
+  } else if (waits) {
+  } else if (working) {  // a press finishes it now for donuts, so the row says so (Nick, 2026-12-16: "more obvious")
+    // ... and while that runs the same press takes it back (Nick: "useful when misclicking").
+    const bool rushing = Rushing(r.who.job);
+    if (g_log && !held) Log("[joblist] a job under way offers %s\n", rushing ? "Cancel" : "Speed Up");
+    const uint64_t spend = Container(parent), stop = Container(parent);
+    side = right - std::min(Tab(spend, act.empty() ? "Speed Up" : "Speed Up  " + act, kPink, w, h, "ICO_GENR_DONUT_MD"),
+                            Tab(stop, Say(0x0d, c, i), kButtonHeld, w, h));
+    Hide(rushing ? spend : stop);
+    if (clock) clock->spend[held ? 1 : 0] = spend, clock->stop[held ? 1 : 0] = stop, clock->rushing = rushing;
+  } else if (!k.time && !person) {
+    if (!act.empty()) side = right - Tab(parent, act, k.button, w, h);
+  } else {
+    std::string t;
+    uint32_t colour = white;
+    if (person) {
+      if (idle && census) t = held ? std::string() : "Idle", colour = kIdle;
+      if (r.who.job) t = TimeLeft(r.who.job), colour = grey;
+    } else {
+      t = Say(k.time, c, i);
+      if (r.who.full) colour = dim;
+    }
+    const bool under = buy || held || r.who.full;
+    const bool alone = t.empty();
+    const float size = idle ? 14.0f : 16.0f;
+    const Words time = Text(parent, t, !(person && r.who.job), size, colour, right, under ? P(3.5f) : P(38 * 0.5f - size * 0.56f), 0, true);
+    side = time.w;
+    if (clock && time.e && r.who.job) {
+      clock->job = person ? r.who.job : 0;
+      clock->component = c, clock->instance = i, clock->element = k.time;
+      clock->e[held ? 1 : 0] = time.e, clock->right = right, clock->said = t;
+      const float natural = detail::WordsWidth(time.e);
+      if (natural > 0.0f) clock->scale = time.w / natural;
+    }
+    const float y = alone ? P(12) : P(21.5f), middle = alone ? P(18.5f) : P(28);
+    if (buy) {
+      const Words price = Text(parent, Say(k.price, c, i), false, 11, dim, right, y, 0, true);
+      const float ph = P(12), pw = Picture(parent, k.price_icon, i, right - price.w - P(3) - 1.2f * ph, middle, ph, c);
+      side = std::max(side, price.w + P(3) + std::max(pw, 1.2f * ph));
+    } else if (under) {
+      side = std::max(side, r.who.full ? Text(parent, act, false, 11, dim, right, y, 0, true).w : Act(parent, act, dim, right, y));
+    }
+  }
+
+  // Left: the face, then the name over what there is to say about it.
+  float x = P(kPad);
+  if (k.face) {
+    const float box = P(34);
+    const uint64_t e = Call(0x127eddc, Regs{g_p.menu, static_cast<uint64_t>(k.face), static_cast<uint64_t>(c), static_cast<uint64_t>(i), 0, 0}).x0;
+    if (e) {
+      AddChild(parent, e);
+      if (locked) SetColour(e, 0xffffff60);
+      const Pending p{e, P(6), h * 0.5f, box, box, true};
+      if (!FitPicture(p)) SetScale(e, kUnsized, kUnsized), g_p.pending.push_back(p);
+    }
+    x = P(6) + box + P(8);
+  }
+  const float start = x, most = right - side - P(10) - x;
+  std::string name = Say(k.name, c, i), sub = k.sub ? Say(k.sub, c, i) : std::string();
+  if (name.empty() && c == 6) name = Say(0x2b, c, i);
+  if (c == 0x0d) {  // "Requires:" and what
+    const std::string a = Say(6, c, i);
+    sub = a.empty() ? sub : sub.empty() ? a : a + " " + sub;
+  }
+  if (!person && !r.who.name.empty()) sub = r.who.name;
+  if (waits) {
+    name = r.who.work, sub = "Needs " + (r.who.name.empty() ? Say(k.name, c, i) : r.who.name);
+    if (name.empty()) std::swap(name, sub);
+  }
+  r.name = name;
+  if (working) {  // the game's progress bar, with the time left on it
+    const std::string t = Say(k.time, c, i);
+    const float bw = std::round(most), bh = P(13), by = P(21.5f);
+    Text(parent, name, true, 14, kWhite, x, P(3), most);
+    Rect(parent, 0xffffff30, x, by, bw, bh);
+    const uint64_t fill = Rect(parent, kBlue, x, by, std::max(1.0f, bw * Done(r.who.job)), bh);
+    const Words time = Text(parent, t, true, 11, kWhite, x + P(5), by + P(0.5f), bw - P(10));
+    if (clock && time.e) {
+      clock->job = r.who.job;
+      clock->component = c, clock->instance = i, clock->element = k.time, clock->said = t;
+      clock->e[held ? 1 : 0] = time.e, clock->bar[held ? 1 : 0] = fill, clock->bar_w = bw;
+    }
+    return;
+  }
+  bool second = !sub.empty();
+  for (const auto& q : k.rewards) second = second || (q[1] && !locked && !Say(q[1], c, i).empty());
+  Text(parent, name, true, 14, held ? kWhite : store ? kRed : waits ? kLockedName : white, x, second ? P(4) : P(10.5f), most);
+  if (!sub.empty()) x += Text(parent, sub, false, 11.5f, grey, x, P(21), most).w + P(10);
+  if (!r.tip.empty()) Text(parent, r.tip, false, 11.5f, held ? kWhite : kQuest, start, P(37), right - start);
+  for (int n = 0; n < 3 && !locked; ++n) {
+    const int pic = k.rewards[n][0], amount = k.rewards[n][1];
+    if (!amount || (n > 0 && k.more_part >= 0 && !Part(k.more_part, c, i))) continue;
+    const std::string what = Say(amount, c, i);
+    if (what.empty() || what == "0" || x > start + most - P(24)) continue;
+    if (pic) {
+      x += Picture(parent, pic, i, x, P(28), P(12), c) + P(4);
+    } else {
+      float iw = 0.0f;
+      NamedIcon(parent, "ICO_GENR_MONEY_XS", x + P(16), P(28), P(11), &iw);
+      x += P(20);
+    }
+    x += Text(parent, what, false, 11.5f, grey, x, P(21), std::max(P(16), start + most - x)).w + P(10);
+  }
+}
+
+void SetWidth(uint64_t menu) {
+  if (g_p.width) return;
+  // The costume strip and an event's progress bar are the game's, made for its own wider panel: the list is as wide.
+  bool wide = Count(menu, 10) > 0 || Count(menu, 0x22) > 0;
+  for (int c = 3; g_p.general && c < kTypes; ++c) wide = wide || (Count(menu, c) > 0 && CanRestyle(c) && !KindOf(c));
+  const float sw = Ref<float>(menu + 0x94), sh = Ref<float>(menu + 0x98);
+  g_p.k = std::clamp(std::min(sw / 2560.0f, sh / 1440.0f), 0.7f, 1.0f);
+  g_p.width = wide ? Width(Element(menu, 0, 6)) : static_cast<int>(P(360));
+}
+
+// ---- where the game drew something ---------------------------------------------------------------------------------------
+
+// The box of everything drawn in an element, against its own place: x0, y0, x1, y1 (x1 < x0: nothing).
+constexpr uint64_t kVtButton = 0x1a518b0, kVtGraphic = 0x1a51a80, kVtRect = 0x1a51b78, kVtContainer = 0x1a51c48;
+void DrawnBox(uint64_t e, float px, float py, float sx, float sy, std::array<float, 4>& box, int depth = 0) {
+  if (!e || depth > 12 || !Readable(e, 0xe8)) return;
+  const uint64_t vt = Ref<uint64_t>(e) - At(0);
+  const float x = depth ? px + sx * Ref<float>(e + 0x14) : 0.0f, y = depth ? py + sy * Ref<float>(e + 0x24) : 0.0f;
+  const float kx = sx * Ref<float>(e + 0x08), ky = sy * Ref<float>(e + 0x1c);  // (its matrix's two scales)
+  if (vt == kVtButton) return DrawnBox(Ref<uint64_t>(e + 0x138), x, y, kx, ky, box, depth + 1);
+  if (vt == kVtContainer) {
+    const uint64_t kids = Ref<uint64_t>(e + 0xe0);
+    uint64_t b = 0, n = 0;
+    if (!kids || !Read(kids, &b) || !Read(kids + 8, &n) || !b || n < b || n - b > 8 * 500) return;
+    for (; b < n; b += 8) DrawnBox(Ref<uint64_t>(b), x, y, kx, ky, box, depth + 1);
+    return;
+  }
+  if (vt != kVtGraphic) return;
+  float w = static_cast<float>(Width(e)), h = static_cast<float>(Height(e));
+  if ((w <= 0.0f || h <= 0.0f) && !detail::StorePictureSize(e, &w, &h)) return;
+  w *= kx, h *= ky;
+  box[0] = std::min(box[0], x), box[1] = std::min(box[1], y), box[2] = std::max(box[2], x + w), box[3] = std::max(box[3], y + h);
+}
+
+// Hides a game row's dark back: its first rectangle as wide as the panel, and every other piece in that colour (a row
+// with a progress bar has its back in pieces around the bar). Their heights still count.
+void HideBacks(uint64_t e, float sx, uint32_t* back, int depth = 0) {
+  if (!e || depth > 12 || !Readable(e, 0xe8)) return;
+  const uint64_t vt = Ref<uint64_t>(e) - At(0);
+  const float kx = sx * Ref<float>(e + 0x08);
+  if (vt == kVtRect) {
+    const uint32_t colour = Ref<uint32_t>(e + 0xb4);
+    if (!*back && static_cast<float>(Width(e)) * kx >= 0.9f * static_cast<float>(g_p.width) && static_cast<float>(Height(e)) > P(4))
+      *back = colour;
+    if (*back && colour == *back) Hide(e);
+    return;
+  }
+  if (vt != kVtContainer) return;
+  const uint64_t kids = Ref<uint64_t>(e + 0xe0);
+  uint64_t b = 0, n = 0;
+  if (!kids || !Read(kids, &b) || !Read(kids + 8, &n) || !b || n < b || n - b > 8 * 500) return;
+  for (; b < n; b += 8) HideBacks(Ref<uint64_t>(b), kx, back, depth + 1);
+}
+
+// Every row builder of the menu: its method (component + 10), (menu, handler, instance). The game builds its row
+// first, so what its provider does to the parts of it still has them; that row is kept out of sight beside the new one.
+void GeneralRowHook(Hooked& h, int component) {
+  const uint64_t menu = h.X(0), arg = h.X(1);
+  const int instance = static_cast<int32_t>(h.X(2));
+  h.Original();
+  if (!g_p.on || !g_p.general || menu != g_p.menu || !h.X(0)) return;
+  const uint64_t old = h.X(0);
+  g_p.arg = arg;
+  SetWidth(menu);
+  const float w = static_cast<float>(g_p.width);
+  const Kind* const k = KindOf(component);
+  if (!k) {  // the game's own row stays; its dark back goes, the frame's shows (and its round corners)
+    g_p.own_rows = true;
+    uint32_t back = 0;
+    HideBacks(old, 1.0f, &back);
+    return;
+  }
+  uint64_t* const table = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + kMenuHeader + 8 * component));
+  GeneralRow r;
+  r.kind = k, r.instance = instance;
+  const uint64_t top = Container(0);
+  AddChild(top, old);
+  Rect(top, kLine, 0, 0, w, std::max(1.0f, P(1)));
+  r.h = RowHeight();
+  // What a paid worker brings extra is a line of its own.
+  r.tip = k->tip ? Say(k->tip, component, instance) : std::string();
+  if (!r.tip.empty()) r.h += P(16);
+  r.who = WhoIs(component, instance);
+  r.left = SecondsLeft(r.who.job);
+  const bool locked = k->lock_part == -2 || (k->lock_part >= 0 && Part(k->lock_part, component, instance));
+  Clock clock;
+  if (locked || !k->id || (component == 0x15 && !Census())) {
+    GeneralContents(top, r, false, nullptr);
+  } else {
+    const bool buy = k->buy_part >= 0 && !Part(k->buy_part, component, instance);
+    const uint64_t idle = Container(0), held = Container(0);
+    GeneralContents(idle, r, false, &clock);
+    GeneralContents(held, r, true, &clock);
+    r.touch.push_back(Row{Touch(top, (buy ? k->buy_id : k->id) + instance, 0, 0, w, r.h, idle, held), 0, 0, w, r.h});
+  }
+  if (clock.e[0]) g_clocks.push_back(clock);
+  SetPosition(old, -30000.0f, 0.0f);
+  Hide(old);
+  for (int n = 0; n < 5 && kHeights[component][n]; ++n) {
+    const uint64_t e = Rect(top, 0, 0, 0, w, n ? 0 : r.h);
+    Hide(e);
+    table[kHeights[component][n]] = e;
+  }
+  r.top = top;
+  g_rows.push_back(r);
+  h.SetX(0, top);
+}
+template <size_t N>
+void GeneralRowHookAt(Hooked& h) { GeneralRowHook(h, static_cast<int>(N)); }
+
+// The same switch in a window of other rows: those busy elsewhere, locked or for sale. The menu builds as many rows of
+// each type as it has counted, so the count is what changes, before it builds; of the rows that can be started (0x06 and
+// 0x07) the locked ones are the last.
+void HideRows(uint64_t menu) {
+  if (Census()) return;
+  int can = Count(menu, 0x1d), cut[2] = {};
+  for (int n = 0; n < 2; ++n) {
+    const int c = 6 + n, all = Count(menu, c);
+    const Kind* const k = KindOf(c);
+    int open = all;
+    while (open > 0 && Part(k->lock_part, c, open - 1)) --open;
+    cut[n] = open, can += open, g_p.cannot += all - open;
+  }
+  for (const int c : {0x0d, 0x15, 0x21}) g_p.cannot += Count(menu, c);
+  if (!g_p.cannot || !can || !HideCannot()) return;
+  for (const int c : {0x0d, 0x15, 0x21}) Ref<int32_t>(menu + kMenuCounts + 8 * c) = 0;
+  for (int n = 0; n < 2; ++n) Ref<int32_t>(menu + kMenuCounts + 8 * (6 + n)) = cut[n];
+  g_p.hidden = g_p.cannot;
+  g_p.rows -= g_p.hidden;
+}
+// Every row is made by 0xc26710(menu, type, instance, height so far, parent), which returns the new height. Some windows
+// give it a list of types instead of going by the counts (the dump's paid worker), so a left out row is refused here.
+void MakeRowHook(Hooked& h) {
+  const int c = static_cast<int32_t>(h.X(1)), instance = static_cast<int32_t>(h.X(2));
+  const bool may_hide = c == 6 || c == 7 || c == 0x0d || c == 0x15 || c == 0x21;
+  if (g_p.on && g_p.general && g_p.hidden && h.X(0) == g_p.menu && may_hide && instance >= Count(g_p.menu, c)) {
+    h.SetX(0, h.X(3));
+    return;
+  }
+  h.Original();
+}
+// The button's press there: the other way round, and the window built again by its state.
+bool HidePress(uint64_t id) {
+  if (static_cast<int32_t>(id) != kIdHide) return false;
+  const char* const next = HideCannot() ? "show" : "hide";
+  SaveSetting("JobListCannot", "ARC_JOB_LIST_CANNOT", next);
+  Log("[joblist] jobs that cannot be started: %s\n", next);
+  return true;
+}
+void WindowPressHook(Hooked& h) {
+  if (HidePress(h.X(1))) RequestBuildingPanelRefresh();
+  else h.Original();
+}
+
+// Puts the rows in the window's order: those that can be started, under way, busy elsewhere, locked, for sale; the
+// census by its sort button.
+void OrderRows() {
+  const bool census = Census();
+  const int sort = CensusSort();
+  if (g_p.own_rows) {  // among the game's rows, each stays where the game put it
+    g_p.touch.clear();
+    for (const GeneralRow& r : g_rows)
+      for (Row t : r.touch) t.y += Ref<float>(r.top + 0x24), g_p.touch.push_back(t);
+    return;
+  }
+  std::vector<size_t> at(g_rows.size());
+  for (size_t i = 0; i < at.size(); ++i) at[i] = i;
+  std::stable_sort(at.begin(), at.end(), [&](size_t a, size_t b) {
+    const GeneralRow &x = g_rows[a], &y = g_rows[b];
+    if (!census) return (x.kind ? x.kind->group : 0) < (y.kind ? y.kind->group : 0);
+    if (sort == 1) return false;  // (the game's own order is by name)
+    const auto key = [&](const GeneralRow& r) { return !r.who.in_town ? 1e12f : r.who.job ? r.left + 1.0f : 0.0f; };
+    return key(x) < key(y);
+  });
+  g_p.touch.clear();
+  float y = 0.0f;
+  for (const size_t i : at) {
+    const GeneralRow& r = g_rows[i];
+    SetPosition(r.top, 0, y);
+    for (Row t : r.touch) t.y += y, g_p.touch.push_back(t);
+    y += r.h;
+  }
+}
+
+// The line under the window's name.
+std::string GeneralCount() {
+  int people = 0, idle = 0, ready = 0, working = 0, workers = 0;
+  for (const GeneralRow& r : g_rows) {
+    if (!r.kind) continue;
+    workers += r.kind->face != 0;
+    const int c = r.kind->component;
+    if (c == 0x15) ++people, idle += r.who.in_town && !r.who.job;
+    if ((c == 6 || c == 7) && !r.touch.empty() && !r.who.full) ++ready;
+    if (c == 0x1d) ++working;
+  }
+  if (Census()) return std::to_string(people) + (people == 1 ? " person, " : " people, ") + std::to_string(idle) + " idle";
+  if (workers < 2) return std::string();
+  std::string s = std::to_string(ready) + " ready";
+  if (working && !g_p.hidden) s += ", " + std::to_string(working) + " working here";  // (no room beside "1 hidden")
+  return s;
+}
+
+// The picture of the window's building: its definition's sprite name (0xfdc48c) and _Menu.rgb, as the store's cards.
+std::string BuildingPicture() {
+  if (Census()) return "cityhall_menu.rgb";
+  const uint64_t vt = Ptr(g_p.provider) - At(0);
+  if (vt != kResourceVt && vt != kBuildingJobsVt && vt != kBuildingVt && vt != kFarmVt) return std::string();
+  const uint64_t what = g_building && Readable(g_building, 0x1f8) ? Ref<uint64_t>(g_building + 0x1f0) : 0;
+  if (!what || !Readable(what, 0x1f8)) return std::string();
+  uint64_t id = Call(0xfdc48c, Regs{what, 0xffffffffull}).x0;
+  if (!id) return std::string();
+  const uint64_t p = Call(0x13d38f0, Regs{Addr(&id)}).x0;
+  if (!p || !Readable(p, 1)) return std::string();
+  return std::string(reinterpret_cast<const char*>(p)) + "_Menu.rgb";
+}
+void SelectBuildingHook(Hooked& h) {
+  g_building = h.X(1);
+  h.Original();
+}
+
+// The census's sort button, from the state's press method: the rows change places at once.
+bool CensusPress(uint64_t id) {
+  if (static_cast<int32_t>(id) != kIdSort || !g_p.general || !Census()) return false;
+  const int next = (CensusSort() + 1) % 3;
+  SaveSetting("CensusSort", "ARC_CENSUS_SORT", kCensusKeys[next]);
+  for (const uint64_t e : g_sort_words)
+    if (e) Method(e, 0xb0, Regs{e, Addr(kCensusNames[next]), std::strlen(kCensusNames[next])});
+  OrderRows();
+  if (g_p.list) Call(0x1406a10, Regs{g_p.list, 0, 0});  // back to the top
+  Log("[joblist] census sort %s\n", kCensusKeys[next]);
+  return true;
+}
+void CensusPressHook(Hooked& h) {
+  if (!CensusPress(h.X(1))) h.Original();
+}
+
+template <size_t... N>
+void HookGeneralRows(std::index_sequence<N...>) {
+  constexpr uint64_t kMenuVt = 0x1a09ea8;
+  ((CanRestyle(static_cast<int>(N)) ? Hook(Ref<uint64_t>(At(kMenuVt) + 8 * (N + 10)) - At(0), GeneralRowHookAt<N>) : void()), ...);
+}
+void ForgetGeneral() {
+  g_rows.clear(), g_clocks.clear();
+  g_sort_words[0] = g_sort_words[1] = 0;
+}
+
 uint64_t BuildRow(uint64_t menu, uint64_t arg, int instance, bool locked) {
   g_p.arg = arg;
-  if (!g_p.width) {
-    // The costume strip and an event's progress bar are the game's, made for its own wider panel: the list is as wide.
-    const bool wide = Count(menu, 10) > 0 || Count(menu, 0x22) > 0;
-    const float sw = Ref<float>(menu + 0x94), sh = Ref<float>(menu + 0x98);
-    g_p.k = std::clamp(std::min(sw / 2560.0f, sh / 1440.0f), 0.7f, 1.0f);
-    g_p.width = wide ? Width(Element(menu, 0, 6)) : static_cast<int>(P(360));
-  }
+  SetWidth(menu);
   const int row = locked ? g_p.locked + instance : instance;
   uint64_t* const table = reinterpret_cast<uint64_t*>(Ref<uint64_t>(menu + (locked ? kMenuLockedTable : kMenuRowTable)));
   std::memset(table, 0, (locked ? 16 : 44) * sizeof(uint64_t));
@@ -529,7 +1265,25 @@ void Frame(uint64_t menu) {
 
   // Where the game put the list and the parts above it (the costume strip, the progress bar), all moved down together.
   const float game_base = static_cast<float>(Top(page[6]) + Height(page[6]));
-  const float extra = std::max(0.0f, std::round(static_cast<float>(Top(list)) - game_base));
+  float extra = std::max(0.0f, std::round(static_cast<float>(Top(list)) - game_base));
+  if (Count(menu, 0x28) > 0) {  // the words under the header ("Send characters on jobs to produce"): its amount goes in the header
+    extra = std::max(0.0f, extra - static_cast<float>(Height(Element(menu, 0x28, 1))));
+    Hide(Element(menu, 0x28, 0));
+    SetPosition(Element(menu, 0x28, 0), -30000.0f, 0.0f);
+  }
+  if (g_p.general) {
+    // The money above the window: the left part clear of the picture, the right part to the new right edge.
+    const float was = static_cast<float>(Width(page[6]));
+    const uint64_t kids = Ptr(root + 0xe0);
+    uint64_t b = kids ? Ref<uint64_t>(kids) : 0, e = kids ? Ref<uint64_t>(kids + 8) : 0;
+    for (; b && b < e; b += 8) {
+      const uint64_t child = Ref<uint64_t>(b);
+      if (Ref<float>(child + 0x24) >= -P(4)) continue;
+      const bool right = Ref<float>(child + 0x14) > was * 0.6f;
+      MoveBy(child, right ? w - was : P(78), top - P(3));
+    }
+    OrderRows();
+  }
   const float down = top + head - game_base;
   const bool strip = Count(menu, 10) > 0, strip_open = strip && !Ref<uint8_t>(menu + kMenuStripClosed);
   if (strip) MoveBy(Element(menu, 10, 0), 0, down);
@@ -545,6 +1299,9 @@ void Frame(uint64_t menu) {
   const float closed = std::max(RowHeight(), std::min(content, strip_open ? room + strip_h : room));
   const float visible = strip && !strip_open ? closed : open;
   Ref<float>(list + kListVisibleW) = w;
+  // The game built the list for its own wider panel (864 against 720 here), so a drag could pull it sideways by the
+  // difference (Nick, 2026-12-16, the census). +0x192 is the game's own flag for holding the list still across.
+  Ref<uint8_t>(list + 0x192) = 1;
   Method(list, 0xc8, Regs{list}.S(0, visible));
   Call(0x13fdd7c, Regs{list, list + 0xf4});
   Ref<int32_t>(list + 0x178) = static_cast<int32_t>(visible);
@@ -588,12 +1345,15 @@ void Frame(uint64_t menu) {
   // The sort button, then the game's costume and help buttons left of it when the character has them.
   const uint64_t front = Container(root);
   float x = w - P(24);
-  if (g_p.rows > 1) {
-    const std::string name = kSortNames[Sort()];
+  if (g_p.general ? Census() && g_p.rows > 1 : g_p.rows > 1) {
+    const bool census = g_p.general;
+    const std::string name = census ? kCensusNames[CensusSort()] : kSortNames[Sort()];
     const float bh = P(24), by = top + (head - bh) * 0.5f, icon = P(11);
     const uint64_t idle = Container(0), held = Container(0);
-    const float words = Text(idle, name, true, 12, kWhite, P(9) + icon + P(5), P(5), 0).w;
-    Text(held, name, true, 12, kWhite, P(9) + icon + P(5), P(5), 0);
+    const Words said = Text(idle, name, true, 12, kWhite, P(9) + icon + P(5), P(5), 0);
+    const Words said_on = Text(held, name, true, 12, kWhite, P(9) + icon + P(5), P(5), 0);
+    if (census) g_sort_words[0] = said.e, g_sort_words[1] = said_on.e;
+    const float words = census ? std::max(said.w, P(58)) : said.w;  // (the census's words change in place)
     const float bw = std::round(P(9) + icon + P(5) + words + P(9));
     for (const uint64_t c : {idle, held}) {
       // (the box is made after its words, whose width it needs, and then put behind them)
@@ -607,25 +1367,61 @@ void Frame(uint64_t menu) {
     Touch(front, kIdSort, x - bw, by, bw, bh, idle, held);
     x -= bw + P(8);
   }
+  if (g_p.cannot > 0 && (g_p.hidden > 0 || g_p.rows > g_p.cannot)) {  // an eye: what cannot be started, shown or not
+    const float bh = P(24), by = top + (head - bh) * 0.5f, icon = P(17);
+    const uint64_t idle = Container(0), held = Container(0);
+    for (const uint64_t c : {idle, held}) {
+      RoundRect(c, c == idle ? kButton : kButtonHeld, 0, 0, bh, bh, P(4));
+      Art(c, g_p.hidden ? "mod_job_eye_off.rgb" : "mod_job_eye.rgb", kWhite, (bh - icon) * 0.5f, (bh - icon) * 0.5f, icon, 64.0f);
+    }
+    Touch(front, kIdHide, x - bh, by, bh, bh, idle, held);
+    x -= bh + P(8);
+  }
   for (const auto& [button, picture] : {std::pair<int, int>{0x1c, 0x16}, {0x14, 0xf}}) {
     const uint64_t e = page[button], in = page[picture];
     if (!e || !in) continue;
-    const float iw = static_cast<float>(Width(in)), ih = static_cast<float>(Height(in));
-    SetPosition(e, std::round(x - iw - Left(in)), std::round(top + (head - ih) * 0.5f - Top(in)));
+    float iw = static_cast<float>(Width(in)), ih = static_cast<float>(Height(in));
+    float ix = static_cast<float>(Left(in)), iy = static_cast<float>(Top(in));
+    if (g_p.general) {
+      std::array<float, 4> d{1e9f, 1e9f, -1e9f, -1e9f};
+      DrawnBox(e, 0, 0, 1, 1, d);
+      const float x0 = d[0], y0 = d[1], x1 = d[2], y1 = d[3];
+      if (x1 > x0) {
+        ix = x0, iy = y0, iw = x1 - x0, ih = y1 - y0;
+      } else {  // a picture whose file is not loaded yet: fitted to its place when it is, with its pressed copy beside it
+        iw = ih = P(24);
+        for (const uint64_t q : {in, page[picture + 1]}) {
+          if (!q || Ref<uint64_t>(q) != At(kVtGraphic)) continue;
+          const Pending p{q, ix, iy + P(12), P(24), P(24), true};
+          if (!FitPicture(p)) SetScale(q, kUnsized, kUnsized), g_p.pending.push_back(p);
+        }
+      }
+    }
+    SetPosition(e, std::round(x - iw - ix), std::round(top + (head - ih) * 0.5f - iy));
     x -= iw + P(8);
   }
 
   // Name and number of jobs.
-  Text(front, Say(7, 0, 0), true, 21, kWhite, P(78), top + P(5), x - P(78));
-  Text(front, std::to_string(g_p.rows) + (g_p.rows == 1 ? " job" : " jobs"), false, 11.5f, kDim, P(78), top + P(31), x - P(78));
+  const std::string building = g_p.general && !g_p.character ? BuildingPicture() : std::string();
+  const bool disc = g_p.character || !building.empty();
+  const float name_x = disc ? P(78) : P(kPad);
+  std::string under = g_p.general ? GeneralCount() : std::to_string(g_p.rows) + (g_p.rows == 1 ? " job" : " jobs");
+  if (g_p.hidden) under += (under.empty() ? "" : ", ") + std::to_string(g_p.hidden) + " hidden";
+  Text(front, Say(7, 0, 0), true, g_p.general ? 19 : 21, kWhite, name_x, top + (under.empty() && Count(menu, 0x28) <= 0 ? P(14) : P(5)), x - name_x);
+  const Words counted = Text(front, under, false, 11.5f, kDim, name_x, top + P(31), x - name_x);
+  if (g_p.general && Count(menu, 0x28) > 0) {  // what the building holds, after the count
+    float sx = name_x + counted.w + (counted.w > 0.0f ? P(10) : 0.0f);
+    sx += Text(front, Say(3, 0x28, 0), true, 11.5f, kWhite, sx, top + P(31), P(120)).w + P(4);
+    Picture(front, 5, 0, sx, top + P(38), P(14), 0x28);
+  }
 
   // The portrait: the character's own picture (0xf80b3c gives its file) on a grey disc, under a white ring.
   const float d = P(62);
-  Art(front, "mod_job_disc.rgb", kFaceBack, P(8), 0, d, 128.0f);
-  {
+  if (disc) {
+    Art(front, "mod_job_disc.rgb", kFaceBack, P(8), 0, d, 128.0f);
     TempString file;
-    Call(0xf80b3c, Regs{g_p.character, Addr(&file)});
-    const char* const name = reinterpret_cast<const char*>(file.w[0]);
+    if (g_p.character) Call(0xf80b3c, Regs{g_p.character, Addr(&file)});
+    const char* const name = g_p.character ? reinterpret_cast<const char*>(file.w[0]) : building.c_str();
     if (name && *name) {
       if (g_log) Log("[joblist] portrait %s\n", name);
       const uint64_t e = Art(front, name, kWhite, 0, 0, 1.0f, 1.0f);
@@ -635,8 +1431,8 @@ void Frame(uint64_t menu) {
         g_p.pending.push_back(p);
       }
     }
+    Art(front, "mod_job_ring.rgb", kWhite, P(8), 0, d, 128.0f);
   }
-  Art(front, "mod_job_ring.rgb", kWhite, P(8), 0, d, 128.0f);
 
   // Close, over the top right corner, with the game's own id for it.
   const float c = P(24), room_around = P(5);
@@ -649,6 +1445,11 @@ void Frame(uint64_t menu) {
   g_p.list = list, g_p.foot = foot, g_p.foot_in = foot_in;
   g_p.list_y = list_y, g_p.top = top, g_p.bottom = bottom, g_p.radius = r;
   static int said = 0;
+  if (g_p.general) {
+    Log("[joblist] window of %d rows (%s), %d wide, list %.0f of %.0f high, %lld bytes left\n", g_p.rows, GeneralCount().c_str(),
+        g_p.width, visible, content, static_cast<long long>(Ref<int64_t>(Ref<uint64_t>(menu + 0x18) + 0x18)));
+    return;
+  }
   if (g_log || said++ < 20)
     Log("[joblist] %d jobs (%d need something, %d locked), sort %s, %d wide, list %.0f of %.0f high, costumes %s, %lld bytes left\n",
         g_p.rows, g_p.go_to >= 0 ? g_p.locked - g_p.go_to : 0, g_p.rows - g_p.locked, kSortKeys[Sort()], g_p.width, visible,
@@ -702,6 +1503,34 @@ std::array<float, 4> IdleButton() {
   return {x0, y0, x1, y1};
 }
 
+// Who opened the panel. A press on the idle citizens button reaches the HUD's press method 0x125a3e4(handler, id), which
+// picks the next citizen and selects them within the same call (0xf081c8, the citizen's touch method 0x104bbe0). Every
+// route to a citizen's panel, that one included, goes through 0x123e0a8(state machine, params), so the note is taken
+// there: each opening replaces the last one's.
+constexpr uint64_t kIdleButtonId = 0x1ae7234;  // the id of IdleCharacterButton, filled in when the library starts
+bool g_idle_press = false, g_from_idle = false;
+void HudPressHook(Hooked& h) {
+  if (static_cast<int32_t>(h.X(1)) != Ref<int32_t>(At(kIdleButtonId))) {
+    h.Original();
+    return;
+  }
+  g_idle_press = true;
+  h.Original();
+  g_idle_press = false;
+}
+void SelectHook(Hooked& h) {
+  g_from_idle = g_idle_press;
+  if (g_log) Log("[joblist] a citizen's panel opens, %s\n", g_from_idle ? "from the idle button" : "not from the idle button");
+  h.Original();
+}
+
+// Whether this list goes beside the idle button: never, always, or only when that button opened it.
+bool AtIdleButton() {
+  const char* const v = Setting("ARC_JOB_LIST_CORNER");
+  if (!v || !*v || *v == '0') return false;
+  return strcmp(v, "button") != 0 || g_from_idle;
+}
+
 // The state's per-frame update 0x8932a8. For five frames after a build it puts the panel beside the character (or in the
 // middle); after it, the list goes beside the idle button, or is kept clear of the HUD's bottom bar.
 uint64_t g_state = 0;      // the state whose update ran last, and when
@@ -712,7 +1541,7 @@ void StateUpdateHook(Hooked& h) {
   const bool placing = Ref<int8_t>(state + kStatePlacing) > 0;
   h.Original();
   if (!placing || Ref<int32_t>(state + 0x60) != 0) return;  // (mode 0: the job list; 1 is a busy character's panel)
-  const bool corner = SettingOn("ARC_JOB_LIST_CORNER");
+  const bool corner = AtIdleButton();
   const uint64_t menu = GetMenu(kPanelMenu);
   if (!detail::Showing(menu) || !JobProvider(menu)) return;
   const bool own = g_p.on && g_p.menu == menu && g_p.list;
@@ -737,6 +1566,10 @@ void StateUpdateHook(Hooked& h) {
 
 // The sort button: the next order, and the game's own flag for building the panel again (+0x190, read by its update).
 bool SortPress(uint64_t state, uint64_t id) {
+  if (HidePress(id)) {
+    Ref<uint8_t>(state + kStateRebuild) = 1;
+    return true;
+  }
   if (static_cast<int32_t>(id) != kIdSort) return false;
   const int next = (Sort() + 1) % 3;
   SaveSetting("JobListSort", "ARC_JOB_LIST_SORT", kSortKeys[next]);
@@ -762,9 +1595,20 @@ void InstallJobList() {
   Hook(0xc25924, PanelBuildHook);
   Hook(0xc5d9b8, RowHook);
   Hook(0xc3ef20, LockedRowHook);
+  HookGeneralRows(std::make_index_sequence<kTypes>{});
+  Hook(0x80e4c8, SelectBuildingHook);
+  Hook(0x8e0a10, CensusPressHook);
+  Hook(0x8e0c20, CensusPressHook);
+  Hook(0xc26710, MakeRowHook);
+  Hook(0x85ee54, WindowPressHook);  // buildings with their own jobs, and the same through the state's second base
+  Hook(0x85f6a0, WindowPressHook);
+  Hook(0x904b70, WindowPressHook);  // the dump and the depots
+  Hook(0x905014, WindowPressHook);
   Hook(0x8932a8, StateUpdateHook);
   Hook(0x89485c, PressHook);
   Hook(0x8956b8, PressSecondHook);
+  Hook(0x125a3e4, HudPressHook);
+  Hook(0x123e0a8, SelectHook);
 }
 
 // Once a frame: the row under the mouse shows its blue copy, pictures whose files have arrived are fitted, and the back
@@ -780,6 +1624,36 @@ void JobListFrame(uint64_t mgr, const FrameIn& in) {
       ++i;
     }
   }
+  if (g_p.general) {
+    for (Clock& c : g_clocks) {
+      if (!c.rushing && FrameNumber() % (c.bar[0] ? 4 : 20) != 0) continue;
+      if (c.job) c.job = WhoIs(c.component, c.instance).job;  // (asked again: a job that is over is gone)
+      if (c.bar[0] && c.job) {
+        for (const uint64_t e : c.bar)
+          if (e) RectWidth(e, std::max(1, static_cast<int>(c.bar_w * Done(c.job))));
+        const bool rushing = Rushing(c.job);
+        if (rushing != c.rushing) {
+          for (const uint64_t e : c.spend) rushing ? Hide(e) : Show(e);
+          for (const uint64_t e : c.stop) rushing ? Show(e) : Hide(e);
+          c.rushing = rushing;
+          if (g_log) Log("[joblist] row %d: speeding up %s\n", c.instance, rushing ? "started" : "ended");
+        }
+      }
+      const std::string now = ClockWords(c);
+      if (now.empty() || now == c.said) continue;
+      for (const uint64_t e : c.e) {
+        if (!e) continue;
+        Method(e, 0xb0, Regs{e, Addr(now.c_str()), now.size()});
+        if (c.right > 0.0f) SetPosition(e, std::round(c.right - WordsWidth(e) * c.scale), Ref<float>(e + 0x24));
+      }
+      c.said = now;
+    }
+  }
+  if (g_p.general) {
+    const float y = Ref<float>(g_p.root + 0x24), most = Ref<float>(g_p.menu + 0x98) - HudBar() - P(4) - g_p.bottom;
+    const float ny = std::round(std::max(0.0f, std::min(y, most)));
+    if (ny != y) SetPosition(g_p.root, Ref<float>(g_p.root + 0x14), ny);
+  }
   const float bottom = std::round(Ref<float>(g_p.foot + 0x24) + static_cast<float>(Ref<float>(g_p.foot_in + 0xe4)));
   if (bottom > g_p.top + 2 * g_p.radius && std::fabs(bottom - g_p.bottom) >= 1.0f) {
     g_p.bottom = bottom;
@@ -793,7 +1667,9 @@ void JobListFrame(uint64_t mgr, const FrameIn& in) {
   const bool over = in.mouse_x >= 0 && x >= 0 && x < static_cast<float>(g_p.width) && y >= 0 && y < Ref<float>(g_p.list + kListVisibleH);
   const float at = y - Ref<float>(g_p.list + kListScrollY);
   for (const Row& r : g_p.touch)
-    if (r.touch) Ref<uint8_t>(r.touch + 0x170) = over && at >= r.y && at < r.y + RowHeight();
+    if (r.touch)
+      Ref<uint8_t>(r.touch + 0x170) = over && at >= r.y && at < r.y + (r.h > 0.0f ? r.h : RowHeight()) &&
+                                      (r.w <= 0.0f || (x >= r.x && x < r.x + r.w));
 }
 
 }  // namespace detail

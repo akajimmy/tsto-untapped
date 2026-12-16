@@ -135,12 +135,20 @@ if ($settings.ContainsKey("StoreSort") -and $settings.StoreSort -match '^(store|
 if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[A-Za-z0-9_,:]+$') {
     $envs.ARC_STORE_FILTERS = $settings.StoreFilters
 }
-# JobList (2026-12-16): enhanced = the new character job list (ARC_JOB_LIST), vanilla or no line = the game's own.
+# JobList (2026-12-16): enhanced = the new lists for jobs, buildings and the census (ARC_JOB_LIST), vanilla or no line = the game's own.
+# CensusSort: idle, name or time, the Town Census's order, written by its sort button (ARC_CENSUS_SORT).
 # JobListSort: game, time or hour, written by the game when its sort button is pressed (ARC_JOB_LIST_SORT).
-# JobListAtIdle: yes = a job list, either one, opens beside the idle citizens button (ARC_JOB_LIST_CORNER).
+# JobListAtIdle: yes = a job list, either one, opens beside the idle citizens button (ARC_JOB_LIST_CORNER); button = only
+# when that button opened it.
 if ($settings.ContainsKey("JobList") -and $settings.JobList -eq "enhanced") { $envs.ARC_JOB_LIST = "1" }
+# JobListCannot: show or hide, the jobs that cannot be started now, written by the eye button (ARC_JOB_LIST_CANNOT).
+if ($settings.ContainsKey("JobListCannot") -and $settings.JobListCannot -match '^(show|hide)$') { $envs.ARC_JOB_LIST_CANNOT = $settings.JobListCannot }
+if ($settings.ContainsKey("CensusSort") -and $settings.CensusSort -match '^(idle|name|time)$') { $envs.ARC_CENSUS_SORT = $settings.CensusSort }
 if ($settings.ContainsKey("JobListSort") -and $settings.JobListSort -match '^(game|time|hour)$') { $envs.ARC_JOB_LIST_SORT = $settings.JobListSort }
-if ($settings.ContainsKey("JobListAtIdle") -and $settings.JobListAtIdle -eq "yes") { $envs.ARC_JOB_LIST_CORNER = "1" }
+if ($settings.ContainsKey("JobListAtIdle")) {
+    if ($settings.JobListAtIdle -eq "yes") { $envs.ARC_JOB_LIST_CORNER = "1" }
+    if ($settings.JobListAtIdle -eq "button") { $envs.ARC_JOB_LIST_CORNER = "button" }
+}
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

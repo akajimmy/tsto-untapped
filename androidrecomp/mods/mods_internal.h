@@ -163,9 +163,10 @@ struct StoreGridCardOut {
 void StoreGridCard(uint64_t menu, uint64_t arg, uint32_t instance, const StoreGridCardIn& in, StoreGridCardOut* out);
 // A text column with the given words in the look of a page's element (store_layout_src.cpp PlainText); its width
 // and height by the element's methods +0x38 / +0x40. Align (read by 0x142d210): bits 1 and 0 across, 2 centred,
-// else bit 0; bits 2, 3 and 4 down. 6 is centred on x with y its top, 4 starts at x.
+// else bit 0; bits 2, 3 and 4 down. 6 is centred on x with y its top, 4 starts at x. fonts: another provider's font
+// method to ask instead of the menu's own (one that does not read its provider for that page).
 uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, const std::string& words,
-                        float width, uint64_t align = 6);
+                        float width, uint64_t align = 6, uint64_t fonts = 0);
 int32_t StoreElementWidth(uint64_t e);
 int32_t StoreElementHeight(uint64_t e);
 // The text's words' own width (store_layout_src.cpp; the width method gives the width the column was given).
@@ -241,7 +242,7 @@ bool WeatherGridSource(game::Hooked& h);
 bool WeatherUpdateSource(game::Hooked& h, uint64_t (*grid_for)(uint64_t tile));
 void InstallTown();
 // joblist.cpp: the new character job list (ARC_JOB_LIST=1) and opening a job list beside the idle citizens button
-// (ARC_JOB_LIST_CORNER=1), both off unless set.
+// (ARC_JOB_LIST_CORNER=1, or =button for only when that button opened it), both off unless set.
 void InstallJobList();
 void JobListFrame(uint64_t mgr, const FrameIn& in);
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)

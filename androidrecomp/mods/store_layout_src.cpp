@@ -100,10 +100,11 @@ inline uint64_t PressArea(uint64_t menu, uint64_t arg, uint64_t id, float width,
 // menu's block, made by the text column's maker 0x13fdf80(element, font, chars, count, width, size, align, 0, -1,
 // colours); align 6 centres on the position. Inside a hook only (the maker's last two arguments are on the stack).
 uint64_t PlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, const std::string& words,
-                   float width, uint64_t align = 6) {
+                   float width, uint64_t align = 6, uint64_t fonts = 0) {
   const uint64_t provider = Ref<uint64_t>(menu + 0x28);
   alignas(4) int32_t size = 0;
-  const uint64_t font = Method(provider, 0x10, Regs{provider, index, page, instance, Addr(&size)}).x0;
+  const Regs which{provider, index, page, instance, Addr(&size)};
+  const uint64_t font = fonts ? Call(fonts, which).x0 : Method(provider, 0x10, which).x0;
   if (!font) return 0;
   const uint64_t block = Ref<uint64_t>(menu + 0x18);
   const uint64_t e = Ref<uint64_t>(block + 8);
@@ -820,8 +821,8 @@ void LogStoreLayout(const char* mode, uint64_t menu) {
 }
 
 uint64_t StorePlainText(uint64_t menu, uint64_t index, uint64_t page, uint64_t instance, const std::string& words,
-                        float width, uint64_t align) {
-  return PlainText(menu, index, page, instance, words, width, align);
+                        float width, uint64_t align, uint64_t fonts) {
+  return PlainText(menu, index, page, instance, words, width, align, fonts);
 }
 int32_t StoreElementWidth(uint64_t e) { return Width(e); }
 int32_t StoreElementHeight(uint64_t e) { return Height(e); }

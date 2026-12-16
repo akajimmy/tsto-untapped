@@ -2789,10 +2789,10 @@ int main(int argc, char** argv) {
           // panel builder 0x801f30(state, mode +0x2b4), which hides menu 19, rebuilds the rows and shows it again.
           // So the byte is set here and the game rebuilds the panel at the new size on the next frame.
           bool panel_hidden = false;
-          if (other < 0 && panel_open && any_hud && handler) {
+          if (other < 0 && panel_open) {  // (the census hides the HUD)
             panel_hidden = mods::RequestBuildingPanelRefresh();  // mods\town.cpp
             fprintf(stderr, "[window] building panel (menu 19): %s\n",
-                    panel_hidden ? "refresh requested from GameState_BuildingSelected (+0x2d5)" : "state not found, left as is");
+                    panel_hidden ? "refresh requested from its state" : "state not found, left as is");
           }
           // With any other menu up (a popup, the store, a dialog) nothing is touched: the HUD handler keeps the
           // HUD hidden while it is open and re-shows it, freshly laid out, when it closes (run pp1). Hiding and
@@ -4493,6 +4493,11 @@ int main(int argc, char** argv) {
                 // clickindicator=TYPE/DX/DY: DX, DY pixels from the centre of its icon instead.
                 out.push_back({f, "mdownind=" + act.substr(15)});
                 out.push_back({f + 2, "mupind"});
+              } else if (act.rfind("clickid=", 0) == 0) {
+                // clickid=HEX (test tooling, 2026-12-16): the same on the highest button on screen whose id is HEX or
+                // one of the 63 after it (a list's rows count up from one id), wherever its window opened.
+                out.push_back({f, "mdownid=" + act.substr(8)});
+                out.push_back({f + 2, "mupid"});
               } else if (act.rfind("click=", 0) == 0) {
                 // click=XxY (test tooling, 2026-12-02): the same through the window's mouse queue (mdown / mup),
                 // so the mouse path (ARC_MOUSE_UI) sees it as a real click.
@@ -5080,6 +5085,25 @@ int main(int argc, char** argv) {
           }
           if (a == "mupind") {
             if (ind_x >= 0) window.InjectMouse(arc::Window::Pointer::Up, ind_x, ind_y);
+            return true;
+          }
+          static int id_x = -1, id_y = -1;
+          if (a.rfind("mdownid=", 0) == 0) {
+            const int32_t want = static_cast<int32_t>(strtol(a.c_str() + 8, nullptr, 16));
+            std::vector<UiBox> all;
+            button_at(-100000, -100000, false, &all);
+            id_x = id_y = -1;
+            for (const auto& b : all) {
+              const int x = static_cast<int>((b.x0 + b.x1) / 2), y = static_cast<int>((b.y0 + b.y1) / 2);
+              if (b.id < want || b.id >= want + 64 || x < 0 || y < 0 || x >= window.width() || y >= window.height()) continue;
+              if (id_y < 0 || y < id_y) id_x = x, id_y = y;
+            }
+            fprintf(stderr, "[script] clickid %#x: %s %d,%d\n", want, id_x < 0 ? "NOT FOUND" : "at", id_x, id_y);
+            if (id_x >= 0) window.InjectMouse(arc::Window::Pointer::Down, id_x, id_y);
+            return true;
+          }
+          if (a == "mupid") {
+            if (id_x >= 0) window.InjectMouse(arc::Window::Pointer::Up, id_x, id_y);
             return true;
           }
           static int tap_x = -1, tap_y = -1;

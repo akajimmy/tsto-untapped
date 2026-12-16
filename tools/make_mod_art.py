@@ -165,7 +165,26 @@ def job_pieces():
             d.rectangle([cx - w / 2, min(base, tail), cx + w / 2, max(base, tail)], fill=WHITE)
             d.polygon([(cx, tip), (cx - hw, base), (cx + hw, base)], fill=WHITE)
 
-    return {"job_ring": make(128, ring), "job_disc": make(128, disc), "job_close": make(96, close((221, 51, 51, 255))),
+    def arrow(d, n):  # after what a press does
+        a, b, w = n * 0.34, n * 0.68, round(n * 0.15)
+        p = [(a, n * 0.16), (b, n * 0.5), (a, n * 0.84)]
+        d.line(p, fill=WHITE, width=w, joint="curve")
+        for x, y in p:
+            d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=WHITE)
+
+    def eye(off):  # the jobs that cannot be started: shown, or (struck through) not
+        def draw(d, n):
+            w, r = round(n * 0.085), n * 0.56
+            for cy, lo, hi in ((n * 0.5 + r * 0.62, 218, 322), (n * 0.5 - r * 0.62, 38, 142)):
+                d.arc([n / 2 - r, cy - r, n / 2 + r, cy + r], lo, hi, fill=WHITE, width=w)
+            d.ellipse([n * 0.36, n * 0.36, n * 0.64, n * 0.64], fill=WHITE)
+            if off:
+                for width, colour in ((w * 2.6, CLEAR), (w, WHITE)):
+                    d.line([(n * 0.16, n * 0.86), (n * 0.84, n * 0.14)], fill=colour, width=round(width))
+        return draw
+
+    return {"job_arrow": make(32, arrow), "job_eye": make(64, eye(False)), "job_eye_off": make(64, eye(True)),
+            "job_ring": make(128, ring), "job_disc": make(128, disc), "job_close": make(96, close((221, 51, 51, 255))),
             "job_close_on": make(96, close((240, 110, 100, 255))), "job_sort": make(32, sort)}
 
 

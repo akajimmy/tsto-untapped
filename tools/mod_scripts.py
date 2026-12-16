@@ -406,7 +406,7 @@ def write_pictures():
     files.update(store_icon_files())
     files["mod_ico_sortfilter.rgb"] = png_to_rgb(os.path.join(ART, "store_button_sortfilter.png"), premultiply=True)
     files.update(bar_piece_files())
-    for n in ("job_ring", "job_disc", "job_close", "job_close_on", "job_sort"):  # the new job list (mods\\joblist.cpp)
+    for n in ("job_ring", "job_disc", "job_close", "job_close_on", "job_sort", "job_arrow", "job_eye", "job_eye_off"):  # the new job list (mods\\joblist.cpp)
         files[f"mod_{n}.rgb"] = png_to_rgb(os.path.join(ART, n + ".png"), premultiply=True)
     buf = io.BytesIO()
     entries = []

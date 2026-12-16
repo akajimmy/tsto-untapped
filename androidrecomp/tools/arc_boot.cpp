@@ -3391,6 +3391,7 @@ int main(int argc, char** argv) {
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
         bool store = false;   // the drag is the store's rows or scrollbar (mods::StoreDragStart): no touch
         bool miss = false;    // a press held back from touch: left on no button, or any right press
+        bool away = false;    // ... and it is outside the open dialog: the click closes that (dialog_box)
         bool pan = false;     // ... and it is the right button: moving more than kDrag becomes a touch drag (a pan)
         bool list = false;    // the held button is in a popup or other non-HUD menu (kept for logging and later use)
         std::chrono::steady_clock::time_point down_t{};  // when the held-back press went down
@@ -3480,6 +3481,7 @@ int main(int argc, char** argv) {
       // element's matrix, 0x13de0e4). Hits in a popup or other non-HUD menu win over the HUD's; within one menu
       // the last in drawing order wins. verbose logs every hit.
       struct UiBox { int menu; int id; float x0, y0, x1, y1; };
+      int last_hit_menu = -1;       // the screen the last button_at hit is in
       bool last_hit_popup = false;  // the last button_at hit is in a non-HUD menu (popup, store): a drag may scroll it
       auto button_at = [&](int px, int py, bool verbose, std::vector<UiBox>* all = nullptr) -> uint64_t {
         const uint64_t base = ctx.image_base;
@@ -3525,7 +3527,7 @@ int main(int argc, char** argv) {
               if (verbose)
                 fprintf(stderr, "[mouseui]   hit menu %d button %#llx id %#x box %.0f,%.0f-%.0f,%.0f\n", menu_id,
                         static_cast<unsigned long long>(node), ui_rd4(node + 0x90), x0, y0, x1, y1);
-              if (!hud || !best_popup) { best = node; best_popup = !hud; }
+              if (!hud || !best_popup) { best = node; best_popup = !hud; last_hit_menu = menu_id; }
             }
           }
           const uint64_t holder = ui_rd8(node + 0x138);
@@ -3601,6 +3603,205 @@ int main(int argc, char** argv) {
         }
         last_hit_popup = best && best_popup;
         return best;
+      };
+      // Where the open dialog is (2026-12-16, Nick: "know where the active dialog is if it's open and any click that
+      // doesn't land inside it closes it"): the box round the dark panels (rectangles) of the screen opened last; its
+      // texts and some pictures report more width than they draw, so they count only where there is no panel, and its
+      // buttons (a close button on the corner) are inside wherever they are. Screens that came
+      // within kTogether frames of each other are one dialog (the event hub's frame 99 and its page). False when there is
+      // none: only the HUD, or a screen that is a way of playing in the town or takes a tap anywhere itself. The numbers
+      // are the game's own list of screens (eMenu_ names at 0x1a42040), not an event's.
+      static long menu_since[0x9b] = {};  // the frame each screen began to show, 0 while it does not
+      auto note_menus = [&] {
+        const uint64_t mgr = ui_rd8(ctx.image_base + 0x1ae0128);
+        for (int id = 0; mgr && id <= 0x9a; ++id) {
+          const uint64_t menu = ui_rd8(mgr + 0x80 + id * 8);
+          const bool shows = menu && ui_rdb(menu + 0xa5) == 1;
+          if (!shows) menu_since[id] = 0;
+          else if (!menu_since[id]) menu_since[id] = frames + 1;
+        }
+      };
+      struct DialogBox { int menu = -1; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; bool menus[0x9b] = {}; };
+      auto dialog_box = [&](DialogBox* out, bool verbose) -> bool {
+        static const auto not_dialog = [](int id) {
+          switch (id) {
+            case 0: case 1: case 2: case 3: case 4: case 24: case 25: case 71: case 75:          // the HUDs and maps
+            case 7: case 67: case 98: case 114: case 135:                                        // placing things
+            case 42: case 51: case 68: case 87: case 88: case 107: case 121: case 129:           // games in the town
+            case 8: case 9: case 10: case 11:                                                    // talking: a tap goes on
+            case 31: case 34: case 35: case 66: case 110: case 152: case 153: case 154:          // loading, first start
+            case 117: case 123: case 125: case 137: case 138: case 149:                          // effects over the town
+              return true;
+            default: return false;
+          }
+        };
+        constexpr long kTogether = 45;
+        note_menus();
+        long last = 0;
+        for (int id = 0; id <= 0x9a; ++id)
+          if (menu_since[id] && !not_dialog(id)) last = std::max(last, menu_since[id]);
+        if (!last) return false;
+        const uint64_t B = ctx.image_base, mgr = ui_rd8(B + 0x1ae0128);
+        const float W = static_cast<float>(window.width()), H = static_cast<float>(window.height());
+        struct At { float a, b, c, d, tx, ty; };
+        struct Area { float x0, y0, x1, y1; };
+        int visited = 0;
+        bool panels = true;  // rectangles first; everything else only when there are none
+        uint64_t chain[32] = {};
+        std::function<void(uint64_t, const At&, int, const Area&)> walk = [&](uint64_t node, const At& P, int depth, const Area& C) {
+          if (!node || depth > 24 || ++visited > 20000) return;
+          const uint64_t vt = ui_rd8(node);
+          if (vt < B + 0x1900000 || vt > B + 0x1b10000) return;
+          if (depth > 0 && ui_rdb(node + 0xd1) != 1) return;  // not drawn (as in button_at)
+          const bool shown = ui_rdb(node + 0xcd) != 0 && ui_rdb(node + 0xce) == 0;  // what its draw asks (0x13fb8b8)
+          chain[depth] = (vt - B) << 4 | (shown ? 1 : 0);
+          const At L{ui_rdf(node + 0x8), ui_rdf(node + 0xc), ui_rdf(node + 0x18), ui_rdf(node + 0x1c), ui_rdf(node + 0x14),
+                     ui_rdf(node + 0x24)};
+          At M{P.a * L.a + P.b * L.c, P.a * L.b + P.b * L.d, P.c * L.a + P.d * L.c, P.c * L.b + P.d * L.d,
+               P.a * L.tx + P.b * L.ty + P.tx, P.c * L.tx + P.d * L.ty + P.ty};
+          const float w = static_cast<float>(ui_rd4(node + 0xb8)), h = static_cast<float>(ui_rd4(node + 0xbc));
+          Area R{1e9f, 1e9f, -1e9f, -1e9f};
+          for (int k = 0; k < 4; ++k) {
+            const float lx = k & 1 ? w : 0, ly = k & 2 ? h : 0;
+            const float sx = M.a * lx + M.b * ly + M.tx, sy = M.c * lx + M.d * ly + M.ty;
+            R = Area{std::min(R.x0, sx), std::min(R.y0, sy), std::max(R.x1, sx), std::max(R.y1, sy)};
+          }
+          R = Area{std::max(R.x0, C.x0), std::max(R.y0, C.y0), std::min(R.x1, C.x1), std::min(R.y1, C.y1)};
+          const uint64_t holder = ui_rd8(node + 0x138), list = ui_rd8(node + 0xe0);
+          const bool scroller = vt == B + 0x1a51e50 && holder;
+          int children = 0;
+          auto into = [&](uint64_t v, const At& m, const Area& c) {
+            const uint64_t q0 = ui_rd8(v), q1 = ui_rd8(v + 8);
+            if (!q0 || q1 < q0 || (q1 - q0) % 8 || q1 - q0 > 8 * 2000) return;
+            for (uint64_t q = q0; q < q1; q += 8) ++children, walk(ui_rd8(q), m, depth + 1, c);
+          };
+          if (scroller) {  // its contents are cut to its own area, which is the dialog's whatever is in it
+            into(ui_rd8(holder + 0xe0), M, R);
+          } else {
+            if (list) into(list, M, C);
+            if (!children && holder && ui_rd8(holder + 0xe0)) into(ui_rd8(holder + 0xe0), M, C);
+          }
+          if (children && !scroller) return;
+          if (!(w > 0 && h > 0) || R.x1 <= R.x0 || R.y1 <= R.y0 || R.x1 <= 0 || R.y1 <= 0 || R.x0 >= W || R.y0 >= H) return;
+          const bool rect = vt == B + 0x1a51b78;
+          const uint32_t alpha = static_cast<uint32_t>(ui_rd4(node + 0xb4)) & 0xff;
+          if (rect != panels || !shown || (rect && !alpha)) return;
+          const bool whole = R.x0 <= 0.02f * W && R.y0 <= 0.02f * H && R.x1 >= 0.98f * W && R.y1 >= 0.98f * H;
+          if (verbose && (whole || R.x0 < out->x0 - 1 || R.y0 < out->y0 - 1 || R.x1 > out->x1 + 1 || R.y1 > out->y1 + 1)) {
+            fprintf(stderr, "[dialog]   element vt %#llx alpha %#x box %.0f,%.0f-%.0f,%.0f%s in", static_cast<unsigned long long>(vt - B),
+                    alpha, R.x0, R.y0, R.x1, R.y1, whole ? " the whole window" : "");
+            for (int k = 0; k < depth; ++k) fprintf(stderr, " %llx", static_cast<unsigned long long>(chain[k]));
+            fprintf(stderr, "\n");
+          }
+          if (whole && rect && alpha != 0xff) return;  // a layer that darkens what is behind
+          // A drawer's closed part (the original store's categories, 943 px beyond its left edge): the game cuts it off
+          // when drawing. A dialog does not start outside the window.
+          if (!whole && rect && (R.x0 < -0.02f * W || R.y0 < -0.02f * H || R.x1 > 1.02f * W || R.y1 > 1.02f * H)) return;
+          out->x0 = std::min(out->x0, R.x0), out->y0 = std::min(out->y0, R.y0);
+          out->x1 = std::max(out->x1, R.x1), out->y1 = std::max(out->y1, R.y1);
+        };
+        for (int pass = 0; pass < 2 && out->x1 < out->x0; ++pass) {
+          panels = pass == 0;
+          for (int id = 0; id <= 0x9a; ++id) {
+            if (!menu_since[id] || not_dialog(id) || menu_since[id] < last - kTogether) continue;
+            const uint64_t menu = ui_rd8(mgr + 0x80 + id * 8);
+            if (verbose) fprintf(stderr, "[dialog]  screen %d, showing since frame %ld%s\n", id, menu_since[id], pass ? ", no panels" : "");
+            out->menu = id;
+            out->menus[id] = true;
+            walk(ui_rd8(menu + 0x10), At{1, 0, 0, 1, 0, 0}, 0, Area{-1e9f, -1e9f, 1e9f, 1e9f});
+          }
+        }
+        if (verbose)
+          fprintf(stderr, "[dialog] frame %ld screen %d box %.0f,%.0f-%.0f,%.0f\n", frames, out->menu, out->x0, out->y0, out->x1, out->y1);
+        return out->x1 > out->x0 && out->y1 > out->y0;
+      };
+      // The connection error screen: Back there asks to quit the game instead of closing anything. Told as the game's
+      // Back handler (0x9db1a0) tells it: the main state machine's current state (+0x28) is its ErrorState entry.
+      auto error_state = [&]() -> bool {
+        const uint64_t B = ctx.image_base, machine = ui_rd8(B + 0x1adf5d0);
+        if (!machine || !(ui_rdb(B + 0x1ae0570) & 1)) return false;
+        const int32_t key = ui_rd4(B + 0x1ae0568);
+        uint64_t n = ui_rd8(machine + 0x58);
+        for (int k = 0; n && k < 64; ++k) {
+          const int32_t at = ui_rd4(n + 0x20);
+          if (at == key) return ui_rd8(machine + 0x28) && ui_rd8(machine + 0x28) == ui_rd8(n + 0x28);
+          n = ui_rd8(n + (at < key ? 8 : 0));
+        }
+        return false;
+      };
+      auto outside_dialog = [&](int x, int y, int* menu) -> bool {
+        static const bool on = [] { const char* v = getenv("ARC_CLICK_AWAY"); return !v || *v != '0'; }();
+        DialogBox d;
+        if (!on || !arc::ShimLoadCompleted() || error_state() || !dialog_box(&d, false)) return false;
+        *menu = d.menu;
+        if (button_at(x, y, false) && last_hit_menu >= 0 && d.menus[last_hit_menu]) return false;
+        constexpr float kEdge = 10;  // (a frame's corners are pictures beside the panels)
+        return x < d.x0 - kEdge || x > d.x1 + kEdge || y < d.y0 - kEdge || y > d.y1 + kEdge;
+      };
+      // The wheel over a list (2026-12-16, Nick: "stops early and won't go further"). It was a finger dragged from the
+      // mouse: rolled on, the finger left the window and the list stood still, and letting go added the game's fling. Now
+      // the list's own glide (0x1406cf0: +0x1cc start in ms, +0x1d0 length, +0x1d4 / +0x1d8 from, +0x1dc / +0x1e0 by) is
+      // aimed at a place between its ends, the ones its clamp 0x1406a64 keeps: 0 and visible less contents height.
+      static uint64_t wheel_list = 0;
+      static float wheel_aim = 0;
+      auto wheel_to_list = [&](int px, int py, int notches) -> bool {
+        const uint64_t B = ctx.image_base, mgr = ui_rd8(B + 0x1ae0128);
+        struct At { float a, b, c, d, tx, ty; };
+        uint64_t found = 0;
+        float scale = 1;
+        int visited = 0;
+        std::function<void(uint64_t, const At&, int)> walk = [&](uint64_t node, const At& P, int depth) {
+          if (!node || depth > 24 || ++visited > 20000) return;
+          const uint64_t vt = ui_rd8(node);
+          if (vt < B + 0x1900000 || vt > B + 0x1b10000) return;
+          if (depth > 0 && ui_rdb(node + 0xd1) != 1) return;
+          const At L{ui_rdf(node + 0x8), ui_rdf(node + 0xc), ui_rdf(node + 0x18), ui_rdf(node + 0x1c), ui_rdf(node + 0x14),
+                     ui_rdf(node + 0x24)};
+          const At M{P.a * L.a + P.b * L.c, P.a * L.b + P.b * L.d, P.c * L.a + P.d * L.c, P.c * L.b + P.d * L.d,
+                     P.a * L.tx + P.b * L.ty + P.tx, P.c * L.tx + P.d * L.ty + P.ty};
+          const uint64_t holder = ui_rd8(node + 0x138), list = ui_rd8(node + 0xe0);
+          // Any list that moves and stops as the plain scrolling list does (its drag and its clamp), not held still.
+          if (holder && ui_rd8(vt + 0xb0) == B + 0x14068d4 && ui_rd8(vt + 0x108) == B + 0x1406a64) {
+            const float x1 = M.tx + M.a * ui_rdf(node + 0x100), y1 = M.ty + M.d * ui_rdf(node + 0x104);
+            if (px >= M.tx && px <= x1 && py >= M.ty && py <= y1 && !ui_rdb(node + 0x191) && !ui_rdb(node + 0x193) &&
+                ui_rdf(node + 0x12c) > ui_rdf(node + 0x104) + 0.5f)
+              found = node, scale = M.d;
+          }
+          for (const uint64_t v : {list, holder ? ui_rd8(holder + 0xe0) : 0}) {
+            const uint64_t q0 = ui_rd8(v), q1 = ui_rd8(v + 8);
+            if (!q0 || q1 < q0 || (q1 - q0) % 8 || q1 - q0 > 8 * 2000) continue;
+            for (uint64_t q = q0; q < q1; q += 8) walk(ui_rd8(q), M, depth + 1);
+          }
+        };
+        // The open dialog's lists; with none open, or only a panel in the town, any (the task list).
+        DialogBox d;
+        const bool only = dialog_box(&d, false) && d.menu != 19;
+        for (int id = 0; mgr && id <= 0x9a; ++id) {
+          const uint64_t menu = ui_rd8(mgr + 0x80 + id * 8);
+          if (!menu || ui_rdb(menu + 0xa5) != 1 || (only && !d.menus[id])) continue;
+          walk(ui_rd8(menu + 0x10), At{1, 0, 0, 1, 0, 0}, 0);
+        }
+        if (!found || !(scale > 0.01f) || !ui_guest(B + 0x145ba68, {})) return false;
+        const uint32_t now = static_cast<uint32_t>(ctx.x[0]);
+        constexpr float kNotch = 120;  // window pixels
+        constexpr uint32_t kGlideMs = 120;
+        const float end = ui_rdf(found + 0x104) - ui_rdf(found + 0x12c), at = ui_rdf(found + 0x11c);
+        const bool going = found == wheel_list && ui_rd4(found + 0x1d0) == static_cast<int32_t>(kGlideMs) &&
+                           std::fabs(ui_rdf(found + 0x1d8) + ui_rdf(found + 0x1e0) - wheel_aim) < 0.5f;
+        wheel_aim = std::max(end, std::min(0.0f, (going ? wheel_aim : at) + notches * kNotch / scale));
+        wheel_list = found;
+        auto put = [&](int off, auto v) { memcpy(reinterpret_cast<void*>(found + off), &v, 4); };
+        put(0x1cc, now), put(0x1d0, kGlideMs);
+        put(0x1d4, ui_rdf(found + 0x118)), put(0x1dc, 0.0f);
+        put(0x1d8, at), put(0x1e0, wheel_aim - at);
+        static int said = 0;
+        if (said < 400) {
+          ++said;
+          fprintf(stderr, "[wheel] frame %ld list %#llx: %d notches at %d,%d, from %.1f to %.1f of %.1f%s\n", frames,
+                  static_cast<unsigned long long>(found), notches, px, py, at, wheel_aim, end,
+                  wheel_aim <= end ? " (the end)" : wheel_aim >= 0 ? " (the top)" : "");
+        }
+        return true;
       };
       // What is under window point (px, py), everything at once (2026-12-02, Nick: "develop a method to know what is
       // being clicked on more generically" and "hit boxes ... will frequently overlap"). Logs "[whatat]" lines:
@@ -3887,6 +4088,16 @@ int main(int argc, char** argv) {
         if (q.kind == arc::Window::Pointer::Down) {
           mui = MouseUi{};
           fprintf(stderr, "[mouseui] frame %ld down %d,%d\n", frames, q.x, q.y);
+          int dialog = -1;
+          if (outside_dialog(q.x, q.y, &dialog)) {  // nothing under it is pressed; a drag still pans
+            fprintf(stderr, "[mouseui] outside the open dialog (screen %d)\n", dialog);
+            mui.miss = mui.away = true;
+            mui.down_x = q.x;
+            mui.down_y = q.y;
+            mui.down_t = std::chrono::steady_clock::now();
+            mui.down_frame = frames;
+            return true;
+          }
           const uint64_t b = button_at(q.x, q.y, true);
           if (!b && touch_clicks) return false;
           if (!b) {
@@ -3948,6 +4159,14 @@ int main(int argc, char** argv) {
         if (mui.miss) {
           if (q.kind == arc::Window::Pointer::Up) {
             mui.miss = false;
+            if (mui.away) {
+              int dialog = -1;
+              if (!outside_dialog(mui.down_x, mui.down_y, &dialog)) return true;  // it closed by itself meanwhile
+              const bool ok = key_pressed && key_released && call(key_pressed, {4}) && call(key_released, {4});
+              fprintf(stderr, "[mouseui] frame %ld up: click outside, screen %d: Back %s\n", frames, dialog, ok ? "sent" : "FAILED");
+              if (!ok) alive = false;
+              return true;
+            }
             if (!mui.pan) {
               // A plain left click on no button and no indicator: one whole touch tap where it was pressed, press
               // and release in the same frame, which the game reads as a tap (see the wheel notes in window.h). The
@@ -4110,6 +4329,12 @@ int main(int argc, char** argv) {
         }
         bool z = true;
         if (arc::ShimTakeVideoStop(&z)) video_end(z, "stopped by the game");
+      }
+      {
+        int wx = 0, wy = 0;
+        if (const int n = window.TakeListNotches(&wx, &wy)) {
+          if (!video_on && !wheel_to_list(wx, wy, n)) window.DragForWheel(n, wx, wy);
+        }
       }
       arc::Window::Pointer p;
       while (alive && window.NextPointer(&p)) {
@@ -5020,6 +5245,11 @@ int main(int argc, char** argv) {
           // indicators (test tooling, 2026-12-02): every indicator tap button: type, item, screen box, drawn.
           // mdownind=TYPE / mupind: clickindicator's two halves (see the script parser).
           // buttons (test tooling, 2026-12-02): every drawn menu button's box as the mouse path computes it.
+          if (a == "dialogbox") {  // (test tooling, 2026-12-16) what dialog_box finds, and what made it that large
+            DialogBox d;
+            if (!dialog_box(&d, true)) fprintf(stderr, "[dialog] frame %ld none open\n", frames);
+            return true;
+          }
           if (a == "buttons") {
             std::vector<UiBox> all;
             button_at(-100000, -100000, false, &all);
@@ -6182,6 +6412,7 @@ int main(int argc, char** argv) {
           }
           return false;
         };
+        note_menus();
         for (const WinStep& st : steps) {
           if (st.frame != frames + 1) continue;
           if (st.action.rfind("shot=", 0) == 0) pending_shot = st.action.substr(5);

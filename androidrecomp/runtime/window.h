@@ -68,6 +68,16 @@ class Window {
   void SetWheelStore(bool store) { wheel_store_ = store; }
   int TakeStoreNotches() { const int n = store_notches_; store_notches_ = 0; return n; }
   int StoreWheelX() const { return store_wheel_x_; }  // where the mouse was for them, across the window
+  // Notches over a list (+ = away from the user) and where the mouse was: the host moves the list under it itself, and
+  // hands them back (DragForWheel) when there is none there it knows (local, 2026-12-16).
+  int TakeListNotches(int* x, int* y) {
+    const int n = list_notches_;
+    list_notches_ = 0;
+    *x = list_wheel_x_;
+    *y = list_wheel_y_;
+    return n;
+  }
+  void DragForWheel(int notches, int x, int y);
 
   // Where the mouse is over the window, in its pixels; false when it is elsewhere (a list row lights up under it).
   bool MouseOver(int* x, int* y) const;
@@ -204,6 +214,7 @@ class Window {
   bool wheel_store_ = false;
   int store_notches_ = 0;
   int store_wheel_x_ = 0;
+  int list_notches_ = 0, list_wheel_x_ = 0, list_wheel_y_ = 0;
   int pinch_pending_ = 0;     // signed pixels of half-spread still to apply
   bool pinch_active_ = false;
   int pinch_cx_ = 0, pinch_cy_ = 0, pinch_half_ = 0;

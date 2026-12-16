@@ -209,6 +209,12 @@ void CensusUpdateHook(Hooked& h) {
   Call(0xc28c84, Regs{Call(0x1293234, Regs{mgr, 0x13, 1}).x0, 0});
   Call(0x1292e70, Regs{mgr, 0x13, state + 0x28, 0, 0, 0});
   Call(0x129467c, Regs{state + 0x30});
+  // Then the entry centres it on the screen (0xe1b9dc: menu, and a box of x, y, z, width, height). Without that it stayed
+  // at the left edge after a resize (2026-12-16, regression case building-windows).
+  const uint64_t menu = Call(0x1293234, Regs{mgr, 0x13, 1}).x0, ui = Ref<uint64_t>(At(0x1ae46a8));
+  if (!menu || !ui) return;
+  alignas(8) float box[6] = {0, 0, 0, Ref<float>(menu + 0x94), Ref<float>(menu + 0x98), 0};
+  Call(0xe1b9dc, Regs{Ref<uint64_t>(ui + 0xc0), menu, reinterpret_cast<uint64_t>(box)});
 }
 
 // WholeLandSession (singleton class 11BGSingletonI16WholeLandSessionE; method 5 0xdd66d0 is its per-frame update,

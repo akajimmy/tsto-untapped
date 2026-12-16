@@ -136,14 +136,14 @@ if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[
     $envs.ARC_STORE_FILTERS = $settings.StoreFilters
 }
 # JobList (2026-12-16): enhanced = the new lists for jobs, buildings and the census (ARC_JOB_LIST), vanilla or no line = the game's own.
-# CensusSort: idle, name or time, the Town Census's order, written by its sort button (ARC_CENSUS_SORT).
+# CensusSort: idle, idle-last, name or time, the Town Census's order, written by its sort button (ARC_CENSUS_SORT).
 # JobListSort: game, time or hour, written by the game when its sort button is pressed (ARC_JOB_LIST_SORT).
 # JobListAtIdle: yes = a job list, either one, opens beside the idle citizens button (ARC_JOB_LIST_CORNER); button = only
 # when that button opened it.
 if ($settings.ContainsKey("JobList") -and $settings.JobList -eq "enhanced") { $envs.ARC_JOB_LIST = "1" }
 # JobListCannot: show or hide, the jobs that cannot be started now, written by the eye button (ARC_JOB_LIST_CANNOT).
 if ($settings.ContainsKey("JobListCannot") -and $settings.JobListCannot -match '^(show|hide)$') { $envs.ARC_JOB_LIST_CANNOT = $settings.JobListCannot }
-if ($settings.ContainsKey("CensusSort") -and $settings.CensusSort -match '^(idle|name|time)$') { $envs.ARC_CENSUS_SORT = $settings.CensusSort }
+if ($settings.ContainsKey("CensusSort") -and $settings.CensusSort -match '^(idle|idle-last|name|time)$') { $envs.ARC_CENSUS_SORT = $settings.CensusSort }
 if ($settings.ContainsKey("JobListSort") -and $settings.JobListSort -match '^(game|time|hour)$') { $envs.ARC_JOB_LIST_SORT = $settings.JobListSort }
 if ($settings.ContainsKey("JobListAtIdle")) {
     if ($settings.JobListAtIdle -eq "yes") { $envs.ARC_JOB_LIST_CORNER = "1" }
@@ -223,6 +223,24 @@ if ($modsSkipped) {
         "The game server sent new game scripts. These mods do not fit them and are left out, everything else works:`n`n" +
         (($modsSkipped | Select-Object -Unique) -join "`n") + "`n`nDetails: _mod_update.log in the game folder.",
         "Tapped Out: Untapped - mods left out", "OK", "Information")
+}
+# A loading screen the server sent again with smaller pictures (2026-12-16, the Christmas one: 1422 x 800 in place of
+# 2731 x 1536) keeps the larger ones the game already downloaded: tools\sharp_splash.py writes such a package into the
+# overlays, once per revision. It never stops the launch; without it the game shows the smaller pictures.
+$splashes = @(Get-ChildItem "$work\assets\dlc\*\core-splashes-*-r*" -Directory -ErrorAction SilentlyContinue |
+    Group-Object { $_.Parent.Name + "\" + ($_.Name -replace '-r\d+$', '') } | Where-Object { $_.Count -gt 1 } |
+    ForEach-Object { $_.Group } | ForEach-Object { $_.Parent.Name + "\" + $_.Name })
+if (-not $DryRun -and $splashes -and (Test-Path "$T\tools\sharp_splash.py")) {
+    foreach ($ov in @("overlay", "overlay-nowinter")) {
+        $dir = "$T\mods\$ov"
+        if (-not (Test-Path "$dir\dlc")) { continue }
+        if (-not ($splashes | Where-Object { -not (Test-Path "$dir\dlc\$_") })) { continue }
+        $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { $out = & $py -I "$T\tools\sharp_splash.py" $dir "--assets=$work\assets" 2>&1 }
+        catch { $out = "could not run Python: $_" }
+        $ErrorActionPreference = $eap
+        $out | Out-File -Encoding utf8 "$T\_splash_update.log"
+    }
 }
 if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.

@@ -665,11 +665,9 @@ bool Window::PumpEvents() {
           store_wheel_x_ = over_x;
           break;
         }
-        // Positive y is away from the user, which wants the content to move
-        // the way a finger dragging downwards would move it.
-        if (!wheel_active_ && wheel_pending_ == 0)
-          SDL_GetMouseState(&wheel_x_, &wheel_y_);
-        wheel_pending_ += e.wheel.y * kWheelNotch;
+        list_notches_ += e.wheel.y;
+        list_wheel_x_ = over_x;
+        list_wheel_y_ = over_y;
         break;
       }
       default:
@@ -737,6 +735,12 @@ bool Window::PumpEvents() {
     }
   }
   return open;
+}
+
+// Positive is away from the user, which wants the content to move the way a finger dragging downwards would move it.
+void Window::DragForWheel(int notches, int x, int y) {
+  if (!wheel_active_ && wheel_pending_ == 0) wheel_x_ = x, wheel_y_ = y;
+  wheel_pending_ += notches * kWheelNotch;
 }
 
 bool Window::NextPointer(Pointer* out) {
@@ -1068,8 +1072,9 @@ bool Window::Apply(const std::string& action) {
       store_notches_ += notches;
       store_wheel_x_ = wx;
     } else {
-      if (!wheel_active_ && wheel_pending_ == 0) { wheel_x_ = wx; wheel_y_ = wy; }
-      wheel_pending_ += notches * kWheelNotch;
+      list_notches_ += notches;
+      list_wheel_x_ = wx;
+      list_wheel_y_ = wy;
     }
     fprintf(stderr, "[window] +%.1fs script: wheel %d at %d,%d (%s)\n", ShimSecondsSinceLaunch(), notches, wx, wy,
             wheel_zoom_ && !over_list ? "zoom" : (wheel_store_ ? "store" : "scroll"));

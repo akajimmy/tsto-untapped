@@ -445,6 +445,7 @@ class Install:
         else:
             self.put(src("profiles", "springfield.ini"), "app", "profiles", "springfield.ini")
         self.put(src("tools", "mod_scripts.py"), "app", "tools", "mod_scripts.py")
+        self.put(src("tools", "sharp_splash.py"), "app", "tools", "sharp_splash.py")
         # The local server's start (play.ps1): content not installed is fetched from EA when the game asks for it.
         self.put(src("tools", "tsto_server_fetch.py"), "app", "tools", "tsto_server_fetch.py")
         self.put(src("setup", "ea_content.py"), "app", "tools", "ea_content.py")

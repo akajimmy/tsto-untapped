@@ -740,6 +740,14 @@ bool Rushing(uint64_t job) {
   const uint64_t rush = Method(job, 0x10, Regs{job, 0}).x0;
   return rush && Readable(rush, 8) && Ref<uint64_t>(rush);
 }
+// What a press on a job under way does: start the rush, take it back, or, once the job is over (its state at +0xb0 is 2 or
+// 3), go to it in the town: 0x9650dc only moves the camera there (0xfb0458) and never asks for donuts.
+enum Press { kSpeedUp, kCancel, kGoTo };
+constexpr const char* kPressNames[] = {"Speed Up", "Cancel", "Go To"};
+int PressOf(uint64_t job) {
+  if (Rushing(job)) return kCancel;
+  return job && Readable(job, 0xb4) && (Ref<uint32_t>(job + 0xb0) & ~1u) == 2 ? kGoTo : kSpeedUp;
+}
 float SecondsLeft(uint64_t job) {
   return job && Readable(job, 0x40) ? std::max(0.0f, Call(0xfab338, Regs{job}).s0 - Call(0xfab350, Regs{job}).s0) : 0.0f;
 }
@@ -753,8 +761,8 @@ struct Clock {
   std::string said;
   uint64_t bar[2] = {};           // the filled part of a progress bar, plain and pressed
   float bar_w = 0;                // the whole bar
-  uint64_t spend[2] = {}, stop[2] = {};  // its buttons: Speed Up, and Cancel while that runs
-  bool rushing = false;
+  uint64_t tab[3][2] = {};        // its buttons, by Press: Speed Up, Cancel while that runs, Go To when it is over
+  int press = kSpeedUp;
 };
 struct GeneralRow {
   uint64_t top = 0;
@@ -775,11 +783,11 @@ uint64_t g_building = 0;         // the building last selected (0x80e4c8)
 std::string ClockWords(const Clock& c) { return c.job ? TimeLeft(c.job) : Say(c.element, c.component, c.instance); }
 
 // The census's order.
-constexpr const char* kCensusKeys[] = {"idle", "name", "time"};
-constexpr const char* kCensusNames[] = {"Idle first", "A to Z", "Time left"};
+constexpr const char* kCensusKeys[] = {"idle", "idle-last", "name", "time"};
+constexpr const char* kCensusNames[] = {"Idle first", "Idle last", "A to Z", "Time left"};
 int CensusSort() {
   const char* v = Setting("ARC_CENSUS_SORT");
-  for (int i = 1; v && i < 3; ++i)
+  for (int i = 1; v && i < static_cast<int>(std::size(kCensusKeys)); ++i)
     if (!std::strcmp(v, kCensusKeys[i])) return i;
   return 0;
 }
@@ -840,13 +848,19 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   } else if (waits) {
   } else if (working) {  // a press finishes it now for donuts, so the row says so (Nick, 2026-12-16: "more obvious")
     // ... and while that runs the same press takes it back (Nick: "useful when misclicking").
-    const bool rushing = Rushing(r.who.job);
-    if (g_log && !held) Log("[joblist] a job under way offers %s\n", rushing ? "Cancel" : "Speed Up");
-    const uint64_t spend = Container(parent), stop = Container(parent);
-    side = right - std::min(Tab(spend, act.empty() ? "Speed Up" : "Speed Up  " + act, kPink, w, h, "ICO_GENR_DONUT_MD"),
-                            Tab(stop, Say(0x0d, c, i), kButtonHeld, w, h));
-    Hide(rushing ? spend : stop);
-    if (clock) clock->spend[held ? 1 : 0] = spend, clock->stop[held ? 1 : 0] = stop, clock->rushing = rushing;
+    // ... and a job that is over has nothing left to speed up (Nick, 2026-12-16: "should change to go to").
+    const int press = PressOf(r.who.job);
+    const std::string go = GameWords("UI_GoTo", "Go To");
+    if (g_log && !held) Log("[joblist] a job under way offers %s\n", kPressNames[press]);
+    uint64_t tab[3];
+    for (uint64_t& e : tab) e = Container(parent);
+    side = right - std::min({Tab(tab[kSpeedUp], act.empty() ? "Speed Up" : "Speed Up  " + act, kPink, w, h, "ICO_GENR_DONUT_MD"),
+                             Tab(tab[kCancel], Say(0x0d, c, i), kButtonHeld, w, h), Tab(tab[kGoTo], go, kBlue, w, h)});
+    for (int n = 0; n < 3; ++n) {
+      if (n != press) Hide(tab[n]);
+      if (clock) clock->tab[n][held ? 1 : 0] = tab[n];
+    }
+    if (clock) clock->press = press;
   } else if (!k.time && !person) {
     if (!act.empty()) side = right - Tab(parent, act, k.button, w, h);
   } else {
@@ -1054,7 +1068,9 @@ void GeneralRowHookAt(Hooked& h) { GeneralRowHook(h, static_cast<int>(N)); }
 
 // The same switch in a window of other rows: those busy elsewhere, locked or for sale. The menu builds as many rows of
 // each type as it has counted, so the count is what changes, before it builds; of the rows that can be started (0x06 and
-// 0x07) the locked ones are the last.
+// 0x07) the locked ones are the last. The dump and the depots number their rows through the whole list instead, whatever
+// their types (0x87c638: a record of 0x48 bytes each at provider +0x10, its state at +4; 3 and 8 are the rows that can be
+// started), so there each record is asked for itself.
 void HideRows(uint64_t menu) {
   if (Census()) return;
   int can = Count(menu, 0x1d), cut[2] = {};
@@ -1062,6 +1078,16 @@ void HideRows(uint64_t menu) {
     const int c = 6 + n, all = Count(menu, c);
     const Kind* const k = KindOf(c);
     int open = all;
+    if (Ptr(g_p.provider) == At(kResourceVt)) {
+      const uint64_t v = Ref<uint64_t>(g_p.provider + 0x10), e = Ref<uint64_t>(g_p.provider + 0x18);
+      int locked = 0, i = 0;
+      for (uint64_t r = v; c == 6 && r && r + 0x48 <= e && i < 5000; r += 0x48, ++i) {
+        const int32_t state = Ref<int32_t>(r + 4);
+        locked += (state == 3 || state == 8) && Part(k->lock_part, c, i);
+      }
+      cut[n] = all, can += all - locked, g_p.cannot += locked;  // (MakeRowHook leaves them out one by one)
+      continue;
+    }
     while (open > 0 && Part(k->lock_part, c, open - 1)) --open;
     cut[n] = open, can += open, g_p.cannot += all - open;
   }
@@ -1073,11 +1099,14 @@ void HideRows(uint64_t menu) {
   g_p.rows -= g_p.hidden;
 }
 // Every row is made by 0xc26710(menu, type, instance, height so far, parent), which returns the new height. Some windows
-// give it a list of types instead of going by the counts (the dump's paid worker), so a left out row is refused here.
+// give it a list of types instead of going by the counts (the dump's paid worker), so a left out row is refused here, by
+// what it is and not by its number: in such a list the number is the row's place in it (Nick, 2026-12-16: the dump's last
+// worker was gone with the one for sale).
 void MakeRowHook(Hooked& h) {
   const int c = static_cast<int32_t>(h.X(1)), instance = static_cast<int32_t>(h.X(2));
-  const bool may_hide = c == 6 || c == 7 || c == 0x0d || c == 0x15 || c == 0x21;
-  if (g_p.on && g_p.general && g_p.hidden && h.X(0) == g_p.menu && may_hide && instance >= Count(g_p.menu, c)) {
+  const bool elsewhere = c == 0x0d || c == 0x15 || c == 0x21;
+  if (g_p.on && g_p.general && g_p.hidden && h.X(0) == g_p.menu &&
+      (elsewhere || ((c == 6 || c == 7) && Part(KindOf(c)->lock_part, c, instance)))) {
     h.SetX(0, h.X(3));
     return;
   }
@@ -1112,8 +1141,10 @@ void OrderRows() {
   std::stable_sort(at.begin(), at.end(), [&](size_t a, size_t b) {
     const GeneralRow &x = g_rows[a], &y = g_rows[b];
     if (!census) return (x.kind ? x.kind->group : 0) < (y.kind ? y.kind->group : 0);
-    if (sort == 1) return false;  // (the game's own order is by name)
-    const auto key = [&](const GeneralRow& r) { return !r.who.in_town ? 1e12f : r.who.job ? r.left + 1.0f : 0.0f; };
+    if (sort == 2) return false;  // (the game's own order is by name)
+    const auto key = [&](const GeneralRow& r) {
+      return !r.who.in_town ? 1e12f : r.who.job ? r.left + 1.0f : sort == 1 ? 2e12f : 0.0f;
+    };
     return key(x) < key(y);
   });
   g_p.touch.clear();
@@ -1165,7 +1196,7 @@ void SelectBuildingHook(Hooked& h) {
 // The census's sort button, from the state's press method: the rows change places at once.
 bool CensusPress(uint64_t id) {
   if (static_cast<int32_t>(id) != kIdSort || !g_p.general || !Census()) return false;
-  const int next = (CensusSort() + 1) % 3;
+  const int next = (CensusSort() + 1) % static_cast<int>(std::size(kCensusKeys));
   SaveSetting("CensusSort", "ARC_CENSUS_SORT", kCensusKeys[next]);
   for (const uint64_t e : g_sort_words)
     if (e) Method(e, 0xb0, Regs{e, Addr(kCensusNames[next]), std::strlen(kCensusNames[next])});
@@ -1626,17 +1657,20 @@ void JobListFrame(uint64_t mgr, const FrameIn& in) {
   }
   if (g_p.general) {
     for (Clock& c : g_clocks) {
-      if (!c.rushing && FrameNumber() % (c.bar[0] ? 4 : 20) != 0) continue;
+      if (c.press != kCancel && FrameNumber() % (c.bar[0] ? 4 : 20) != 0) continue;
       if (c.job) c.job = WhoIs(c.component, c.instance).job;  // (asked again: a job that is over is gone)
       if (c.bar[0] && c.job) {
         for (const uint64_t e : c.bar)
           if (e) RectWidth(e, std::max(1, static_cast<int>(c.bar_w * Done(c.job))));
-        const bool rushing = Rushing(c.job);
-        if (rushing != c.rushing) {
-          for (const uint64_t e : c.spend) rushing ? Hide(e) : Show(e);
-          for (const uint64_t e : c.stop) rushing ? Show(e) : Hide(e);
-          c.rushing = rushing;
-          if (g_log) Log("[joblist] row %d: speeding up %s\n", c.instance, rushing ? "started" : "ended");
+        const int press = PressOf(c.job);
+        if (press != c.press) {
+          for (int n = 0; n < 3; ++n)
+            for (const uint64_t e : c.tab[n])
+              if (e) n == press ? Show(e) : Hide(e);
+          if (g_log && (press == kCancel || c.press == kCancel))
+            Log("[joblist] row %d: speeding up %s\n", c.instance, press == kCancel ? "started" : "ended");
+          if (g_log) Log("[joblist] row %d now offers %s\n", c.instance, kPressNames[press]);
+          c.press = press;
         }
       }
       const std::string now = ClockWords(c);

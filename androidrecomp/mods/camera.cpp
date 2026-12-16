@@ -38,6 +38,8 @@ float ZoomMax() { return SettingFloat("ARC_ZOOM_MAX", 1.5f); }
 
 namespace {
 
+bool g_button_zoom = false;  // a zoom button was pressed since the last frame (ZoomMemory takes it)
+
 // The HUD's press method (HUDHandler 0x125a36c, reached through the vtable from the press dispatcher 0x127e3c0;
 // CODE-MAP "UI input"). Port buttons added to mainhud.mnt by tools\mod_scripts.py are recognised by name: the
 // button's id (+0x90) is turned back into its name with the game's own 0x13d38f0(&id), as the press logger does.
@@ -65,7 +67,10 @@ void HudPressHook(Hooked& h) {
     return;
   }
   const uint64_t cam = detail::TownCamera();
-  if (cam && Readable(cam + 0x84, 4)) detail::SetZoom(cam, want);
+  if (cam && Readable(cam + 0x84, 4)) {
+    detail::SetZoom(cam, want);
+    g_button_zoom = true;
+  }
   Log("[ui] %s pressed: zoom %.2f%s\n", name, want, cam ? "" : " (no town camera)");
 }
 
@@ -99,12 +104,18 @@ void HudImageHook(Hooked& h) {
   }
 }
 
-// Zoom memory (2026-12-02, Nick: "current zoom should persist between sessions"). In his own town (the HUD, menu 2,
-// showing and no friend HUD, menu 4) the zoom is written to view.ini when it changed, checked once a second, so it
-// survives a crash too. Each new town camera of his (the town load, or back from a friend's town) gets the saved zoom
-// through the game's zoom routine. File: ARC_VIEW_STATE, else view.ini beside ARC_WINDOW_STATE; never in a hidden test
-// window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0 off. Returns the zoom as it is after this frame.
-float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) {
+// Zoom memory (2026-12-02, Nick: "current zoom should persist between sessions"; 2026-12-15: "zoom should persist
+// throughout, from my town going into others, and from others coming back home"). The game makes a new camera at its own
+// zoom (0.75) for every town it loads: his own, a friend's, and his own again after the friend map alone.
+// So there is one current zoom, and every new town camera gets it through the game's zoom routine, whichever town it
+// is. (Until 1.0.2 the port worked out which cameras were his: the first friend visited opened at 0.75, and so did his
+// town after the friend map without a visit, which was then saved as his.) While a town is on screen (menu 2, the HUD,
+// or menu 4, the friend HUD) the current zoom follows the camera. Between sessions it is kept in view.ini, written once
+// a second when it changed, so it survives a crash too. File: ARC_VIEW_STATE, else view.ini beside ARC_WINDOW_STATE;
+// never in a hidden test window unless ARC_VIEW_STATE is given. ARC_ZOOM_MEMORY=0: no file, the zoom still carries
+// between towns. renewed: the game set this camera up again (its limits were the game's own). Returns the zoom as it
+// is after this frame.
+float ZoomMemory(uint64_t mgr, uint64_t cam, bool renewed, float z, bool zoomed, long frames) {
   static const std::string vpath = [] {
     const char* v = Setting("ARC_VIEW_STATE");
     if (v && *v) return std::string(v);
@@ -126,59 +137,62 @@ float ZoomMemory(uint64_t mgr, uint64_t cam, float z, int notches, long frames) 
     Log("[zoom] view state %s: saved zoom %.3f\n", vpath.c_str(), v);
     return v;
   }();
-  // ARC_ZOOM_MEMORY=0 is read live (the F1 panel's Remember Zoom Between Sessions, 2026-12-03): off stops both the
-  // saving and the restore on the next town camera; the file is left as it is.
-  if (vpath.empty() || SettingOff("ARC_ZOOM_MEMORY")) return z;
-  // Restore without a wait (Nick, 2026-12-02: no 1.5 s delay): the saved zoom goes in on the first frame the new
-  // camera exists, still behind the loading screen. Whether the camera is his town's: the session's first camera is
-  // (a load always lands there), and so is a new camera after a friend's town was showing (menu 4, the friend HUD).
-  // For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a zoom the game sets by itself (its camera start-up undid an
-  // early zoom, run zb2) is set back to the saved one, unless the wheel or a zoom button moved it in the meantime.
+  // Read live (the F1 panel's Remember Zoom Between Sessions, 2026-12-03): off stops the saving and the restore at the
+  // start of a session; the file is left as it is.
+  const bool remember = !vpath.empty() && !SettingOff("ARC_ZOOM_MEMORY");
+  // Set without a wait (Nick, 2026-12-02: no 1.5 s delay): on the first frame the new camera exists, still behind the
+  // loading screen. For ARC_ZOOM_GUARD_FRAMES (default 300) after that, a zoom the game sets by itself (its camera
+  // start-up undid an early zoom, run zb2) is set back, unless the wheel or a zoom button moved it in the meantime.
   static uint64_t seen_cam = 0;
-  static int cams = 0;
-  static bool friend_seen = false;
+  static float current = 0;  // 0: none yet, the game's own zoom stands
+  static bool first = true;
   static long guard = 0;
-  static float guard_z = 0;
   static const long guard_frames = SettingLong("ARC_ZOOM_GUARD_FRAMES", 300);
   const float zmin = detail::ZoomMin(), zmax = detail::ZoomMax();
-  const uint64_t m2 = detail::Menu(mgr, 2), m4 = detail::Menu(mgr, 4);
-  const bool friend_hud = m4 && Ref<uint8_t>(m4 + 0xa5);
-  const bool own = m2 && Ref<uint8_t>(m2 + 0xa5) && !friend_hud;
-  if (cam != seen_cam) {
-    const bool home = cams == 0 || friend_seen;
+  if (g_button_zoom) zoomed = true;
+  g_button_zoom = false;
+  if (cam != seen_cam || renewed) {
     seen_cam = cam;
-    ++cams;
-    friend_seen = false;
     guard = 0;
-    if (home && saved >= zmin && saved <= zmax) {
-      const bool ok = std::fabs(saved - z) <= 0.001f || detail::SetZoom(cam, saved);
-      z = saved;
+    if (first && remember && saved >= zmin && saved <= zmax) current = saved;
+    first = false;
+    if (current > 0) {
+      if (current < zmin) current = zmin;  // the limits may have changed since
+      if (current > zmax) current = zmax;
+      const float game = z;
+      const bool ok = std::fabs(current - z) <= 0.001f || detail::SetZoom(cam, current);
+      z = current;
       guard = guard_frames;
-      guard_z = saved;
-      Log("[zoom] new town camera at frame %ld: saved zoom %.3f set at once: %s\n", frames, saved,
-          ok ? "done" : "FAILED");
+      Log("[zoom] new town camera at frame %ld: zoom %.3f carried over (the game's was %.3f): %s\n", frames, current,
+          game, ok ? "done" : "FAILED");
     }
   }
-  if (friend_hud) friend_seen = true;
+  const uint64_t m2 = detail::Menu(mgr, 2), m4 = detail::Menu(mgr, 4);
+  const bool town = detail::Showing(m2) || detail::Showing(m4);
   if (guard > 0) {
     --guard;
-    if (notches) {
+    if (zoomed) {
       guard = 0;  // the player zoomed: theirs from now on
-    } else if (std::fabs(z - guard_z) > 0.001f) {
+      current = z;
+    } else if (std::fabs(z - current) > 0.001f) {
       static int said = 0;
       if (said++ < 10)
-        Log("[zoom] the game set zoom %.3f %ld frames after the restore; set back to %.3f\n", z, guard_frames - guard,
-            guard_z);
-      if (detail::SetZoom(cam, guard_z)) z = guard_z;
+        Log("[zoom] the game set zoom %.3f %ld frames after a new camera; set back to %.3f\n", z, guard_frames - guard,
+            current);
+      if (detail::SetZoom(cam, current)) z = current;
     }
-  } else if (own && (frames % 60) == 0 && std::fabs(z - saved) > 0.001f) {
+  } else if (town || zoomed) {
+    current = z;
+  }
+  if (remember && town && guard == 0 && (frames % 60) == 0 && std::fabs(current - saved) > 0.001f) {
     char text[160];
     snprintf(text, sizeof text,
-             "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n", z);
+             "# The town zoom when the game last saw it (written by the game; delete to reset).\r\nzoom = %.3f\r\n",
+             current);
     if (SaveTextFile(vpath, text)) {
       static int said = 0;
-      if (said++ < 20) Log("[zoom] saved zoom %.3f\n", z);
-      saved = z;
+      if (said++ < 20) Log("[zoom] saved zoom %.3f\n", current);
+      saved = current;
     }
   }
   return z;
@@ -372,7 +386,14 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
     const float zoom = Ref<float>(cam + 0x84);
     // Only a camera that looks initialised (sane limits) is touched.
     if (lim[0] > 0.05f && lim[0] < 5.0f && lim[1] > lim[0] && lim[1] < 10.0f && zmin > 0 && zmax > zmin) {
+      // The game's own limits on a camera whose limits were set before: the game has set the camera up again, even if
+      // it is at the same address. Limits changed in the F1 panel are not that.
+      static float set_min = 0, set_max = 0;
+      bool renewed = false;
       if (lim[0] != zmin || lim[1] != zmax) {
+        renewed = set_min == zmin && set_max == zmax;
+        set_min = zmin;
+        set_max = zmax;
         static int said = 0;
         if (said++ < 4)
           Log("[zoom] camera %#llx limits %.2f..%.2f set to %.2f..%.2f (zoom %.3f)\n",
@@ -433,7 +454,7 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
           target = 0;
         }
       }
-      z = ZoomMemory(mgr, cam, z, (notches || gliding) ? 1 : 0, in.frame);
+      z = ZoomMemory(mgr, cam, renewed, z, notches || gliding, in.frame);
       RecacheDiagonal(z, in.frame);
       RaiseAtlasLimits();
       if (z <= zmin + 0.001f) out->zoom_limit = -1;

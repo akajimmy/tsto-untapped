@@ -89,6 +89,13 @@ float IndicatorScale(bool full_size, float* zoom_out) {
   return zoom < ref && !full_size ? zoom / ref : 1.f;
 }
 
+// A dropped piece, whatever it is: no size of its own, and a carrier (+0x140) with the reward it stands for. The rule
+// instead of a list of types, so a drop nobody has listed follows the zoom too (Nick, 2026-12-15: Squidport tiles, type
+// 22, dropped at full size; 35 and 38 are other consumables and inventory items).
+bool IsDrop(uint64_t item) {
+  return Ref<int32_t>(item + 0xb8) == 0 && Ref<int32_t>(item + 0xbc) == 0 && Ref<uint64_t>(item + 0x140) != 0;
+}
+
 // One indicator item put at scale s. Called right after the game has placed it (PlaceHook), so the translation in
 // its matrix is the game's own for this call; nothing is remembered between calls. At s = 1 the game's scale is put
 // back if this had changed it (the F1 panel's Keep Icons in Proportion switched off, or zoomed back in).
@@ -129,7 +136,7 @@ void ScaleItem(uint64_t item, float s) {
     }
     return out;
   }();
-  if (w == 0 && h == 0 && !zero_ok.count(type)) return;
+  if (w == 0 && h == 0 && !zero_ok.count(type) && !IsDrop(item)) return;
   const bool unshifted = type == 1 || type == 28 || type == 44;
   const float offx = unshifted ? 0.f : static_cast<float>(static_cast<int32_t>((type == 0 ? 2.f : 1.f) * w * 0.25f));
   const float offy = unshifted ? 0.f : static_cast<float>(h);
@@ -191,8 +198,8 @@ void FlyStepHook(Hooked& h) {
 
 // The group of icons a type belongs to, for the F1 panel's Customize: 0 quest, 1 job done, 2 building, 3 ground,
 // 4 land price tags.
-int IconGroup(int32_t type) {
-  switch (type) {
+int IconGroup(uint64_t item) {
+  switch (Ref<int32_t>(item + 0x164)) {
     case 1:
     case 44:
       return 0;
@@ -208,7 +215,7 @@ int IconGroup(int32_t type) {
     case 11:
       return 4;
     default:
-      return 2;
+      return IsDrop(item) ? 3 : 2;
   }
 }
 
@@ -233,7 +240,7 @@ void PlaceHook(Hooked& h) {
   const uint64_t item = h.X(1);
   if (!detail::IndicatorStepSource(h)) h.Original();
   if (!item || !Readable(item, 0x180) || !IsIndicator(item)) return;
-  const float s = IndicatorScale(!GroupOn(IconGroup(Ref<int32_t>(item + 0x164))), nullptr);
+  const float s = IndicatorScale(!GroupOn(IconGroup(item)), nullptr);
   if (s >= 0) ScaleItem(item, s);
 }
 

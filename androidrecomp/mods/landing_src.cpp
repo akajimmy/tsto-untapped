@@ -413,7 +413,24 @@ void FloatingShowHook(Hooked& h) {
   h.Original();
 }
 
+// The other rewards' collect routines (the same method of their carriers, still the game's own): a consumable such as a
+// Squidport tile 0xfe5818, an item for the inventory 0xfe656c, and 0xfe6c98. Their piece starts its flight at the scale
+// it had on the ground too, as in Collect above.
+float g_taking = 0.0f;
+void OtherCollectHook(Hooked& h) {
+  const uint64_t item = h.X(1);
+  g_taking = item && Readable(item, 0x180) ? Ref<float>(item + 0x8) : 0.0f;
+  Log("[landing] frame %ld: piece of type %d collected at scale %.2f\n", FrameNumber(),
+      item && Readable(item, 0x180) ? Ref<int32_t>(item + 0x164) : -1, g_taking);
+  h.Original();
+  g_taking = 0.0f;
+}
+void KeepScale(uint64_t element) {
+  if (element && g_taking > 0.0f && g_taking < 1.0f) FlyStartScale(element, g_taking);
+}
+
 void HudFlyToHook(Hooked& h) {
+  KeepScale(h.X(1));
   if (g_recording) {
     g_recording->fly = 1;
     g_recording->kind = static_cast<int>(static_cast<uint32_t>(h.X(2)));
@@ -422,6 +439,7 @@ void HudFlyToHook(Hooked& h) {
 }
 
 void HudFlyToListedHook(Hooked& h) {
+  KeepScale(h.X(1));
   if (g_recording) {
     g_recording->fly = 2;
     g_recording->kind = kKindListed;
@@ -488,12 +506,13 @@ void CollectHook(Hooked& h) {
 }  // namespace
 
 void InstallLanding() {
+  for (const uint64_t routine : {0xfe5818, 0xfe656c, 0xfe6c98}) Hook(routine, OtherCollectHook);
+  Hook(0x129dc34, HudFlyToHook);
+  Hook(0x129e088, HudFlyToListedHook);
   if (Mode() == 0) return;
   Hook(0xfe7c64, CollectHook);  // reached only through the carrier's vtable
   if (Mode() != 2) return;
-  Hook(0x12ac160, FloatingShowHook);  // these three only watch, and only in check mode
-  Hook(0x129dc34, HudFlyToHook);
-  Hook(0x129e088, HudFlyToListedHook);
+  Hook(0x12ac160, FloatingShowHook);  // only watches, and only in check mode
 }
 
 }  // namespace mods::detail

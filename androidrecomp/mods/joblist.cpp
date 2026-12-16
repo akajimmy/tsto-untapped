@@ -137,6 +137,7 @@ struct Panel {
   float k = 1.0f;   // the window against 2560x1440, for the sizes
   int width = 0, rows = 0, locked = 0, go_to = -1;
   int cannot = 0, hidden = 0;  // rows that cannot be started, and how many of them are left out
+  bool can_hide = false;       // the switch changes something here: some can be started or are running, and some cannot
   float list_y = 0;  // the list's place in the frame
   uint64_t list = 0, foot = 0, foot_in = 0;
   // The back's pieces that follow the list's height (the costume strip opens and closes).
@@ -351,10 +352,11 @@ bool HideCannot() {
   return v && !std::strcmp(v, "hide");
 }
 int g_cannot = 0, g_hidden = 0;  // of the list filled last
+bool g_can_hide = false;
 void ProviderFillHook(Hooked& h) {
   const int sort = Sort();
   const uint64_t character = h.X(1), jobs = h.X(2);
-  g_cannot = g_hidden = 0;
+  g_cannot = g_hidden = 0, g_can_hide = false;
   if (SettingOn("ARC_JOB_LIST") && character && jobs) {
     const uint64_t begin = Ref<uint64_t>(jobs), end = Ref<uint64_t>(jobs + 8), asked = h.X(6);
     const int64_t n = static_cast<int64_t>(end - begin) / 8;
@@ -366,7 +368,8 @@ void ProviderFillHook(Hooked& h) {
       const bool wanted = asked && std::any_of(v + can, v + n, [&](uint64_t job) {
         return job && Ref<int32_t>(job + 0x48) == Ref<int32_t>(asked + 0x48);
       });
-      if (HideCannot() && can > 0 && can < n && !wanted) {
+      g_can_hide = can > 0 && can < n && !wanted;
+      if (HideCannot() && g_can_hide) {
         g_hidden = g_cannot;
         Ref<uint64_t>(jobs + 8) = begin + 8 * can;
         h.SetX(4, static_cast<uint64_t>(can));
@@ -451,7 +454,7 @@ void PanelSizeHook(Hooked& h) {
     return;
   }
   g_p.on = true;
-  g_p.cannot = g_cannot, g_p.hidden = g_hidden;
+  g_p.cannot = g_cannot, g_p.hidden = g_hidden, g_p.can_hide = g_can_hide;
   g_p.menu = menu, g_p.provider = provider;
   g_p.character = Ref<uint64_t>(provider + kProvCharacter);
   g_p.info = Ref<uint64_t>(g_p.character + 0x1b0);
@@ -1092,7 +1095,8 @@ void HideRows(uint64_t menu) {
     cut[n] = open, can += open, g_p.cannot += all - open;
   }
   for (const int c : {0x0d, 0x15, 0x21}) g_p.cannot += Count(menu, c);
-  if (!g_p.cannot || !can || !HideCannot()) return;
+  g_p.can_hide = g_p.cannot && can;
+  if (!g_p.can_hide || !HideCannot()) return;
   for (const int c : {0x0d, 0x15, 0x21}) Ref<int32_t>(menu + kMenuCounts + 8 * c) = 0;
   for (int n = 0; n < 2; ++n) Ref<int32_t>(menu + kMenuCounts + 8 * (6 + n)) = cut[n];
   g_p.hidden = g_p.cannot;
@@ -1398,14 +1402,25 @@ void Frame(uint64_t menu) {
     Touch(front, kIdSort, x - bw, by, bw, bh, idle, held);
     x -= bw + P(8);
   }
-  if (g_p.cannot > 0 && (g_p.hidden > 0 || g_p.rows > g_p.cannot)) {  // an eye: what cannot be started, shown or not
+  // An eye: what cannot be started, shown or not. On every list of jobs; where a press would change nothing (all can be
+  // started, or none can, and then all stay) it is dim and takes no press (Nick, 2026-12-16).
+  if (g_p.general ? g_p.can_hide || (!Census() && !GeneralCount().empty()) : g_p.rows > 0) {
     const float bh = P(24), by = top + (head - bh) * 0.5f, icon = P(17);
-    const uint64_t idle = Container(0), held = Container(0);
-    for (const uint64_t c : {idle, held}) {
-      RoundRect(c, c == idle ? kButton : kButtonHeld, 0, 0, bh, bh, P(4));
-      Art(c, g_p.hidden ? "mod_job_eye_off.rgb" : "mod_job_eye.rgb", kWhite, (bh - icon) * 0.5f, (bh - icon) * 0.5f, icon, 64.0f);
+    const char* const art = HideCannot() ? "mod_job_eye_off.rgb" : "mod_job_eye.rgb";
+    const auto draw = [&](uint64_t c, uint32_t back_colour, uint32_t colour) {
+      RoundRect(c, back_colour, 0, 0, bh, bh, P(4));
+      Art(c, art, colour, (bh - icon) * 0.5f, (bh - icon) * 0.5f, icon, 64.0f);
+    };
+    if (g_p.can_hide) {
+      const uint64_t idle = Container(0), held = Container(0);
+      draw(idle, kButton, kWhite), draw(held, kButtonHeld, kWhite);
+      Touch(front, kIdHide, x - bh, by, bh, bh, idle, held);
+    } else {
+      const uint64_t off = Container(front);
+      draw(off, (kButton & 0xffffff00u) | ((kButton & 0xffu) / 2), 0xffffff48);
+      SetPosition(off, std::round(x - bh), std::round(by));
     }
-    Touch(front, kIdHide, x - bh, by, bh, bh, idle, held);
+    if (g_log) Log("[joblist] eye button %s: %d cannot be started, %d hidden\n", g_p.can_hide ? "on" : "dim", g_p.cannot, g_p.hidden);
     x -= bh + P(8);
   }
   for (const auto& [button, picture] : {std::pair<int, int>{0x1c, 0x16}, {0x14, 0xf}}) {

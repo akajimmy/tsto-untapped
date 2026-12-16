@@ -182,10 +182,11 @@ long g_no_wait = 0;  // items made with Auto-Collect Drops on
 
 // The port's Auto-Collect Drops (Nick, 2026-12-05: "skip the 2s timer or 1.5 or whatever. anywhere there is a
 // collect duration set to 0"): a dropped reward piece (cash 5, donut 6, XP 7, a special currency 8 and 26, bonus
-// XP 45) gets no wait, so the manager's own self-collect pass takes it at its next update. ARC_AUTO_COLLECT_DROPS,
+// XP 45; since 2026-12-16 also a consumable such as a Squidport tile 22, and 35 and 38) gets no wait, so the manager's own self-collect pass takes it at its next update. ARC_AUTO_COLLECT_DROPS,
 // on unless 0, read for every item (the F1 panel). Never in check mode, where the item must be the game's.
 bool NoWait(uint32_t type) {
-  if (type != 5 && type != 6 && type != 7 && type != 8 && type != 26 && type != 45) return false;
+  if (type != 5 && type != 6 && type != 7 && type != 8 && type != 22 && type != 26 && type != 35 && type != 38 && type != 45)
+    return false;
   return Mode() == 1 && !SettingOff("ARC_AUTO_COLLECT_DROPS");
 }
 

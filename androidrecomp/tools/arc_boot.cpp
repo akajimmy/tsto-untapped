@@ -3667,6 +3667,7 @@ int main(int argc, char** argv) {
           switch (id) {
             case 0: case 1: case 2: case 3: case 4: case 24: case 25: case 71: case 75:          // the HUDs and maps
             case 7: case 67: case 98: case 114: case 135:                                        // placing things
+            case 41:  // a race's banner over Springfield Downs, up until the race ends (Nick, 2026-12-16)
             case 42: case 51: case 68: case 87: case 88: case 107: case 121: case 129:           // games in the town
             case 8: case 9: case 10: case 11:                                                    // talking: a tap goes on
             case 31: case 34: case 35: case 66: case 110: case 152: case 153: case 154:          // loading, first start
@@ -3677,6 +3678,15 @@ int main(int argc, char** argv) {
         };
         constexpr long kTogether = 45;
         note_menus();
+        // Nothing is open in the plain town (its state, and the HUD itself taking the presses): whatever else shows is
+        // a banner, and Back would ask to quit (2026-12-16, the race banner did). Any new banner is covered by this.
+        char state[64];
+        arc::ShimCurrentStage(state, sizeof state);
+        const uint64_t taker = ui_rd8(ctx.image_base + 0x1afa340);
+        if (!strcmp(state, "GameState_InGame") && ui_rd8(taker) == ctx.image_base + 0x1a40928) {
+          if (verbose) fprintf(stderr, "[dialog] plain town: the HUD takes the presses\n");
+          return false;
+        }
         long last = 0;
         for (int id = 0; id <= 0x9a; ++id)
           if (menu_since[id] && !not_dialog(id)) last = std::max(last, menu_since[id]);

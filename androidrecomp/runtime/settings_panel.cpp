@@ -99,6 +99,8 @@ constexpr Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"},
 // New Store (Nick, 2026-12-09: "Add the switch"): a toggle whose settings.ini words are these, off then on. play.ps1
 // turns enhanced into ARC_STORE_GRID; the store's hooks go in while the game loads, so it is for the next start.
 constexpr Choice kStoreLayouts[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
+// New Job List (Nick, 2026-12-16: "behind an option like we did with shop"): the same words, used from the next list on.
+constexpr Choice kJobLists[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
 constexpr float kZoomPreset[2][2] = {{0.6f, 1.4f}, {0.3f, 1.5f}};
 constexpr float kZoomOutLo = 0.2f, kZoomOutHi = 1.0f, kZoomInLo = 1.0f, kZoomInHi = 3.0f;
 
@@ -177,6 +179,10 @@ constexpr Item kItems[] = {
     {L"STORE", true, kToggle, "StoreOpenLeft", "ARC_STORE_OPEN_LEFT", L"Always Start Store at First Page", nullptr,
      kNow, true, -1, nullptr, 0, 0},
     // Gameplay
+    {L"LISTS", false, kToggle, "JobList", "ARC_JOB_LIST", L"New Job List",
+     L"Compact, click anywhere on a job, sort by time or cash per hour", kNow, false, -1, kJobLists, 2, 0},
+    {L"LISTS", false, kToggle, "JobListAtIdle", "ARC_JOB_LIST_CORNER", L"Open Job Lists Beside the Idle Button",
+     L"Always in the same place, for giving out one job after another", kNow, false, -1, nullptr, 0, 0},
     {L"LISTS", true, kToggle, "JobListTop", "ARC_JOBLIST_TOP", L"Always Start at Top of Job Lists", nullptr, kNow,
      true, -1, nullptr, 0, 0},
     {L"DROPS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",

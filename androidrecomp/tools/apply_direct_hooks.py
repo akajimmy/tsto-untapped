@@ -14,6 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GEN = os.path.join(os.path.dirname(HERE), "generated")
 sys.path.insert(0, HERE)
 
+# a call, not the definition "void fn0_ADDR(Arm64Ctx* c)" nor a prototype
+CALL = re.compile(r"\bfn0_([0-9a-f]+)\(c\)")
+
 
 def load_hooks():
     hooks = set()
@@ -32,14 +35,20 @@ def main():
             continue
         path = os.path.join(GEN, name)
         text = open(path, encoding="utf-8", newline="").read()  # keep the file's own line endings
-        new = text
-        for a in hooks:
-            # a call, not the definition "void fn0_ADDR(Arm64Ctx* c)" nor a prototype
-            pat = re.compile(r"(?<![\w])fn0_%x\(c\)" % a)
-            new, n = pat.subn("arc_dispatch(c, arc_image_bases[0] + UINT64_C(%d))" % a, new)
-            if n:
-                print(f"{name}: {n} call(s) to {a:#x} made overridable")
-                total += n
+        counts = {}
+
+        def sub(m):
+            a = int(m.group(1), 16)
+            if a not in hooks:
+                return m.group(0)
+            counts[a] = counts.get(a, 0) + 1
+            return "arc_dispatch(c, arc_image_bases[0] + UINT64_C(%d))" % a
+
+        # one pass for every hook (2026-12-16: one pass per hook took over ten minutes)
+        new = CALL.sub(sub, text)
+        for a, n in counts.items():
+            print(f"{name}: {n} call(s) to {a:#x} made overridable", flush=True)
+            total += n
         if new != text:
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(new)

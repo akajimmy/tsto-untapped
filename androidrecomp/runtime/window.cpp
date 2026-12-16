@@ -904,6 +904,13 @@ void Window::PanKeys(int* dx, int* dy) const {
   if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN]) ++*dy;
 }
 
+bool Window::MouseOver(int* x, int* y) const {
+  if (!window_ || SettingsPanelOpen()) return false;
+  if (!(SDL_GetWindowFlags(static_cast<SDL_Window*>(window_)) & SDL_WINDOW_MOUSE_FOCUS)) return false;
+  SDL_GetMouseState(x, y);
+  return true;
+}
+
 void Window::Hide() {
   SaveWindowState();  // before hiding: a hidden window's placement still reads, but its flags may not
   if (window_) SDL_HideWindow(static_cast<SDL_Window*>(window_));
@@ -1115,6 +1122,7 @@ void Window::Present() {}
 void Window::DrawVideo(const void*, int, int, bool) {}
 void Window::Close() {}
 void Window::PanKeys(int* dx, int* dy) const { *dx = *dy = 0; }
+bool Window::MouseOver(int*, int*) const { return false; }
 bool Window::TakeResized() { return false; }
 bool Window::Apply(const std::string&) { return false; }
 std::string Window::Describe() const { return "built without SDL2"; }

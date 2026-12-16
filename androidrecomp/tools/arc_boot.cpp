@@ -919,6 +919,8 @@ void ArgTraceOverride(Arm64Ctx* c, uint64_t target) {
 
 // pan=DXxDY test action (2026-12-02): a held WASD direction for hidden runs, until pan=0x0.
 int g_script_pan_dx = 0, g_script_pan_dy = 0;
+// hover=XxY test action (2026-12-16): where the mouse is, for hidden runs, until hover=-1x-1.
+int g_script_hover_x = -1, g_script_hover_y = -1;
 
 void ScissorOverride(Arm64Ctx* c, uint64_t target) {
   // this, x, y, w, h in x0..x4 (0x1461558: w compared with the renderer's +0x60, h with its +0x5c).
@@ -2981,6 +2983,10 @@ int main(int argc, char** argv) {
             for (const Shown& s : shown) {
               if (hud_family(s.id)) continue;  // the HUD is re-laid out by the game (above, or when menus close)
               if (panel_hidden && s.id == 19) continue;  // the game rebuilds the building panel next frame
+              if (s.id == 19 && mods::JobListResized()) {  // and a character's job list (mods\joblist.cpp)
+                fprintf(stderr, "[window] job list (menu 19): the game builds it again\n");
+                continue;
+              }
               // The store (CustomStoreMenus, vtable 0x1a08098) draws its card pages from code, which this rule
               // cannot move (the strip spilled out of the frame). The game re-lays the whole store out on every
               // tab switch with its page-open routine 0xc00400(store, page id +0x2e0, page data +0x2f8): close
@@ -3048,6 +3054,8 @@ int main(int argc, char** argv) {
           in.pan_x = g_script_pan_dx;
           in.pan_y = g_script_pan_dy;
         }
+        if (g_script_hover_x >= 0) in.mouse_x = g_script_hover_x, in.mouse_y = g_script_hover_y;
+        else if (!window.MouseOver(&in.mouse_x, &in.mouse_y)) in.mouse_x = in.mouse_y = -1;
         mods::FrameOut out;
         if (alive && !mods::Frame(in, &out)) alive = false;
         window.SetWheelZoom(out.town);
@@ -5484,6 +5492,10 @@ int main(int argc, char** argv) {
             if (sscanf(a.c_str() + 4, "%dx%d", &g_script_pan_dx, &g_script_pan_dy) != 2)
               g_script_pan_dx = g_script_pan_dy = 0;
             fprintf(stderr, "[script] pan %d,%d\n", g_script_pan_dx, g_script_pan_dy);
+            return true;
+          }
+          if (a.rfind("hover=", 0) == 0) {
+            if (sscanf(a.c_str() + 6, "%dx%d", &g_script_hover_x, &g_script_hover_y) != 2) g_script_hover_x = g_script_hover_y = -1;
             return true;
           }
           if (a.rfind("volumes", 0) == 0) {

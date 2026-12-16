@@ -27,6 +27,7 @@ struct FrameIn {
   int store_notches = 0;   // wheel notches over the open store since last frame (+ towards earlier cards)
   int store_x = 0;         // where the mouse was for the last of them, in pixels across the window
   int pan_x = 0, pan_y = 0;  // a held pan direction, -1 / 0 / 1 each (WASD, arrow keys, or a test's pan=)
+  int mouse_x = -1, mouse_y = -1;  // where the mouse is over the window, -1 when it is not (or a test's hover=)
 };
 
 // What the host's window needs for the next frame.
@@ -45,6 +46,8 @@ bool Frame(const FrameIn& in, FrameOut* out);
 // Re-show the open store page in place at the new size, through the game's own tab switch (store menu = menu 91).
 // *reshown: whether it did. False when a game call failed.
 bool StoreReshow(uint64_t store_menu, bool* reshown);
+// The window changed size with a character's job list open: the game builds it again (joblist.cpp). False: none open.
+bool JobListResized();
 // Ask the game to rebuild a selected building's panel (menu 19) on its next frame. False when no building state is
 // known.
 bool RequestBuildingPanelRefresh();

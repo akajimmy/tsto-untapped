@@ -5,3 +5,4 @@
 0xc06014   # Store list, load a card's picture: the one direct call is the list's copy 0xc06138 (x0 - 0x2d8, then a jump), which has its own hook (LoadPictureListHook) running the same source
 0x978d3c   # Old store, options press: the one direct call is its thunk 0x979198 (x0 - 0x30, then a jump), which has the same hook (OptionsPressHook)
 0x979360   # Old store, options text: the one direct call is its thunk 0x9794ac (a jump), which has the same hook (OptionsTextHook)
+0x89485c   # Character job list, button press: the one direct call is the state's second interface 0x8956b8 (x0 - 0x28, then a jump), which has its own hook (PressSecondHook) running the same source

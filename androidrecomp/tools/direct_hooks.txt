@@ -29,6 +29,7 @@
 0x10cd3ac  # weather sprite grid update (6 direct calls from 0x10cf36c, 0x10cf410, 0x10cf580, 0x10cf5f0): mods\weather.cpp WeatherGridHook
 0x10cd2e0  # weather sprite grid size (called from 0x10cd2ac, 0x10cd3ac, 0x10cf36c): mods\weather.cpp GridForZoomHook
 0x891a10   # character panel builder (called from the state's entry 0x891610 and 0x8932a8): mods\town.cpp CharacterPanelHook
+0x892944   # character job list: the provider's fill (1 direct call, from 0x891a10): mods\joblist.cpp ProviderFillHook
 0xe1bb0c   # building pick (touch, predicate, kind), 11 callers; the town tap 0x8a9090 at 0x8a972c: mods\tap.cpp TapPickHook
 0x12a10f4  # indicator per-item step and placement (4 callers, the manager update 0x12a9f08 among them): mods\indicators.cpp PlaceHook
 0x129d520  # HUD flight step of one flying element (called from the flyer's update 0x129d3a8): mods\indicators.cpp FlyStepHook

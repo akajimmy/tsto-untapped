@@ -69,6 +69,9 @@ class Window {
   int TakeStoreNotches() { const int n = store_notches_; store_notches_ = 0; return n; }
   int StoreWheelX() const { return store_wheel_x_; }  // where the mouse was for them, across the window
 
+  // Where the mouse is over the window, in its pixels; false when it is elsewhere (a list row lights up under it).
+  bool MouseOver(int* x, int* y) const;
+
   // Text entry (local, 2026-12-01): the game asked for its keyboard. Typed characters, Backspace and Ctrl+V go into
   // the text; Enter ends entry, Escape ends it too (and is not sent as Back while typing). The host reads the text
   // after each change and hands it to the game.

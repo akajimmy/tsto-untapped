@@ -240,6 +240,10 @@ uint64_t WeatherGridValue(uint64_t tile);  // the game's grid for a tile, before
 bool WeatherGridSource(game::Hooked& h);
 bool WeatherUpdateSource(game::Hooked& h, uint64_t (*grid_for)(uint64_t tile));
 void InstallTown();
+// joblist.cpp: the new character job list (ARC_JOB_LIST=1) and opening a job list beside the idle citizens button
+// (ARC_JOB_LIST_CORNER=1), both off unless set.
+void InstallJobList();
+void JobListFrame(uint64_t mgr, const FrameIn& in);
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
 void PortPictures();  // pictures.cpp: makes sure the game knows the port's own pictures (ARC_PORT_PICTURES)
 void InstallDownload();  // download.cpp: the dialog for content downloads of 100 MB or more (ARC_LARGE_DOWNLOAD)

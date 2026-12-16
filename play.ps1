@@ -135,6 +135,12 @@ if ($settings.ContainsKey("StoreSort") -and $settings.StoreSort -match '^(store|
 if ($settings.ContainsKey("StoreFilters") -and $settings.StoreFilters -match '^[A-Za-z0-9_,:]+$') {
     $envs.ARC_STORE_FILTERS = $settings.StoreFilters
 }
+# JobList (2026-12-16): enhanced = the new character job list (ARC_JOB_LIST), vanilla or no line = the game's own.
+# JobListSort: game, time or hour, written by the game when its sort button is pressed (ARC_JOB_LIST_SORT).
+# JobListAtIdle: yes = a job list, either one, opens beside the idle citizens button (ARC_JOB_LIST_CORNER).
+if ($settings.ContainsKey("JobList") -and $settings.JobList -eq "enhanced") { $envs.ARC_JOB_LIST = "1" }
+if ($settings.ContainsKey("JobListSort") -and $settings.JobListSort -match '^(game|time|hour)$') { $envs.ARC_JOB_LIST_SORT = $settings.JobListSort }
+if ($settings.ContainsKey("JobListAtIdle") -and $settings.JobListAtIdle -eq "yes") { $envs.ARC_JOB_LIST_CORNER = "1" }
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
 }

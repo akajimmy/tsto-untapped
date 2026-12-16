@@ -9,6 +9,7 @@
 //   tap.cpp         a click on a building's own ground goes to it when the game's pick is a building behind it
 //   town.cpp        whether the town is on screen, the town's lists for the wheel, the building panel refresh, the
 //                   save-now at exit
+//   joblist.cpp     the new character job list, and opening a job list beside the idle citizens button
 
 #include "mods.h"
 
@@ -71,6 +72,7 @@ void Install() {
   detail::InstallCamera();
   detail::InstallIndicators();
   detail::InstallTown();
+  detail::InstallJobList();
   detail::InstallTitle();
   detail::InstallDownload();
   detail::InstallTap();
@@ -85,6 +87,7 @@ bool Frame(const FrameIn& in, FrameOut* out) {
   static const bool wheel_modes = !SettingOff("ARC_WHEEL_ZOOM");
   const uint64_t mgr = wheel_modes ? Ptr(At(detail::kMenuManager)) : 0;
   out->town = mgr && detail::TownShowing(mgr);
+  detail::JobListFrame(out->town ? mgr : 0, in);
   detail::ListAreas(out->town ? mgr : 0, &out->scroll_areas);
   if (!detail::KwikWaitFrame()) return false;
   if (!detail::StoreFrame(mgr, in, out)) return false;

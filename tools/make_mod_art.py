@@ -128,12 +128,53 @@ def bar_pieces():
     return out
 
 
+# The new character job list (2026-12-16, mockup docs/mockups/job-list-chosen.html): the portrait's disc (white, coloured
+# by the port) and ring, the round close button (idle and held) and the sort button's two arrows.
+def job_pieces():
+    S = 8
+
+    def make(n, draw):
+        im = Image.new("RGBA", (n * S, n * S), CLEAR)
+        draw(ImageDraw.Draw(im), n * S)
+        return im.resize((n, n), Image.LANCZOS)
+
+    def ring(d, n):  # 3 of the portrait's 62 units wide
+        t = n * 3 / 62
+        d.ellipse([0, 0, n - 1, n - 1], fill=(244, 244, 244, 255))
+        d.ellipse([t, t, n - 1 - t, n - 1 - t], fill=CLEAR)
+
+    def disc(d, n):  # a little smaller than the ring's outside, so no grey shows around it
+        t = n * 1.5 / 62
+        d.ellipse([t, t, n - 1 - t, n - 1 - t], fill=WHITE)
+
+    def close(colour):
+        def draw(d, n):
+            t, a, w = n * 2 / 24, n * 8 / 24, round(n * 2 / 24)
+            d.ellipse([0, 0, n - 1, n - 1], fill=WHITE)
+            d.ellipse([t, t, n - 1 - t, n - 1 - t], fill=colour)
+            for p, q in (((a, a), (n - a, n - a)), ((a, n - a), (n - a, a))):
+                d.line([p, q], fill=WHITE, width=w)
+                for x, y in (p, q):
+                    d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=WHITE)
+        return draw
+
+    def sort(d, n):  # an arrow up and an arrow down, side by side
+        w, hw, hh = n * 0.11, n * 0.2, n * 0.28
+        for cx, tip, tail, into in ((n * 0.27, n * 0.08, n * 0.88, 1), (n * 0.73, n * 0.92, n * 0.12, -1)):
+            base = tip + into * hh
+            d.rectangle([cx - w / 2, min(base, tail), cx + w / 2, max(base, tail)], fill=WHITE)
+            d.polygon([(cx, tip), (cx - hw, base), (cx + hw, base)], fill=WHITE)
+
+    return {"job_ring": make(128, ring), "job_disc": make(128, disc), "job_close": make(96, close((221, 51, 51, 255))),
+            "job_close_on": make(96, close((240, 110, 100, 255))), "job_sort": make(32, sort)}
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, "zoombar.png")
     zoombar().save(path)
     print(f"wrote {path}")
-    for name, im in bar_pieces().items():
+    for name, im in {**bar_pieces(), **job_pieces()}.items():
         p = os.path.join(OUT, name + ".png")
         im.save(p)
         print(f"wrote {p}")

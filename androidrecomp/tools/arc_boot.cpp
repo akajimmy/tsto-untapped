@@ -5287,6 +5287,50 @@ int main(int argc, char** argv) {
             if (!ok) alive = false;
             return true;
           }
+          if (a == "jobcounts") {
+            // jobcounts (test tooling, 2026-12-15): how many rows each character's job list has now, busy or not:
+            // the game's gatherer 0x104e390(character, out), which only fills the five groups it is given
+            // (CODE-MAP, "How a character's job list is ordered").
+            static uint64_t chars[2048];
+            const int nc = FindObjects(ctx.image_base + 0x1a26368, chars, 2048);
+            fprintf(stderr, "[jobcounts] %d characters\n", nc);
+            for (int i = 0; i < nc && alive; ++i) {
+              uint64_t cvt = 0, fn = 0, def = 0;
+              memcpy(&cvt, reinterpret_cast<const void*>(chars[i]), 8);
+              memcpy(&def, reinterpret_cast<const void*>(chars[i] + 0x1b0), 8);
+              if (cvt) memcpy(&fn, reinterpret_cast<const void*>(cvt + 0x48), 8);
+              if (!fn || !def) continue;
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = chars[i];
+              EntryCall name_call{};
+              call_guest(fn, &name_call);
+              const char* nm = reinterpret_cast<const char*>(ctx.x[0]);
+              const std::string who = name_call.rc == 0 && nm && ReadableHere(nm, 1) ? nm : "?";
+              static uint64_t out[32];
+              memset(out, 0, sizeof(out));
+              ctx.sp = stack_top;
+              memset(ctx.x, 0, sizeof(ctx.x));
+              ctx.x[0] = chars[i];
+              ctx.x[1] = reinterpret_cast<uint64_t>(out);
+              EntryCall gather{};
+              call_guest(ctx.image_base + 0x104e390, &gather);
+              if (gather.rc != 0) {
+                fprintf(stderr, "[jobcounts] %s: FAILED\n", who.c_str());
+                alive = false;
+                break;
+              }
+              long long n[5], defined = 0;
+              for (int g = 0; g < 5; ++g) n[g] = static_cast<long long>(out[g * 3 + 1] - out[g * 3]) / 8;
+              uint64_t jobs[2] = {0, 0};
+              if (ReadableHere(reinterpret_cast<const void*>(def + 0x110), 16))
+                memcpy(jobs, reinterpret_cast<const void*>(def + 0x110), 16);
+              defined = static_cast<long long>(jobs[1] - jobs[0]) / 8;
+              fprintf(stderr, "[jobcounts] %s: quest %lld temp %lld plain %lld goto %lld locked %lld | defined %lld\n",
+                      who.c_str(), n[0], n[1], n[2], n[3], n[4], defined);
+            }
+            return true;
+          }
           if (a.rfind("pick=", 0) == 0) {
             // pick=INDEX (local, 2026-12-11): answers the game's picker in a test, where no dialog is shown.
             const bool open = window.PickerOpen();

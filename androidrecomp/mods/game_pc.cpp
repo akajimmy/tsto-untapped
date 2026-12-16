@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 
 #if defined(_WIN32)
@@ -82,11 +83,66 @@ namespace game {
 
 uint64_t Base() { return g_base; }
 
+#if defined(_WIN32)
+// Whether [addr, addr + n) can be read, found by reading one byte of each 4 KB page under a fault guard (2026-12-16).
+// Asking Windows instead (VirtualQuery, a system call) for every field the mods read was 20 to 50 percent of a town
+// frame. A stack's guard page is put back as it was: reading it would use it up.
+static int ProbeFilter(const EXCEPTION_POINTERS* e) {
+  const EXCEPTION_RECORD* r = e->ExceptionRecord;
+  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
+    return EXCEPTION_EXECUTE_HANDLER;
+  if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION) {
+    void* at = reinterpret_cast<void*>(r->ExceptionInformation[1]);
+    MEMORY_BASIC_INFORMATION info;
+    DWORD old;
+    if (VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT)
+      VirtualProtect(at, 1, info.Protect | PAGE_GUARD, &old);
+    return EXCEPTION_EXECUTE_HANDLER;
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+static __declspec(noinline) bool Probe(uint64_t addr, size_t n) {
+  if (addr < 0x10000 || addr >= 0x7fffffff0000ull) return false;
+  const uint64_t last = addr + (n ? n - 1 : 0);
+  if (last < addr) return false;
+  __try {
+    for (uint64_t at = addr;;) {
+      (void)*reinterpret_cast<const volatile char*>(at);
+      if ((at >> 12) == (last >> 12)) return true;
+      at = ((at >> 12) + 1) << 12;
+    }
+  } __except (ProbeFilter(GetExceptionInformation())) {
+    return false;
+  }
+}
+// ARC_READ_CHECK=query asks Windows as before; =both does both and logs the first differences (a test).
+static const int g_read_check = [] {
+  const char* e = getenv("ARC_READ_CHECK");
+  return !e ? 0 : strcmp(e, "query") == 0 ? 1 : strcmp(e, "both") == 0 ? 2 : 0;
+}();
+static std::atomic<long> g_probe_same{0}, g_probe_different{0};
+static bool ProbeBoth(uint64_t addr, size_t n) {
+  const bool a = g_readable(reinterpret_cast<const void*>(addr), n), b = Probe(addr, n);
+  if (a == b) {
+    const long k = g_probe_same.fetch_add(1) + 1;
+    if (k % 1000000 == 0) fprintf(stderr, "[read-check] %ld answers the same, %ld different\n", k, g_probe_different.load());
+  } else if (g_probe_different.fetch_add(1) < 20) {
+    fprintf(stderr, "[read-check] DIFFERENT at %#llx, %zu bytes: Windows says %d, the read %d\n",
+            static_cast<unsigned long long>(addr), n, a, b);
+  }
+  return a;
+}
+#endif
+
 std::atomic<uint32_t> g_once_epoch{0};  // odd while a ReadableOnce lives
 ReadableOnce::ReadableOnce() { g_once_epoch.fetch_add(1); }
 ReadableOnce::~ReadableOnce() { g_once_epoch.fetch_add(1); }
 bool Readable(uint64_t addr, size_t n) {
   if (!addr || !g_readable) return false;
+#if defined(_WIN32)
+  if (g_read_check == 0) return Probe(addr, n);
+  if (g_read_check == 2) return ProbeBoth(addr, n);
+#endif
   const uint32_t epoch = g_once_epoch.load(std::memory_order_relaxed);
   const uint64_t page = addr >> 12;
   if (!(epoch & 1) || n == 0 || (addr + n - 1) >> 12 != page) return g_readable(reinterpret_cast<const void*>(addr), n);

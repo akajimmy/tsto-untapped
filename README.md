@@ -83,7 +83,7 @@ Start **Tapped Out** from the Start menu.
 
 * **Check the logs.** They are all in the install folder:
   * build\setup.log: the setup, everything it and its tools said.
-  * app\\_springfield.log (online) or app\\_play.log (offline): the game's last session. **Show log** in Tapped Out Settings opens it. The session before is kept beside it, with -prev in the name.
+  * app\\_springfield.log (online) or app\\_play.log (offline): the game's last session. **Show log** in Tapped Out Settings opens it. The session before is kept beside it, with -prev in the name. The first line of app\\_play.log is the address of the local server's dashboard, where you can pick a past event; it answers while the game runs.
   * app\\_launcher.log: starting the game, before the game's own log begins.
   * app\\_server-play.log (offline only): the local server.
 * Before you share a game log, know that it can hold your account id and a temporary sign-in token. It doesn't hold your email address or the login code.

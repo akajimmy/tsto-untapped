@@ -225,10 +225,12 @@ if ($envs.ARC_ASSET_OVERLAY) {
 }
 
 Write-Host "Server profile: $($p.Name) ($Profile)"
+$dashboard = "$("$($p.Server)".TrimEnd('/'))/dashboard"
 if ($DryRun) {
     Write-Host "DRY RUN - nothing started. Settings:"
     $envs.GetEnumerator() | ForEach-Object { Write-Host ("  {0} = {1}" -f $_.Key, $_.Value) }
     Write-Host "  start the local server: $($p.LocalServer)"
+    if ($p.LocalServer -eq "yes") { Write-Host "  local server dashboard: $dashboard" }
     Write-Host "  log: $log"
     exit 0
 }
@@ -263,7 +265,11 @@ if (Test-Path "$T\stable\BUILD.txt") { Get-Content "$T\stable\BUILD.txt" }
 $prev = [IO.Path]::ChangeExtension($log, $null).TrimEnd(".") + "-prev.log"
 if (Test-Path $log) { Move-Item -Force $log $prev }
 Write-Host "starting the game (log: $($p.Log))..."
-& cmd /c "`"$T\run-tsto.bat`" > `"$log`" 2>&1"
+# The game's log opens with the address of the local server's own page for picking a past event (the port is the
+# setup's choice). Here and not only on screen: this log is written while the game runs, _launcher.log after it ends.
+if ($p.LocalServer -eq "yes") { "local server dashboard (answers while the game runs): $dashboard" | Set-Content -Encoding Ascii $log }
+else { Set-Content -Encoding Ascii $log -Value $null }
+& cmd /c "`"$T\run-tsto.bat`" >> `"$log`" 2>&1"
 # The game's own exit code (0 closed normally, 2 a fault), for Tapped Out.exe to report (2026-12-01).
 $code = $LASTEXITCODE
 Write-Host "the game ended (exit $code)"

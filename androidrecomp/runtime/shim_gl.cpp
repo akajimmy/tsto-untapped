@@ -861,9 +861,11 @@ void NoteElementData(intptr_t at, intptr_t size, const void* data, bool whole) {
   memcpy(v.data() + at, data, static_cast<size_t>(size));
 }
 
-// True if every byte of first..last is committed and readable.
-bool MemoryReadable(uintptr_t first, uintptr_t last) {
+// True if every byte of first..last is committed and readable. Found by reading one byte of each 4 KB page under a
+// fault guard (2026-12-16, as the mods' check in mods\game_pc.cpp): asking Windows (VirtualQuery, a system call) for
+// every attribute of every draw was 3.4 percent of a large town's frame. ARC_GL_CHECK_CLIENT=query asks Windows.
 #if defined(_WIN32)
+bool MemoryReadableAsk(uintptr_t first, uintptr_t last) {
   for (uintptr_t at = first; at <= last;) {
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(reinterpret_cast<const void*>(at), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
@@ -873,11 +875,47 @@ bool MemoryReadable(uintptr_t first, uintptr_t last) {
     if (end <= at) return false;
     at = end;
   }
+  return true;
+}
+int TouchFilter(const EXCEPTION_POINTERS* e) {
+  const EXCEPTION_RECORD* r = e->ExceptionRecord;
+  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
+    return EXCEPTION_EXECUTE_HANDLER;
+  if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION) {  // put the guard back: the read used it up
+    void* at = reinterpret_cast<void*>(r->ExceptionInformation[1]);
+    MEMORY_BASIC_INFORMATION info;
+    DWORD old;
+    if (VirtualQuery(at, &info, sizeof info) && info.State == MEM_COMMIT)
+      VirtualProtect(at, 1, info.Protect | PAGE_GUARD, &old);
+    return EXCEPTION_EXECUTE_HANDLER;
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+__declspec(noinline) bool MemoryReadableTouch(uintptr_t first, uintptr_t last) {
+  if (first < 0x10000 || last >= 0x7fffffff0000ull || last < first) return false;
+  __try {
+    for (uintptr_t at = first;;) {
+      (void)*reinterpret_cast<const volatile char*>(at);
+      if ((at >> 12) == (last >> 12)) return true;
+      at = ((at >> 12) + 1) << 12;
+    }
+  } __except (TouchFilter(GetExceptionInformation())) {
+    return false;
+  }
+}
+#endif
+bool MemoryReadable(uintptr_t first, uintptr_t last) {
+#if defined(_WIN32)
+  static const bool ask = [] {
+    const char* e = getenv("ARC_GL_CHECK_CLIENT");
+    return e && strcmp(e, "query") == 0;
+  }();
+  return ask ? MemoryReadableAsk(first, last) : MemoryReadableTouch(first, last);
 #else
   (void)first;
   (void)last;
-#endif
   return true;
+#endif
 }
 
 // The highest vertex an indexed draw uses. False when it cannot be known (an index type GLES2 does not have, or

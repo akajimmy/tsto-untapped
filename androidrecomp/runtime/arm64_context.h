@@ -672,7 +672,21 @@ void arc_trace_note(const char* what);
 // Compiled out unless ARC_FRAMES is defined, because this is one store per
 // function call on every path a game has.
 #if defined(ARC_FRAMES)
-void arc_frame_note(uint64_t packed);
+// In place, not a call (local, 2026-12-16): this stands at the start of every lifted function, and as a function of
+// its own it was 10 percent of a large town's frame. The ring is shared by all threads, as it was. arc_frame_slow is
+// 1 until the first call has found out whether a trace or a census is asked for, and stays 1 when one is.
+#define ARC_FRAME_RING 256
+extern uint64_t arc_frame_ring[ARC_FRAME_RING];
+extern size_t arc_frame_total;
+extern volatile int arc_frame_slow;
+void arc_frame_note_slow(uint64_t packed);
+#define arc_frame_note(packed)                                     \
+  do {                                                             \
+    const size_t arc_fn_ = arc_frame_total;                        \
+    arc_frame_ring[arc_fn_ & (ARC_FRAME_RING - 1)] = (packed);     \
+    arc_frame_total = arc_fn_ + 1;                                 \
+    if (arc_frame_slow) arc_frame_note_slow(packed);               \
+  } while (0)
 #else
 #define arc_frame_note(packed) ((void)0)
 #endif
@@ -704,6 +718,10 @@ typedef void (*Arc64Fn)(Arm64Ctx*);
 // the native bridge, which is exactly right for a host that only has imports.
 typedef void (*ArcDispatchFn)(Arm64Ctx*, uint64_t);
 void arc_set_dispatch(ArcDispatchFn fn);
+// How the runtime asks the lifted program which function starts at an address (0: none), for arc_dispatch's own
+// table (local, 2026-12-16).
+typedef Arc64Fn (*ArcFindFn)(uint64_t);
+void arc_set_finder(ArcFindFn fn);
 // Where the main image landed, so ARC_WATCH can name a function by offset.
 void arc_set_image_base(uint64_t base);
 void arc_dispatch(Arm64Ctx* c, uint64_t target);

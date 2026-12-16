@@ -2803,11 +2803,13 @@ def emit_program(lifter: Lifter, images, out_dir: str, shards: int,
         fh.write("};\n\n")
         fh.write("uint64_t arc_image_bases[ARC_IMAGE_COUNT];\n"
                  "static uint64_t g_spans[ARC_IMAGE_COUNT];\n\n"
-                 "static void arc_dispatch_lifted(Arm64Ctx*, uint64_t);\n\n"
+                 "static void arc_dispatch_lifted(Arm64Ctx*, uint64_t);\n"
+                 "Arc64Fn arc_lifted_find(uint64_t target);\n\n"
                  "void arc_set_image(size_t index, uint64_t base, uint64_t span) {\n"
                  "  // Every host announces its images, so this is where the\n"
                  "  // lifted dispatcher installs itself.\n"
                  "  arc_set_dispatch(arc_dispatch_lifted);\n"
+                 "  arc_set_finder(arc_lifted_find);\n"
                  "  if (index >= ARC_IMAGE_COUNT) return;\n"
                  "  arc_image_bases[index] = base;\n"
                  "  g_spans[index] = span;\n"
@@ -2861,6 +2863,25 @@ static void arc_dispatch_lifted(Arm64Ctx* c, uint64_t target) {
   slot->target = target;
   slot->fn = 0;
   arc_dispatch_miss(c, target);
+}
+
+// The lifted function that starts at target, or 0 (local, 2026-12-16): what arc_dispatch keeps in its own table, so
+// that a repeated call needs neither this search nor the dispatcher below it.
+Arc64Fn arc_lifted_find(uint64_t target) {
+  for (size_t im = 0; im < ARC_IMAGE_COUNT; ++im) {
+    const uint64_t base = arc_image_bases[im];
+    if (!base || target < base || target >= base + g_spans[im]) continue;
+    const uint64_t off = target - base;
+    const ArcEntry* items = kTables[im].items;
+    size_t lo = 0, hi = kTables[im].count;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (items[mid].offset < off) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < kTables[im].count && items[lo].offset == off ? items[lo].fn : 0;
+  }
+  return 0;
 }
 
 // 1 when target is the start of a function in the generated code. For the start-up check of hook addresses

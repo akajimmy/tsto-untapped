@@ -431,10 +431,14 @@ void arc_trace_clear(void) {
 // call itself -- exactly where it is least safe to do anything. Interleaving
 // between threads costs some precision in the trail; being able to read it
 // after the fact is worth more.
+#if !defined(ARC_FRAME_RING)
 #define ARC_FRAME_RING 256
-static uint64_t t_frames[ARC_FRAME_RING];
-static size_t t_frame_next;
-static size_t t_frame_seen;
+#endif
+uint64_t arc_frame_ring[ARC_FRAME_RING];
+size_t arc_frame_total;
+volatile int arc_frame_slow = 1;
+#define t_frames arc_frame_ring
+#define t_frame_seen arc_frame_total
 
 /* Which thread a trace line came from. Both traces below are written by
    every guest thread at once, and interleaved they answer nothing: the
@@ -490,17 +494,17 @@ static int arc_traced_fn(uint64_t packed) {
    tracing the whole boot. Read without a lock: a line or two either side of
    the window is fine. */
 static volatile int g_trace_force;
-void arc_trace_force(int on) { g_trace_force = on; }
+void arc_trace_force(int on) {
+  g_trace_force = on;
+  arc_frame_slow = 1;  /* the next call looks again */
+}
 
 #if defined(ARC_FRAMES)
-void arc_frame_note(uint64_t packed) {
-  /* The ring holds sixteen frames, which says where a fault happened and
+void arc_frame_note_slow(uint64_t packed) {
+  /* The ring holds the last frames, which says where a fault happened and
      nothing about how a call that returned cleanly spent its time. A whole
-     trace answers the other question: which branch a state machine took. */
-  /* Local, 2026-11-30: this runs on every lifted function entry -- hundreds
-     of millions of times in a town load, mostly ahead of one-instruction
-     getters -- so the common case is one test of one flag. The flag is set
-     when any trace or census is asked for; only then is the rest checked. */
+     trace answers the other question: which branch a state machine took.
+     Only runs while arc_frame_slow is set (arm64_context.h). */
   static int slow = -1;
   static int trace;
   if (slow < 0) {
@@ -508,37 +512,23 @@ void arc_frame_note(uint64_t packed) {
     slow = trace || getenv("ARC_FN_CENSUS") != NULL ||
            getenv("ARC_FN_CENSUS_FROM") != NULL;
   }
-  if (slow | g_trace_force) {
-    /* errno is saved across this: the trace fires on every guest function
-       entry, including the one between a call that set errno and the guest
-       reading it, and fprintf may set errno itself. Without this a traced
-       run is not a run of the same program -- which is the one thing a
-       diagnostic must never be. */
-    if (g_trace_force || (trace && arc_traced_fn(packed))) {
-      const int saved = errno;
-      fprintf(stderr, "[fn] t%u %llx\n", arc_trace_thread(),
-              (unsigned long long)packed);
-      errno = saved;
-    }
-    arc_census_note(packed);
+  if (!slow && !g_trace_force) {
+    arc_frame_slow = 0;
+    if (g_trace_force) arc_frame_slow = 1;  /* switched on in between */
+    return;
   }
-  /* ARC_FRAME_RING=0 (local, 2026-12-05): no ring at all, to measure what it costs; a fault report then has
-     no list of the last functions entered. */
-  {
-    static int ring = -1;
-    if (ring < 0) {
-      const char* v = getenv("ARC_FRAME_RING");
-      ring = !(v && *v == '0');
-    }
-    if (!ring) return;
+  /* errno is saved across this: the trace fires on every guest function
+     entry, including the one between a call that set errno and the guest
+     reading it, and fprintf may set errno itself. Without this a traced
+     run is not a run of the same program -- which is the one thing a
+     diagnostic must never be. */
+  if (g_trace_force || (trace && arc_traced_fn(packed))) {
+    const int saved = errno;
+    fprintf(stderr, "[fn] t%u %llx\n", arc_trace_thread(),
+            (unsigned long long)packed);
+    errno = saved;
   }
-  /* Local, 2026-12-05: one counter, not two (the slot is the count modulo the ring): a store less on every
-     function entry of the game. */
-  {
-    const size_t n = t_frame_seen;
-    t_frames[n % ARC_FRAME_RING] = packed;
-    t_frame_seen = n + 1;
-  }
+  arc_census_note(packed);
 }
 #endif
 
@@ -651,13 +641,15 @@ uint64_t arc_frame_at(size_t back) {
 }
 
 void arc_frame_clear(void) {
-  t_frame_next = 0;
   t_frame_seen = 0;
 }
 
 static ArcDispatchFn g_dispatch;
 
 void arc_set_dispatch(ArcDispatchFn fn) { g_dispatch = fn; }
+
+static ArcFindFn g_find;
+void arc_set_finder(ArcFindFn fn) { g_find = fn; }
 
 static ArcExplainFn g_explain;
 
@@ -804,6 +796,10 @@ static volatile uint8_t g_ovr_filter[8192];
 static volatile uint8_t g_ovr_slot[ARC_OVR_SLOTS];
 #define ARC_OVR_HASH(address) ((size_t)(((address) >> 2) ^ ((address) >> 11)) & (ARC_OVR_SLOTS - 1))
 
+/* Counts the overrides registered: part of the key in arc_dispatch's table, so an answer kept before a new override
+ * is not used after it. */
+static volatile uint64_t g_ovr_epoch;
+
 void arc_register_override(uint64_t address, ArcOverrideFn fn) {
   int i;
   size_t h;
@@ -816,6 +812,7 @@ void arc_register_override(uint64_t address, ArcOverrideFn fn) {
   g_ovr_slot[h] = (uint8_t)(g_ovr_n + 1);
   g_ovr_n = g_ovr_n + 1;
   g_ovr_filter[(address >> 5) & 8191] |= (uint8_t)(1u << ((address >> 2) & 7));
+  ++g_ovr_epoch;
 }
 
 void arc_call_original(Arm64Ctx* c, uint64_t target) {
@@ -825,7 +822,61 @@ void arc_call_original(Arm64Ctx* c, uint64_t target) {
     arc_dispatch_miss(c, target);
 }
 
+/* Local, 2026-12-16: a call through a pointer, the common case in one step. A virtual call used to ask whether the
+ * target is watched, whether it has an override, and then go through g_dispatch to a second per-thread table in the
+ * lifted program: 15 percent of a large town's frame. Now a per-thread table here holds lifted functions known to
+ * have neither, and everything else goes the long way below. The key is the target's complement (so an empty slot
+ * matches no address, 0 included) mixed with the override count. */
+#define ARC_FAST_CALLS 8192
+typedef struct { uint64_t key; Arc64Fn fn; } ArcFastCall;
+static ARC_THREAD_LOCAL ArcFastCall t_fast_call[ARC_FAST_CALLS];
+static int arc_fast_calls_on(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char* v = getenv("ARC_FAST_CALLS");
+    on = !(v && *v == '0') && !getenv("ARC_WATCH");
+  }
+  return on;
+}
+static void arc_dispatch_long(Arm64Ctx* c, uint64_t target);
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void arc_dispatch_first(Arm64Ctx* c, uint64_t target, ArcFastCall* slot, uint64_t key) {
+  if (g_find && arc_fast_calls_on()) {
+    int overridden = 0;
+    if (ARC_OVR_BIT(target)) {
+      size_t h;
+      uint8_t s;
+      for (h = ARC_OVR_HASH(target); (s = g_ovr_slot[h]) != 0; h = (h + 1) & (ARC_OVR_SLOTS - 1))
+        if (g_ovr_addr[s - 1] == target) { overridden = 1; break; }
+    }
+    if (!overridden) {
+      const Arc64Fn fn = g_find(target);
+      if (fn) {
+        slot->fn = fn;
+        slot->key = key;
+        fn(c);
+        return;
+      }
+    }
+  }
+  arc_dispatch_long(c, target);
+}
+
 void arc_dispatch(Arm64Ctx* c, uint64_t target) {
+  ArcFastCall* const slot = &t_fast_call[(target >> 2) & (ARC_FAST_CALLS - 1)];
+  const uint64_t key = ~target ^ (g_ovr_epoch << 48);
+  if (slot->key == key) {
+    slot->fn(c);
+    return;
+  }
+  arc_dispatch_first(c, target, slot, key);
+}
+
+static void arc_dispatch_long(Arm64Ctx* c, uint64_t target) {
   const int watch = arc_watched(target);
   const uint64_t sret = c->x[8];
   if (watch) arc_watch_report("call", c, target, sret);

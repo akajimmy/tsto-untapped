@@ -6,7 +6,8 @@ host's own part and the buffer swap) and the game call's part.
 
 With --samples (ARC_SAMPLE_MS) the samples of the whole span are added up: by kind, the innermost function (self),
 and the game functions on the chain (inclusive). --callers TEXT: who called the function
-with TEXT in its name. --seconds: the spans are seconds since launch, for a load.
+with TEXT in its name. --chains TEXT: the whole chain above it, the commonest first. --map FILE: the map of
+the build that was sampled, when it has been built again since. --seconds: the spans are seconds since launch, for a load.
 Names come from androidrecomp\\build-opt\\arc_boot.map, so it must belong to the build that was sampled.
 """
 import bisect
@@ -51,6 +52,8 @@ def opt(name, default=None):
 
 
 callers = opt("--callers")
+chain_of = opt("--chains")
+MAP = opt("--map", MAP)
 samples, top = opt("--samples"), int(opt("--top", "25"))
 seconds = "--seconds" in sys.argv
 if seconds:
@@ -125,6 +128,17 @@ for a, b in spans:
     print("  by kind:")
     for k, v in collections.Counter(kind(c) for c in sel).most_common(16):
         print("    %5.1f%%  %s" % (100 * v / n, k))
+    if chain_of:
+        print("  chains above %s:" % chain_of)
+        above = collections.Counter()
+        for c in sel:
+            at = next((i for i, f in enumerate(c) if chain_of in f), None)
+            if at is not None:
+                above[" < ".join(f for f in c[at:] if not f.startswith("host arc_"))[:700]] += 1
+        for k, v in above.most_common(8):
+            print("    %5.1f%%  %s" % (100 * v / n, k))
+        print("    %5.1f%% in all" % (100 * sum(above.values()) / n))
+        continue
     print("  self:")
     for k, v in collections.Counter(c[0] for c in sel).most_common(top):
         print("    %5.1f%%  %s" % (100 * v / n, k))

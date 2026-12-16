@@ -49,6 +49,8 @@
 0xe7533c   # XML get bool attribute (846 direct calls): mods/xml_src.cpp GetBoolHook
 0xe770d8   # XML get id attribute (552 direct calls): mods/xml_src.cpp GetIdHook
 0xe754a8   # substitution check for values starting with _ (load step 10): mods/xml_src.cpp SubstHook
+0xe5fa38   # builds a section of attributes (4 direct calls; load step 11): mods/xml_src.cpp BuildSectionHook
+0xe624b0   # a section's value for a key (1,211 direct calls; load step 11): mods/xml_src.cpp SectionValueHook
 0x724abc   # play the uiwarning sound (6 direct calls): mods\town.cpp WarningSoundHook
 0xd8fb50   # Kwik-E-Mart catalogue fetch start (5 direct calls): mods\store.cpp FetchStartHook
 0x129468c  # MenuManager picture file queue (26 direct calls): mods\store_src.cpp PictureQueueHook (trace, ARC_TRACE_STORE_PICTURES)

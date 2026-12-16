@@ -839,6 +839,11 @@ static int arc_fast_calls_on(void) {
   return on;
 }
 static void arc_dispatch_long(Arm64Ctx* c, uint64_t target);
+/* An import (strlen, free, a GL call) takes the same one step (2026-12-16): its slot holds arc_dispatch_miss. Every
+ * import call used to miss this table and go through five lookups first. The slot's function is called with the target
+ * as a second argument, which a lifted function does not look at. ARC_FAST_IMPORT_SLOT=0: as before. */
+typedef void (*ArcSlotFn)(Arm64Ctx*, uint64_t);
+static int arc_is_import(uint64_t target);
 #if defined(_MSC_VER)
 __declspec(noinline)
 #else
@@ -861,6 +866,12 @@ static void arc_dispatch_first(Arm64Ctx* c, uint64_t target, ArcFastCall* slot, 
         fn(c);
         return;
       }
+      if (arc_is_import(target)) {
+        slot->fn = (Arc64Fn)(uintptr_t)&arc_dispatch_miss;
+        slot->key = key;
+        arc_dispatch_miss(c, target);
+        return;
+      }
     }
   }
   arc_dispatch_long(c, target);
@@ -870,7 +881,7 @@ void arc_dispatch(Arm64Ctx* c, uint64_t target) {
   ArcFastCall* const slot = &t_fast_call[(target >> 2) & (ARC_FAST_CALLS - 1)];
   const uint64_t key = ~target ^ (g_ovr_epoch << 48);
   if (slot->key == key) {
-    slot->fn(c);
+    ((ArcSlotFn)(uintptr_t)slot->fn)(c, target);
     return;
   }
   arc_dispatch_first(c, target, slot, key);
@@ -1067,7 +1078,11 @@ Arm64Ctx* arc_thread_ctx(size_t i, unsigned* number, unsigned* os_id, const char
    (a context native is not cached; it takes the full path). With no call trace and no slow-call timing asked for, a
    pure call (g_native_pure) goes straight to the function. ARC_FAST_IMPORTS=0: the full path for every call. */
 #define ARC_MISS_CACHE 1024
-typedef struct { uint64_t target; int32_t native; } ArcMissSlot;
+typedef struct {
+  uint64_t target;
+  int32_t native;       /* the pure plain-native's index + 1 */
+  int32_t ctx, plain;   /* the context native's and the plain native's index, -1 for neither */
+} ArcMissSlot;
 static ARC_THREAD_LOCAL ArcMissSlot t_miss[ARC_MISS_CACHE];
 typedef uint64_t (*ArcNative4)(uint64_t, uint64_t, uint64_t, uint64_t);
 
@@ -1080,7 +1095,17 @@ static int arc_fast_imports(void) {
   return on;
 }
 
+static int arc_is_import(uint64_t target) {
+  static int on = -1;
+  if (on < 0) {
+    const char* v = getenv("ARC_FAST_IMPORT_SLOT");
+    on = !(v && *v == '0');
+  }
+  return on && target && (arc_find_ctx(target) >= 0 || arc_find_native(target) >= 0);
+}
+
 void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
+  int is_ctx = -2, is_plain = -2;  /* not looked up yet */
   if (arc_fast_imports()) {
     ArcMissSlot* const s = &t_miss[(target >> 3) & (ARC_MISS_CACHE - 1)];
     if (s->target != target || !target) {
@@ -1088,6 +1113,8 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
       const int f = k >= 0 ? -1 : arc_find_native(target);
       s->target = target;
       s->native = f >= 0 && g_native_pure[f] ? f + 1 : 0;
+      s->ctx = k;
+      s->plain = f;
     }
     if (s->native) {
       const size_t i = (size_t)(s->native - 1);
@@ -1095,11 +1122,13 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
       c->x[0] = ((ArcNative4)(uintptr_t)target)(c->x[0], c->x[1], c->x[2], c->x[3]);
       return;
     }
+    /* (neither: asked again below, in case it was registered since) */
+    if (target && (s->ctx >= 0 || s->plain >= 0)) is_ctx = s->ctx, is_plain = s->plain;
   }
   // Context-taking natives first: they are a strict superset of what the
   // thunk can express, so a name registered both ways wants this one.
   {
-    const int k = arc_find_ctx(target);
+    const int k = is_ctx != -2 ? is_ctx : arc_find_ctx(target);
     if (k >= 0) {
       arc_trace_note(g_ctx_natives[k].name);
       const ArcCallSaved saved = arc_call_begin(c, g_ctx_natives[k].name);
@@ -1109,7 +1138,7 @@ void arc_dispatch_miss(Arm64Ctx* c, uint64_t target) {
     }
   }
   {
-    const int found = arc_find_native(target);
+    const int found = is_plain != -2 ? is_plain : arc_find_native(target);
     if (found < 0) goto nowhere;
     const size_t i = (size_t)found;
     arc_trace_note(g_natives[i].name);

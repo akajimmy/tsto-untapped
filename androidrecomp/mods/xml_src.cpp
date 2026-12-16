@@ -338,6 +338,109 @@ bool Reusable(const char* v, size_t n) {
   return std::count(v, v + n, ':') == 2;
 }
 
+// ---- load step 11: a section built once a frame (2026-12-16) ------------------------------------------------------
+//
+// Step 10 keeps answers, but most values are asked once a frame: LandBlockCosts:Row1, Row5, Row9 ... each built the
+// whole section (0xe5fa38), read one key of it (0xe624b0) and destroyed it (method 1, 0xe5f390). So the built section
+// (BGAttributes) is kept until the frame ends: the game's new, empty one stays empty, and its key is read from the kept
+// one. What a section holds may depend on the clock or the player, as in step 10, so nothing is used past the frame.
+// A section the game keeps itself (cache=true, +0x50) is left to it.
+// ARC_SRC_SECTION: default on, 0 off, check (the game builds every one; its answer is compared with the kept one's).
+
+constexpr uint64_t kBuildSection = 0xe5fa38;   // (section, file name, section name, 0)
+constexpr uint64_t kSectionValue = 0xe624b0;   // (section, key, default) -> text
+constexpr uint64_t kDeleteSection = 0xe5f390;  // (section): its destructor, through the vtable
+
+int SectionMode() {
+  static const int mode = SettingOff("ARC_SRC_SECTION") ? 0 : SettingIs("ARC_SRC_SECTION", 'c') ? 2 : 1;
+  return mode;
+}
+
+struct SectionCall {  // one running 0xe754a8; they nest while a section is built
+  SectionCall* outer;
+  int step = 0;             // 0 nothing built yet, 1 building, 2 done
+  uint64_t fresh = 0;       // the section the game made
+  uint64_t kept = 0;        // the one to read from
+  bool keep = false;        // fresh itself is now kept: the game must not destroy it
+};
+thread_local SectionCall* t_section = nullptr;
+// Each thread its own, destroyed at its first substitution in a later frame.
+thread_local std::unordered_map<std::string, uint64_t> g_sections;
+thread_local long g_sections_frame = -1;
+struct SectionStats {
+  std::atomic<long> built{0}, reused{0}, checked{0}, different{0};
+};
+SectionStats g_section_stats;
+
+void DropSections() {
+  if (g_sections.empty()) return;
+  std::unordered_map<std::string, uint64_t> old;
+  old.swap(g_sections);
+  for (const auto& s : old) Call(kDeleteSection, {s.second});
+}
+
+void BuildSectionHook(Hooked& h) {
+  SectionCall* const c = t_section;
+  if (!c || c->step != 0) return h.Original();
+  const uint64_t fresh = h.X(0);
+  std::string key(GameString{h.X(1)}.View());
+  key += '|';
+  key += GameString{h.X(2)}.View();
+  const auto it = g_sections.find(key);
+  if (it != g_sections.end()) {
+    c->kept = it->second;
+    if (SectionMode() == 1) {
+      c->fresh = fresh;
+      c->step = 2;
+      Bump(g_section_stats.reused);
+      h.SetX(0, 1);  // (the caller does not look at it)
+      return;
+    }
+  }
+  c->step = 1;
+  h.Original();
+  c->fresh = fresh;
+  c->step = 2;
+  if (c->kept) return;
+  Bump(g_section_stats.built);
+  if (!Ref<uint8_t>(fresh + 0x50)) c->keep = g_sections.emplace(std::move(key), fresh).second;
+}
+
+void SectionValueHook(Hooked& h) {
+  SectionCall* const c = t_section;
+  if (!c || c->step != 2 || !c->kept || h.X(0) != c->fresh) return h.Original();
+  if (SectionMode() == 1) {
+    h.SetX(0, c->kept);
+    return h.Original();
+  }
+  const uint64_t key = h.X(1), none = h.X(2);
+  h.Original();
+  const char* const game = reinterpret_cast<const char*>(h.X(0));
+  const char* const kept = reinterpret_cast<const char*>(Call(kSectionValue, {c->kept, key, none}).x0);
+  g_section_stats.checked.fetch_add(1, std::memory_order_relaxed);
+  if (std::strcmp(game, kept) != 0 && g_section_stats.different.fetch_add(1, std::memory_order_relaxed) < 20)
+    Log("[xml-src] DIFFERENT: section value %.60s: game \"%.60s\", kept \"%.60s\"\n", reinterpret_cast<const char*>(none), game, kept);
+}
+
+void DeleteSectionHook(Hooked& h) {
+  const SectionCall* const c = t_section;
+  if (c && c->step == 2 && c->keep && h.X(0) == c->fresh) return;
+  h.Original();
+}
+
+// The game's own substitution, with the sections kept around it.
+void AskGame(Hooked& h) {
+  if (!SectionMode()) return h.Original();
+  if (!t_section && g_sections_frame != FrameNumber()) {
+    DropSections();
+    g_sections_frame = FrameNumber();
+  }
+  SectionCall c{t_section};
+  t_section = &c;
+  h.Original();
+  t_section = c.outer;
+}
+
 void SubstHook(Hooked& h) {
   const char* v = reinterpret_cast<const char*>(h.X(0));
   const uint64_t out = h.X(1), flags = h.X(2);
@@ -370,7 +473,7 @@ void SubstHook(Hooked& h) {
     Bump(g_subst.reused);
     return;
   }
-  h.Original();
+  AskGame(h);
   const uint64_t r = h.X(0) & 1;
   const std::string text(GameString{out}.View());
   if (have) {
@@ -420,6 +523,10 @@ void XmlFrame() {
           "%ld not kept\n",
           g_subst.calls.load(), g_subst.reused.load(), g_subst.asked.load(), g_subst.other.load(),
           g_subst.not_kept.load());
+    if (SubstMode() && SectionMode())
+      Log("[xml-src] sections: %ld built, %ld reused within their frame; check: %ld compared, %ld different\n",
+          g_section_stats.built.load(), g_section_stats.reused.load(), g_section_stats.checked.load(),
+          g_section_stats.different.load());
     if (SubstMode() == 2)
       Log("[xml-src] substitutions check: %ld compared with the game's, %ld different\n", g_subst.checked.load(),
           g_subst.different.load());
@@ -431,6 +538,12 @@ void InstallXml() {
   if (SubstMode()) {
     Log("[xml-src] substitutions: reused within a frame%s\n", SubstMode() == 2 ? ", checked against the game's" : "");
     Hook(kSubst, SubstHook);
+    if (SectionMode()) {
+      Log("[xml-src] sections: built once a frame%s\n", SectionMode() == 2 ? ", checked against the game's" : "");
+      Hook(kBuildSection, BuildSectionHook);
+      Hook(kSectionValue, SectionValueHook);
+      Hook(kDeleteSection, DeleteSectionHook);
+    }
   } else {
     Log("[xml-src] substitutions: the game's own every time (ARC_SRC_SUBST=0)\n");
   }

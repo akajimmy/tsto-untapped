@@ -59,6 +59,10 @@ struct VideoPlayer::Impl {
   LONGLONG next_ts = 0;       // 100 ns units
   bool started = false;
   std::chrono::steady_clock::time_point t0;
+  // The clock once the sound no longer moves it (position()): it goes on from clock_at with the time since clock_t.
+  bool free_running = false;
+  double clock_at = 0;
+  std::chrono::steady_clock::time_point clock_t;
   // Where the picture is inside the decoded frame (the decoder may pad 720 to 736 rows).
   int ox = 0, oy = 0, fw = 0, fh = 0;
   LONG stride = 0;
@@ -223,14 +227,33 @@ bool VideoPlayer::Open(const std::string& path, std::string* err) {
 }
 
 double VideoPlayer::position() const {
-  const Impl& m = *impl_;
+  Impl& m = *impl_;
   if (!m.started) return 0;
-  if (m.voice && m.rate) {
+  const auto now = std::chrono::steady_clock::now();
+  if (!m.voice || !m.rate) return std::chrono::duration<double>(now - m.t0).count();
+  // The sound is the clock while it plays. XAudio2 sets SamplesPlayed back to 0 at the end of the sound, so on a slow PC
+  // the pictures still waiting then never came up and the last one stayed for good (a player's report, 2026-12-16).
+  // From there, or when the sound device stops for a second, the clock goes on by itself.
+  if (!m.free_running) {
     XAUDIO2_VOICE_STATE st{};
     m.voice->GetState(&st);
-    return static_cast<double>(st.SamplesPlayed) / m.rate;
+    const double at = static_cast<double>(st.SamplesPlayed) / m.rate;
+    if (st.BuffersQueued == 0) {
+      m.free_running = true;
+      m.clock_at = static_cast<double>(m.pcm.size()) / (2.0 * m.channels * m.rate);
+      m.clock_t = now;
+    } else if (at > m.clock_at || m.clock_t.time_since_epoch().count() == 0) {
+      m.clock_at = at;
+      m.clock_t = now;
+      return at;
+    } else if (now - m.clock_t > std::chrono::seconds(1)) {
+      m.free_running = true;
+      fprintf(stderr, "[video] the sound stands still at %.2f s; the picture goes on without it\n", m.clock_at);
+    } else {
+      return m.clock_at;
+    }
   }
-  return std::chrono::duration<double>(std::chrono::steady_clock::now() - m.t0).count();
+  return m.clock_at + std::chrono::duration<double>(now - m.clock_t).count();
 }
 
 bool VideoPlayer::Update(bool* fresh) {

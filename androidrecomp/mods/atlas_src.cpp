@@ -13,12 +13,20 @@
 // 0x143d7f0(atlas, name) finds a drawn picture's place: its page in the atlas's tree (+0x8, root +0x18, page number at
 // node +0x3c), then its place in that page's tree (0x1442264). Both walks run here without a call per step.
 //
+// Which picture makes room (2026-12-17) is not the game's choice any more. It overwrites the picture drawn longest ago.
+// Walking and working characters show their pictures in a circle, so when the circle is larger than the room, the one
+// drawn longest ago is the very one needed next, and every step is loaded again, for ever. Now every picture asked for
+// that is there keeps its place first; a missing one then goes over a picture not drawn for 3 seconds (ARC_ATLAS_STALE_MS), and if there is
+// none, over the one drawn last, which a circle needs again the latest. What does not fit is loaded again, the rest
+// stays. ARC_ATLAS_EVICT=oldest is the game's choice, newest this one.
+//
 // ARC_SRC_ATLAS: unset or 1 this runs; 0 the game's own; check: the choice is worked out first, then the game's
 // routine runs, and the lists and the number of pictures loaded are compared ("[atlas-src]").
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <unordered_map>
+#include <map>
 #include <vector>
 
 #include "game.h"
@@ -38,6 +46,9 @@ constexpr uint64_t kAddTexture = 0x14412c4;   // (page)
 constexpr uint64_t kEmptyTree = 0x1442e1c;    // (tree, root)
 
 int g_mode = 1;  // 0 the game's, 1 this, 2 check
+bool g_newest = true;  // which picture makes room, see above
+int64_t g_stale_ms = 3000;
+std::map<uint64_t, std::vector<int64_t>> g_drawn;  // page -> for each place, when its picture was last drawn (ms)
 long g_calls = 0, g_different = 0, g_finds = 0, g_finds_different = 0;
 
 struct Name {
@@ -71,24 +82,30 @@ class FreeList {
     names_.assign(names, reinterpret_cast<const Name*>(Ref<uint64_t>(page + 0xa80)));
     taken_.assign(places_.size(), 0);
     next_.assign(names_.size(), -1);
-    first_.clear();
-    first_.reserve(names_.size() * 2);
+    size_t room = 64;
+    while (room < names_.size() * 2) room *= 2;
+    slots_.assign(room, -1);
     for (int i = static_cast<int>(names_.size()) - 1; i >= 0; --i) {
-      const auto [it, fresh] = first_.try_emplace(names_[i], i);
-      if (!fresh) next_[i] = it->second, it->second = i;
+      int& slot = slots_[Slot(names_[i])];
+      next_[i] = slot;
+      slot = i;
     }
     front_ = 0;
+    back_ = places_.size();
     left_ = places_.size();
   }
   bool Fits() const { return names_.size() == places_.size(); }
   bool Empty() const { return left_ == 0; }
   // The first free place holding this picture; false when there is none.
   bool Take(const Name& name, int32_t* place) {
-    const auto it = first_.find(name);
-    if (it == first_.end()) return false;
-    const int i = it->second;
-    if (next_[i] < 0) first_.erase(it);
-    else it->second = next_[i];
+    int& slot = slots_[Slot(name)];
+    if (slot < 0) return false;
+    while (slot >= 0 && taken_[slot]) slot = next_[slot];
+    if (slot < 0) {
+      slot = kNoneLeft;
+      return false;
+    }
+    const int i = slot;
     *place = places_[i];
     taken_[i] = 1;
     --left_;
@@ -99,6 +116,16 @@ class FreeList {
     int32_t place = 0;
     Take(Name(names_[front_]), &place);  // the first of its name, as nothing free is older
     return place;
+  }
+  // The place for a picture that is not there, once all that are there have been taken.
+  int32_t TakeFor(const std::vector<int64_t>& drawn, int64_t now) {
+    while (taken_[front_]) ++front_;
+    const size_t oldest = static_cast<size_t>(places_[front_]);
+    if (oldest >= drawn.size() || now - drawn[oldest] > g_stale_ms) return TakeOldest();
+    while (taken_[back_ - 1]) --back_;
+    taken_[back_ - 1] = 1;
+    --left_;
+    return places_[back_ - 1];
   }
   void Close() {
     size_t n = 0;
@@ -128,12 +155,21 @@ class FreeList {
   }
 
  private:
+  static constexpr int kNoneLeft = -2;
+  // The slot of a name: the one whose chain holds it, else an unused one. A slot whose places are all taken stays in
+  // use (kNoneLeft), so a name behind it is still found.
+  size_t Slot(const Name& name) const {
+    const size_t mask = slots_.size() - 1;
+    size_t at = NameHash()(name) & mask;
+    while (slots_[at] != -1 && (slots_[at] == kNoneLeft || !(names_[slots_[at]] == name))) at = (at + 1) & mask;
+    return at;
+  }
   std::vector<int32_t> places_;
   std::vector<Name> names_;
   std::vector<uint8_t> taken_;
   std::vector<int> next_;  // the next free place with the same name
-  std::unordered_map<Name, int, NameHash> first_;
-  size_t front_ = 0, left_ = 0;
+  std::vector<int> slots_;  // open addressing: the first free place of a name, -1 unused
+  size_t front_ = 0, back_ = 0, left_ = 0;
 };
 FreeList g_free;
 
@@ -176,6 +212,47 @@ void Update(uint64_t page) {
     }
     place = g_free.TakeOldest();
     TakeInTree(page, name, place);
+    AtlasPictureLoad(page, Addr(&name), static_cast<uint32_t>(place), at + 0x18);
+  }
+  g_free.Write(page);
+  Call(kEmptyTree, {page + 0x18, Ref<uint64_t>(page + 0x30)});
+  Ref<uint64_t>(page + 0x20) = Ref<uint64_t>(page + 0x28) = page + 0x20;
+  Ref<uint64_t>(page + 0x30) = 0;
+  Ref<uint8_t>(page + 0x38) = 0;
+  Ref<uint64_t>(page + 0x40) = 0;
+}
+
+// The same with the other choice of what makes room: the pictures that are there first, then the missing ones.
+void UpdateNewest(uint64_t page) {
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::vector<int64_t>& drawn = g_drawn[page];
+  const auto take = [&](const Name& name, int32_t place) {
+    TakeInTree(page, name, place);
+    if (static_cast<size_t>(place) >= drawn.size()) drawn.resize(static_cast<size_t>(place) + 1, INT64_MIN / 2);
+    drawn[static_cast<size_t>(place)] = now;
+  };
+  static std::vector<uint64_t> missing;
+  missing.clear();
+  ListAsked(page);
+  g_free.Read(page);
+  const uint64_t end = Ref<uint64_t>(page + 8);
+  for (uint64_t at = Ref<uint64_t>(page); at != end; at += 0x30) {
+    int32_t place = 0;
+    if (g_free.Take(Ref<Name>(at), &place)) take(Ref<Name>(at), place);
+    else missing.push_back(at);
+  }
+  for (const uint64_t at : missing) {
+    Name name = Ref<Name>(at);
+    if (g_free.Empty()) {
+      g_free.Write(page);
+      if (Ref<int32_t>(page + 0xae4) == Ref<int32_t>(page + 0xae0)) break;
+      Call(kAddTexture, {page});
+      g_free.Read(page);
+      if (g_free.Empty()) break;
+    }
+    const int32_t place = g_free.TakeFor(drawn, now);
+    take(name, place);
     AtlasPictureLoad(page, Addr(&name), static_cast<uint32_t>(place), at + 0x18);
   }
   g_free.Write(page);
@@ -242,7 +319,15 @@ void AtlasUpdateSource(Hooked& h) {
     if (said++ < 5) Log("[atlas-src] a page's two free lists are not as long as each other: left to the game\n");
     return h.Original();
   }
-  if (g_mode == 1) return Update(page);
+  if (g_mode == 1 && g_newest) return UpdateNewest(page);
+  if (g_mode == 1) {
+    // The pictures asked for and the names free are in the same order, so the game's search steps over the free
+    // places nobody asks for, for each picture: cheap when there are few of either, and then the game's own runs.
+    const uint64_t asked = Ref<uint64_t>(page + 0x40), free = names / sizeof(Name);
+    const uint64_t idle = free > asked ? free - asked : 0;
+    if (asked * idle < 20 * (asked + free)) return h.Original();
+    return Update(page);
+  }
 
   // Check: the same choices on a copy of the lists, then the game's routine.
   g_free.Read(page);
@@ -274,6 +359,8 @@ void AtlasUpdateSource(Hooked& h) {
 void InstallAtlasSource() {
   if (SettingOff("ARC_SRC_ATLAS")) g_mode = 0;
   if (SettingIs("ARC_SRC_ATLAS", 'c')) g_mode = 2;
+  g_stale_ms = static_cast<int64_t>(SettingFloat("ARC_ATLAS_STALE_MS", 3000.f));
+  g_newest = !SettingIs("ARC_ATLAS_EVICT", 'o');
   if (g_mode) Hook(kFindPicture, FindPictureHook);
 }
 

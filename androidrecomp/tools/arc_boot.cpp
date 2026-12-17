@@ -384,7 +384,15 @@ void ReportGuestStack(const Arm64Ctx* c) {
 // null check, with a zero where its vtable should be, says something quite
 // different from a null argument.
 #if defined(_WIN32)
+// One byte of each page is read under a fault guard, as the mods and the draw check do (2026-12-17). Asking Windows
+// was 5 ms of every frame in some runs and 0.3 in others: note_menus below asks about every screen each frame, and the
+// answer takes longer the larger the stretch of memory around the address is. ARC_READ_CHECK=query asks Windows.
 bool ReadableHere(const void* at, size_t n) {
+  static const bool ask = [] { const char* e = getenv("ARC_READ_CHECK"); return e && strcmp(e, "query") == 0; }();
+  if (!ask) {
+    const uint64_t first = reinterpret_cast<uint64_t>(at);
+    return arc::TouchReadable(first, first + (n ? n - 1 : 0));
+  }
   MEMORY_BASIC_INFORMATION info;
   if (!VirtualQuery(at, &info, sizeof info)) return false;
   if (info.State != MEM_COMMIT) return false;
@@ -580,6 +588,9 @@ void SamplerOnFrame(long frame) {
   if (!ms_text) return;
   const DWORD every = static_cast<DWORD>(std::max(1L, strtol(ms_text, nullptr, 10)));
   HANDLE thread = g_guest_thread;
+  // ARC_SAMPLE_MAIN=1 (2026-12-17): the main thread instead, for time between frames that is outside the game's call.
+  if (getenv("ARC_SAMPLE_MAIN"))
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
   const char* out_name = getenv("ARC_SAMPLE_OUT");
   FILE* out = fopen(out_name ? out_name : "arc_samples.txt", "w");
   if (!thread || !out) {

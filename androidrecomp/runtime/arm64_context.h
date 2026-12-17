@@ -61,6 +61,20 @@ typedef struct Arm64Ctx {
   uint64_t pc;
 } Arm64Ctx;
 
+// --- for tools/ctx_local.py's output (2026-12-17) ---------------------------
+// ARC_OWN on the context parameter: nothing else a lifted function uses points
+// into the context (guest addresses never name it), so its registers can stay
+// in host registers between calls. ARC_LOCAL_FLAGS: the flags of one function
+// are its own (the ABI keeps none across a call or a return), so the ones
+// nobody reads are never worked out.
+// ARC_BARRIER: no memory access is moved across it by the compiler; x86 itself keeps the order the guest asks for.
+#define ARC_BARRIER() __asm__ volatile("" : : : "memory")
+#define ARC_OWN __restrict
+#define ARC_LOCAL_FLAGS(c)                                       \
+  Arm64Ctx arc_fl_;                                              \
+  arc_fl_.nf = (c)->nf, arc_fl_.zf = (c)->zf;                    \
+  arc_fl_.cf = (c)->cf, arc_fl_.vf = (c)->vf
+
 // --- register access -------------------------------------------------------
 #define ARC_X_R(c, r) ((r) == 31 ? UINT64_C(0) : (c)->x[(r)])
 // The value is computed into a temporary *before* the destination is tested,
@@ -182,6 +196,38 @@ static inline void arc_st16(uint64_t a, uint16_t v) {
 }
 static inline void arc_st8(uint64_t a, uint8_t v) {
   *(uint8_t*)(uintptr_t)a = v;
+}
+
+// Exclusive load and store in place, for tools/ctx_local.py's output (2026-12-17): the pair always stands in one
+// function (counted over all of them), so the reservation can be that function's own. The same rule as
+// arc_load_exclusive and arc_store_exclusive, as a compare-and-exchange with the value that was loaded.
+typedef struct ArcReserved {
+  uint64_t address, value;
+  int valid;
+} ArcReserved;
+#define ARC_LOCAL_RESERVED() ArcReserved arc_rs_ = {0, 0, 0}
+static inline uint64_t arc_ldx(ArcReserved* r, uint64_t addr, int bytes) {
+  uint64_t v;
+  switch (bytes) {
+    case 1: v = *(const volatile uint8_t*)(uintptr_t)addr; break;
+    case 2: v = *(const volatile uint16_t*)(uintptr_t)addr; break;
+    case 4: v = *(const volatile uint32_t*)(uintptr_t)addr; break;
+    default: v = *(const volatile uint64_t*)(uintptr_t)addr; break;
+  }
+  r->address = addr;
+  r->value = v;
+  r->valid = 1;
+  return v;
+}
+static inline uint32_t arc_stx(ArcReserved* r, uint64_t addr, uint64_t value, int bytes) {
+  if (!r->valid || r->address != addr) return 1;
+  r->valid = 0;
+  switch (bytes) {
+    case 1: return !__sync_bool_compare_and_swap((uint8_t*)(uintptr_t)addr, (uint8_t)r->value, (uint8_t)value);
+    case 2: return !__sync_bool_compare_and_swap((uint16_t*)(uintptr_t)addr, (uint16_t)r->value, (uint16_t)value);
+    case 4: return !__sync_bool_compare_and_swap((uint32_t*)(uintptr_t)addr, (uint32_t)r->value, (uint32_t)value);
+    default: return !__sync_bool_compare_and_swap((uint64_t*)(uintptr_t)addr, r->value, value);
+  }
 }
 
 // --- floating point --------------------------------------------------------

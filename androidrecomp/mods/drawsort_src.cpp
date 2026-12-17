@@ -7,7 +7,8 @@
 // every walk the game calls the list's object for its position, its kind and its type's size: objects times objects,
 // several calls each, 41 percent of a frame in a town of 3,921 buildings.
 //
-// Here those answers are fetched once for each object and kept for the rest of the pass. The rules are the game's,
+// Here those answers are fetched once for each object and kept for the rest of the pass, in packed lists in drawing
+// order, so a walk compares four objects at a time (2026-12-17: 264 walks and 540,000 steps a frame in a large town). The rules are the game's,
 // written from its instructions 0x11464f4 to 0x1146868; everything before and after that loop is still the game's.
 //
 // How the loop is replaced: the last thing the routine does before it is a call to a method of scene +0x5b0 (slot
@@ -16,6 +17,8 @@
 //
 // ARC_SRC_SORT: unset or 1 this runs; 0 the game's own; check: the whole routine runs twice a frame, with the game's
 // loop and with this one, and the two lists are compared ("[sort-src]"). ARC_SORT_TIME=1 logs times.
+
+#include <emmintrin.h>
 
 #include <chrono>
 #include <cstdint>
@@ -74,18 +77,49 @@ uint64_t Ask(uint64_t object, uint64_t slot) { return CallHookedAt(MethodAt(obje
 
 struct Item {
   uint64_t object = 0;
-  int next = -1;
-  bool placed = false;      // x and z are filled in
-  bool known = false;       // the fields below them too
   bool group_known = false;
-  bool building = false;    // kind 0
-  bool sized = false;       // its type says how many tiles it covers
+  bool sized = false;  // a building whose type says how many tiles it covers
   float x = 0, z = 0;
-  float min_x = 0, max_z = 0;  // sized: the corner something must be past to be in front of it
-  int32_t low = 0, high = 0;   // building: the screen columns it covers, widened by 2
   int32_t group = 0;
 };
 std::vector<Item> g_items;
+
+// The list in drawing order: which item, and the four numbers a mover is compared with. It goes in front of the first
+// item where x >= min_x, z <= max_z and low <= column <= high.
+struct Order {
+  std::vector<int> item;
+  std::vector<float> min_x, max_z;
+  std::vector<int32_t> low, high;
+  size_t size() const { return item.size(); }
+  void clear() { item.clear(), min_x.clear(), max_z.clear(), low.clear(), high.clear(); }
+  void Insert(size_t at, int i, float x, float z, int32_t lo, int32_t hi) {
+    item.insert(item.begin() + at, i);
+    min_x.insert(min_x.begin() + at, x);
+    max_z.insert(max_z.begin() + at, z);
+    low.insert(low.begin() + at, lo);
+    high.insert(high.begin() + at, hi);
+  }
+  bool Before(size_t n, float x, float z, int32_t column) const {
+    return x >= min_x[n] && z <= max_z[n] && low[n] <= column && column <= high[n];
+  }
+  size_t First(size_t n, float x, float z, int32_t column) const {
+    const size_t end = size();
+    const __m128 px = _mm_set1_ps(x), pz = _mm_set1_ps(z);
+    const __m128i pc = _mm_set1_epi32(column);
+    for (; n + 4 <= end; n += 4) {
+      const __m128 in = _mm_and_ps(_mm_cmpge_ps(px, _mm_loadu_ps(&min_x[n])), _mm_cmple_ps(pz, _mm_loadu_ps(&max_z[n])));
+      const __m128i out = _mm_or_si128(_mm_cmpgt_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(&low[n])), pc),
+                                       _mm_cmpgt_epi32(pc, _mm_loadu_si128(reinterpret_cast<const __m128i*>(&high[n]))));
+      int hit = _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(out), in));
+      if (!hit) continue;
+      while (!(hit & 1)) hit >>= 1, ++n;
+      return n;
+    }
+    while (n < end && !Before(n, x, z, column)) ++n;
+    return n;
+  }
+};
+Order g_order;
 
 struct Place { float x, z; };
 Place PositionOf(uint64_t object) {
@@ -94,24 +128,49 @@ Place PositionOf(uint64_t object) {
   return {out[0], out[2]};
 }
 
-void Fill(Item& it, float tile) {
-  if (!it.placed) {
-    const Place p = PositionOf(it.object);
-    it.x = p.x, it.z = p.z;
-  }
-  it.known = true;
-  it.building = static_cast<uint32_t>(Ask(it.object, kKind)) == 0;
-  if (!it.building) return;
-  const uint64_t type = Ref<uint64_t>(it.object + 0x1f0);
+// The part of a type that holds its size: asked once for each type in a pass (a town has many buildings of a type).
+struct SizeOf { uint64_t type = 0, size = 0; long pass = 0; };
+SizeOf g_sizes[4096];
+long g_pass = 0;
+uint64_t SizePart(uint64_t type) {
+  SizeOf& s = g_sizes[((type >> 4) ^ (type >> 16)) & 4095];
+  if (s.pass == g_pass && s.type == type) return s.size;
   const uint64_t size = CallHookedAt(MethodAt(type, 0x18, 0x18), {type, At(kSizePartType)}).x0;
-  if (size) {
-    it.sized = true;
-    it.min_x = it.x + tile * static_cast<float>(Ref<int32_t>(size + 8));
-    it.max_z = it.z - tile * static_cast<float>(Ref<int32_t>(size + 0xc));
+  s = {type, size, g_pass};
+  return size;
+}
+
+// The two kind methods seen so far only return a number; any other one is called.
+uint32_t KindOf(uint64_t object) {
+  const uint64_t at = MethodAt(object, kKind, kKind) - Base();
+  if (at == 0xeee0c4) return 0;
+  if (at == 0x105682c) return 1;
+  return static_cast<uint32_t>(Ask(object, kKind));
+}
+
+// Asks a new object its questions and puts it in the order at `at`.
+void Add(size_t at, uint64_t object, const Place& p, float tile, bool columns) {
+  Item it;
+  it.object = object;
+  it.x = p.x, it.z = p.z;
+  float min_x = p.x, max_z = p.z;
+  int32_t low = INT32_MIN, high = INT32_MAX;
+  if (KindOf(object) == 0) {  // a building
+    const uint64_t type = Ref<uint64_t>(object + 0x1f0);
+    const uint64_t size = SizePart(type);
+    if (size) {  // the corner something must be past to be in front of it
+      it.sized = true;
+      min_x = p.x + tile * static_cast<float>(Ref<int32_t>(size + 8));
+      max_z = p.z - tile * static_cast<float>(Ref<int32_t>(size + 0xc));
+    }
+    if (columns) {  // the screen columns it covers, widened by 2
+      const auto i32 = [&](uint64_t f) { return Ref<uint32_t>(object + f); };
+      low = static_cast<int32_t>(i32(0x16c) + i32(0x158) - 2);
+      high = static_cast<int32_t>(i32(0x15c) + i32(0x160) + 2);
+    }
   }
-  const auto i32 = [&](uint64_t f) { return Ref<uint32_t>(it.object + f); };
-  it.low = static_cast<int32_t>(i32(0x16c) + i32(0x158) - 2);
-  it.high = static_cast<int32_t>(i32(0x15c) + i32(0x160) + 2);
+  g_order.Insert(at, static_cast<int>(g_items.size()), min_x, max_z, low, high);
+  g_items.push_back(it);
 }
 
 // fcvtzs: towards zero, held at the ends, 0 for not-a-number.
@@ -127,15 +186,10 @@ uint64_t PlaceAll(uint64_t scene, uint64_t at, uint64_t end, uint64_t tail, bool
   const float half = Ref<float>(At(kIsoHalf)), offset = Ref<float>(At(kIsoOffset));
   const float tile = Ref<float>(Ref<uint64_t>(At(kTileSlot)));
   g_items.clear();
-  for (uint64_t o = Ref<uint64_t>(scene + kHead); o; o = Ref<uint64_t>(o + kNext)) {
-    Item it;
-    it.object = o;
-    it.next = static_cast<int>(g_items.size()) + 1;
-    g_items.push_back(it);
-  }
-  if (!g_items.empty()) g_items.back().next = -1;
-  int head = g_items.empty() ? -1 : 0;
-  g_items.reserve(g_items.size() + (end - at) / 8);
+  g_order.clear();
+  ++g_pass;
+  for (uint64_t o = Ref<uint64_t>(scene + kHead); o; o = Ref<uint64_t>(o + kNext))
+    Add(g_order.size(), o, PositionOf(o), tile, columns);
 
   for (; at != end; at += 8) {
     const uint64_t mover = Ref<uint64_t>(at);
@@ -144,73 +198,67 @@ uint64_t PlaceAll(uint64_t scene, uint64_t at, uint64_t end, uint64_t tail, bool
     const uint64_t group_object = Ask(mover, kGroup);
     int32_t group = 0;
     if (group_object) group = static_cast<int32_t>(CallHookedAt(MethodAt(group_object, 0xb8, 0x1b8), {group_object}).x0);
-    if (head < 0) continue;
+    if (!g_order.size()) continue;
     const int32_t column = ToInt(half * (offset + p.x) + half * (offset + p.z));
 
-    // Put it after item `prev` (-1: at the head) and before item `next` (-1: at the end).
-    const auto insert = [&](int prev, int next) {
-      Item it;
-      it.object = mover;
-      it.x = p.x, it.z = p.z, it.placed = true;
-      it.next = next;
-      const int index = static_cast<int>(g_items.size());
-      g_items.push_back(it);
-      Ref<uint64_t>(mover + kNext) = next < 0 ? 0 : g_items[next].object;
-      if (prev < 0) {
-        head = index;
-        Ref<uint64_t>(scene + kHead) = mover;
-      } else {
-        g_items[prev].next = index;
-        Ref<uint64_t>(g_items[prev].object + kNext) = mover;
-      }
+    // Puts it at place n of the order.
+    const auto insert = [&](size_t n) {
+      Ref<uint64_t>(mover + kNext) = n < g_order.size() ? g_items[g_order.item[n]].object : 0;
+      Ref<uint64_t>(n ? g_items[g_order.item[n - 1]].object + kNext : scene + kHead) = mover;
+      Add(n, mover, p, tile, columns);
       ++g_placed;
     };
 
     bool free = group == 0;  // not looking for its own group (any more): it may go in front of what it is before
-    int prev = -1;
-    for (int n = head; n >= 0;) {
+    size_t n = 0;
+    // Looking for its own group: one at a time.
+    bool done = false;
+    for (; !free && n < g_order.size(); ++n) {
       ++g_steps;
-      Item& it = g_items[n];
-      if (!it.known) Fill(it, tile);
-      bool before;
-      if (it.building && it.sized) before = p.x >= it.min_x && p.z <= it.max_z;
-      else before = free && p.x >= it.x && p.z <= it.z;
-      if (before && it.building && columns) before = it.low <= column && column <= it.high;
-      if (before) {
-        insert(prev, n);
+      Item& it = g_items[g_order.item[n]];
+      if (it.sized && g_order.Before(n, p.x, p.z, column)) {
+        insert(n);
+        done = true;
         break;
       }
-      const int next = it.next;
-      if (next < 0 && it.object != mover) {
-        insert(n, -1);
-        tail = mover;
-        break;
+      if (n + 1 == g_order.size()) break;  // the end of the list: the rule below
+      if (!it.group_known) {
+        it.group = static_cast<int32_t>(Ask(it.object, kGroupId));
+        it.group_known = true;
       }
-      if (!free) {
-        if (!it.group_known) {
-          it.group = static_cast<int32_t>(Ask(it.object, kGroupId));
-          it.group_known = true;
+      if (it.group != group) continue;
+      // Beside its own group: behind this one, unless it stands in front of it.
+      bool here = (Ask(mover, kLoose) & 1) != 0;
+      if (!here) here = p.x - it.x >= 0.0f && p.z - it.z <= 0.0f;
+      if (here) {
+        const uint64_t own = Ask(mover, kGroup);
+        const uint64_t after = g_items[g_order.item[n + 1]].object;
+        if (own && own == Ask(after, kGroup)) {
+          const Place q = PositionOf(after);
+          here = p.x >= q.x && p.z <= q.z;
         }
-        if (it.group == group) {
-          // Beside its own group: behind this one, unless it stands in front of it.
-          bool here = (Ask(mover, kLoose) & 1) != 0;
-          if (!here) here = p.x - it.x >= 0.0f && p.z - it.z <= 0.0f;
-          if (here && next >= 0) {
-            const uint64_t own = Ask(mover, kGroup);
-            if (own && own == Ask(g_items[next].object, kGroup)) {
-              const Place q = PositionOf(g_items[next].object);
-              here = p.x >= q.x && p.z <= q.z;
-            }
-            if (here) {
-              insert(n, next);
-              break;
-            }
-          }
-          free = true;
+        if (here) {
+          insert(n + 1);
+          done = true;
+          break;
         }
       }
-      prev = n;
-      n = next;
+      free = true;
+    }
+    if (done) continue;
+    if (free) {
+      const size_t from = n;
+      n = g_order.First(n, p.x, p.z, column);
+      g_steps += static_cast<long>(n - from);
+      if (n < g_order.size()) {
+        insert(n);
+        continue;
+      }
+    }
+    // In front of nothing: last, unless it is the last one already.
+    if (g_items[g_order.item.back()].object != mover) {
+      insert(g_order.size());
+      tail = mover;
     }
   }
   return tail;

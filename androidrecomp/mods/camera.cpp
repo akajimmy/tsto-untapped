@@ -403,7 +403,7 @@ struct PageLoads {
   std::map<PictureName, int> trace_names;
 };
 std::map<uint64_t, PageLoads> g_page_loads;
-bool g_atlas_trace = false;
+int g_atlas_trace = 0;  // 1: every 60 frames; 2 (play): every 600, and only the pages that loaded something
 bool g_loading_again = false;  // the picture being loaded was loaded before
 float g_grow_mb = 0;
 
@@ -530,13 +530,17 @@ void PictureUnpackHook(Hooked& h) {
       g_keep.Add(key, w, high, reinterpret_cast<const uint8_t*>(pixels), n);
   }
   if (edge_only && Get<int32_t>(size) > 0) arc::ShimGlNextAtlasPicture(Get<int32_t>(size), Get<int32_t>(size + 4));
-  if (g_atlas_trace && (g_keep.hits + g_keep.misses) % 2000 == 0)
+  if (g_atlas_trace == 1 && (g_keep.hits + g_keep.misses) % 2000 == 0)
     Log("[atlas] kept pictures: %zu, %.0f MB; %ld used again, %ld unpacked, %ld dropped, %ld different\n", g_keep.all.size(),
         static_cast<double>(g_keep.bytes) / 1048576.0, g_keep.hits, g_keep.misses, g_keep.dropped, g_keep.different);
 }
 
 void AtlasTrace(uint64_t page, PageLoads& p, long now) {
-  if (now - p.trace_from < kGrowEvery) return;
+  if (now - p.trace_from < (g_atlas_trace == 2 ? 600 : kGrowEvery)) return;
+  if (g_atlas_trace == 2 && p.trace_loads == 0) {
+    p.trace_from = now;
+    return;
+  }
   Log("[atlas] frames %ld-%ld page %d: %d loads, %d again, %zu pictures; %d per texture of %dx%d, %d of %d textures\n",
       p.trace_from, now, PageIndex(page), p.trace_loads, p.trace_again, p.trace_names.size(), Get<int32_t>(page + 0xad0),
       Get<int32_t>(page + 0xaf0), Get<int32_t>(page + 0xaf4), Get<int32_t>(page + 0xae0), Get<int32_t>(page + 0xae4));
@@ -619,7 +623,7 @@ void InstallCamera() {
   Hook(0x10544e4, WideCullHook);
   Hook(0x11dac8c, BuildingCullHook);
   Hook(0x143d298, AtlasPageHook);
-  g_atlas_trace = SettingIs("ARC_ATLAS_TRACE", '1');
+  g_atlas_trace = SettingIs("ARC_ATLAS_TRACE", '1') ? 1 : SettingIs("ARC_ATLAS_TRACE", '2') ? 2 : 0;
   g_grow_mb = SettingFloat("ARC_ATLAS_GROW_MB", -1.f);
   if (g_atlas_trace || g_grow_mb != 0) Hook(0x1441f84, AtlasLoadHook);
   Hook(0x1441cc0, AtlasUpdateHook);

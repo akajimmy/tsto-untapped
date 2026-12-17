@@ -143,3 +143,6 @@ shots/
 tools/re_cache.json
 # This PC's own tool locations (_env.cmd)
 /_env-local.cmd
+
+# The lifter output rewritten by tools/ctx_local.py
+generated-own/

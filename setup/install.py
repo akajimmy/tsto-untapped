@@ -396,7 +396,7 @@ class Install:
     def convert(self):
         tools = os.path.join(SOURCE, "androidrecomp", "tools")
         inputs = [os.path.join(self.lift_libs, n) for n in LIFT_LIBRARIES]
-        inputs += [os.path.join(tools, n) for n in ("lifter.py", "direct_hooks.txt")]
+        inputs += [os.path.join(tools, n) for n in ("lifter.py", "direct_hooks.txt", "ctx_local.py")]
         key = json.dumps({os.path.basename(p): sha256(p) for p in inputs}, indent=1)
         stamp = os.path.join(self.generated, "made-from.json")
         try:
@@ -417,6 +417,12 @@ class Install:
                 return 0
         run(self.report, [self.python, "-u", inputs[4]] + inputs[:4] + ["--out", new, "--shards", "64"],
             "the game's code could not be converted", written)
+        # registers and flags the compiler can keep (ctx_local.py's own words say what and why)
+        own = self.generated + ".own"
+        remove_tree(own, self.build)
+        run(self.report, [self.python, "-u", inputs[6], new, own], "the game's code could not be prepared")
+        remove_tree(new, self.build)
+        new = own
         with open(os.path.join(new, "made-from.json"), "w", encoding="utf-8") as f:
             f.write(key)
         remove_tree(self.generated, self.build)

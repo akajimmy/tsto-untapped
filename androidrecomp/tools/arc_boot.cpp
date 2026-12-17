@@ -47,6 +47,7 @@
 #include "jni_env.h"
 #include "lifted.h"
 #include "settings_panel.h"
+#include "gl_queue.h"
 #include "shim.h"
 #include "video.h"
 #include "window.h"
@@ -1612,7 +1613,7 @@ struct EntryCall {
 // a playing cutscene is still drawn on the main thread, where its decoder was made. ARC_GL_HANDOVER=1 is the old way.
 bool g_gl_on_guest = false;
 long long g_pump_us = 0, g_calls = 0, g_calls_us = 0;  // the same for window events and for calls into the game
-long long g_swap_us = 0;  // time in the buffer swap since the last [frame] line
+std::atomic<long long> g_swap_us{0};  // time in the buffer swap since the last [frame] line
 
 #if defined(_WIN32)
 DWORD WINAPI RunEntry(void* p) {
@@ -1621,7 +1622,7 @@ DWORD WINAPI RunEntry(void* p) {
   // that is this one. Without it the engine's calls have no context to act on,
   // which fails quietly rather than loudly: glGetString(GL_EXTENSIONS) answers
   // null and the engine takes strlen of it.
-  if (e->window && !e->window->IsCurrent()) {
+  if (e->window && !arc::GlQueueOn() && !e->window->IsCurrent()) {
     std::string err;
     if (!e->window->MakeCurrent(&err))
       printf("  could not make the GL context current: %s\n", err.c_str());
@@ -2202,6 +2203,7 @@ int main(int argc, char** argv) {
     // one thread at a time, and claiming it elsewhere while this one still
     // holds it fails.
     if (want_window) window.ReleaseCurrent();
+    arc::GlTakeBack();
     // Per call, not per run. An entry point that returns without faulting
     // still answers a question worth asking -- how much guest code it ran --
     // and a count near zero means it did nothing at all.
@@ -2215,6 +2217,14 @@ int main(int argc, char** argv) {
     static const bool per_call = getenv("ARC_THREAD_PER_CALL") != nullptr;
     if (!per_call && !w.thread) {
       g_gl_on_guest = want_window && !getenv("ARC_GL_HANDOVER");
+      // Since 2026-12-17 on a third thread, which only makes the graphics calls (runtime\gl_queue.cpp; ARC_GL_THREAD=0:
+      // on the guest thread). This thread must handle window messages while it waits for either.
+      arc::GlQueueWaitWith([](void* e) { WaitForGuestThread(e); });
+      if (g_gl_on_guest)
+        arc::GlQueueStart([&window] {
+          std::string err;
+          if (!window.MakeCurrent(&err)) fprintf(stderr, "[glq] no GL context: %s\n", err.c_str());
+        });
       w.go = CreateEventA(nullptr, FALSE, FALSE, nullptr);
       w.done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
       w.thread = CreateThread(
@@ -6589,7 +6599,10 @@ int main(int argc, char** argv) {
       // -- and a capture, which is a GL call like any other -- has to take it.
       std::string err;
       const bool present_there = g_gl_on_guest && !video_on;
-      if (g_gl_on_guest && video_on) on_guest_thread([&] { window.ReleaseCurrent(); });
+      if (g_gl_on_guest && video_on) {
+        if (arc::GlQueueOn()) arc::GlLend([&] { window.ReleaseCurrent(); });
+        else on_guest_thread([&] { window.ReleaseCurrent(); });
+      }
       if (!present_there && !window.MakeCurrent(&err)) {
         // Silently skipping the present here is how a frame that rendered
         // perfectly still reaches nobody.
@@ -6741,7 +6754,22 @@ int main(int argc, char** argv) {
         }
 #endif
         };
-        if (present_there) {
+        if (present_there && arc::GlQueueOn()) {
+          // Nothing but the frame to show: queued, and the next frame starts. A screenshot and the settings panel use
+          // what this thread holds, so for them it waits.
+          if (pending_shot.empty() && !(shot && frames == (frame_limit ? frame_limit : 1)) && !arc::SettingsPanelOpen()) {
+            arc::GlPostFrame([&window, ww = window.width(), wh = window.height()] {
+              arc::ShimGlTargetResolve(ww, wh);
+              const auto t0 = std::chrono::steady_clock::now();
+              window.Present();
+              g_swap_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+                               .count();
+              arc::ShimGlTargetNext(ww, wh, false);
+            });
+          } else {
+            arc::GlRun(present_frame);
+          }
+        } else if (present_there) {
           on_guest_thread(present_frame);
         } else {
           present_frame();
@@ -6794,7 +6822,9 @@ int main(int argc, char** argv) {
     // running and merely quiet -- which sent a whole investigation after the
     // wrong thing.
     if (getenv("ARC_HOOK_REPORT")) game::pc::ReportHooks(stderr);
+    arc::GlRun([] {});  // what is still queued
     arc::ShimGlDrawCheckReport();
+    arc::GlQueueReport(stderr);
     printf("\nstopped after %ld frames: %s\n", frames,
            faulted ? "a call into the guest faulted"
            : !alive ? "a step failed"

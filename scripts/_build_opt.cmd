@@ -11,9 +11,13 @@ if "%OPT%"=="" set OPT=/O2
 set J=%2
 if "%J%"=="" set J=6
 cd /d "%TSTO_ROOT%androidrecomp"
+rem generated-own (2026-12-17): the lifted C with registers and flags the compiler can keep (tools\ctx_local.py), remade
+rem from generated at each build; only files that change are written.
 (
+  python tools\ctx_local.py generated generated-own
+  if errorlevel 1 (echo === exit 1 ctx_local & exit /b 1)
   echo === configure %OPT% %DATE% %TIME%
-  cmake -S . -B build-opt -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated -DARC_BOOT_OPT=%OPT% "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN%" -DVCPKG_TARGET_TRIPLET=x64-windows
+  cmake -S . -B build-opt -G Ninja -DCMAKE_BUILD_TYPE=Release -DARC_LIFTED_DIR=generated-own -DARC_BOOT_OPT=%OPT% "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_TOOLCHAIN%" -DVCPKG_TARGET_TRIPLET=x64-windows
   echo === build %DATE% %TIME%
   cmake --build build-opt --target arc_boot -j %J%
   echo === exit !ERRORLEVEL! !DATE! !TIME!

@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "arm64_context.h"
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include "gl_queue.h"
 #include "settings_panel.h"
 #include "shim.h"
 
@@ -1530,6 +1532,7 @@ void TexParameterf(GLenum target, GLenum pname, float value) {
 //
 // These four take the context instead and read v0 onward themselves.
 void CtxClearColor(Arm64Ctx* c) {
+  if (GlQueueCtx(CtxClearColor, c)) return;
   static auto real = reinterpret_cast<void (*)(float, float, float, float)>(
       Real("glClearColor"));
   if (real)
@@ -1537,6 +1540,7 @@ void CtxClearColor(Arm64Ctx* c) {
 }
 
 void CtxTexParameterf(Arm64Ctx* c) {
+  if (GlQueueCtx(CtxTexParameterf, c)) return;
   static auto real = reinterpret_cast<void (*)(GLenum, GLenum, float)>(
       Real("glTexParameterf"));
   if (real)
@@ -1744,6 +1748,7 @@ bool EnsureTarget(int w, int h) {
 }
 
 void CtxLineWidth(Arm64Ctx* c) {
+  if (GlQueueCtx(CtxLineWidth, c)) return;
   static auto real = reinterpret_cast<void (*)(float)>(Real("glLineWidth"));
   g_pixels.line = ARC_S_R(c, 0);
   g_pixels.line_set = true;
@@ -1751,6 +1756,7 @@ void CtxLineWidth(Arm64Ctx* c) {
 }
 
 void CtxUniform1f(Arm64Ctx* c) {
+  if (GlQueueCtx(CtxUniform1f, c)) return;
   static auto real = reinterpret_cast<void (*)(GLint, float)>(Real("glUniform1f"));
   if (real) real(static_cast<GLint>(c->x[0]), ARC_S_R(c, 0));
 }
@@ -1766,6 +1772,82 @@ const CtxEntry kCtxTable[] = {
     {"glUniform1f", CtxUniform1f},
 };
 
+// --- one frame's graphics calls, in order (2026-12-17) -----------------------------------------------------------
+//
+// ARC_GL_RECORD=<frame>:<file> writes every GL call the game makes in that frame, with its arguments, the values given
+// to uniforms and the index range of each draw. It answers what lies between two draws, so whether they could be one.
+// Off, the game gets the functions themselves and nothing is added to a call.
+using Gl12 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                          uint64_t, uint64_t, uint64_t);
+constexpr int kRecordSlots = 96;
+Gl12 g_rec_real[kRecordSlots];
+char g_rec_name[kRecordSlots][40];
+int g_rec_used = 0;
+long g_rec_frame = -1;
+FILE* g_rec_out = nullptr;
+
+bool RecordOn() {
+  static const bool on = [] {
+    const char* v = getenv("ARC_GL_RECORD");
+    const char* colon = v ? strchr(v, ':') : nullptr;
+    if (!colon) return false;
+    g_rec_frame = atol(v);
+    g_rec_out = fopen(colon + 1, "wb");
+    return g_rec_out != nullptr;
+  }();
+  return on;
+}
+
+void RecordCall(int k, const uint64_t* a) {
+  if (arc::ShimFrameNumber() != g_rec_frame) return;
+  const char* n = g_rec_name[k];
+  fprintf(g_rec_out, "%s", n);
+  for (int i = 0; i < 8; ++i) fprintf(g_rec_out, " %llx", static_cast<unsigned long long>(a[i]));
+  int floats = 0;
+  const float* v = nullptr;
+  if (strncmp(n, "glUniformMatrix4fv", 18) == 0) floats = 16, v = reinterpret_cast<const float*>(a[3]);
+  else if (strcmp(n, "glUniform4fv") == 0) floats = 4, v = reinterpret_cast<const float*>(a[2]);
+  else if (strcmp(n, "glUniform3fv") == 0) floats = 3, v = reinterpret_cast<const float*>(a[2]);
+  else if (strcmp(n, "glUniform2fv") == 0) floats = 2, v = reinterpret_cast<const float*>(a[2]);
+  if (v) {
+    fprintf(g_rec_out, " |");
+    for (int i = 0; i < floats; ++i) fprintf(g_rec_out, " %.5g", v[i]);
+  }
+  if (strcmp(n, "glDrawElements") == 0 && static_cast<uint32_t>(a[2]) == 0x1403 && a[3] > 0x10000 &&
+      g_bound_element == 0) {
+    const auto* ix = reinterpret_cast<const uint16_t*>(a[3]);
+    unsigned lo = 65535, hi = 0;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(a[1]); ++i) lo = std::min<unsigned>(lo, ix[i]), hi = std::max<unsigned>(hi, ix[i]);
+    fprintf(g_rec_out, " | vertices %u-%u", lo, hi);
+  }
+  fputc('\n', g_rec_out);
+  fflush(g_rec_out);
+}
+
+template <int K>
+uint64_t RecordThunk(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h,
+                     uint64_t i, uint64_t j, uint64_t k, uint64_t l) {
+  const uint64_t v[8] = {a, b, c, d, e, f, g, h};
+  RecordCall(K, v);
+  return g_rec_real[K](a, b, c, d, e, f, g, h, i, j, k, l);
+}
+
+template <int... K>
+const Gl12* RecordThunks(std::integer_sequence<int, K...>) {
+  static const Gl12 t[] = {RecordThunk<K>...};
+  return t;
+}
+
+uint64_t Recorded(const char* name, uint64_t address) {
+  if (!address || !RecordOn() || g_rec_used >= kRecordSlots) return address;
+  for (const char* own : {"glGetError", "glReadPixels"})  // asked by the port itself too, and of no interest
+    if (strcmp(name, own) == 0) return address;
+  const int k = g_rec_used++;
+  g_rec_real[k] = reinterpret_cast<Gl12>(address);
+  snprintf(g_rec_name[k], sizeof g_rec_name[k], "%s", name);
+  return reinterpret_cast<uint64_t>(RecordThunks(std::make_integer_sequence<int, kRecordSlots>{})[k]);
+}
+
 }  // namespace
 #endif
 
@@ -1778,7 +1860,7 @@ const CtxEntry kCtxTable[] = {
 // jumping into nothing.
 uint64_t EglGetProcAddress(const char* name) {
 #if defined(ARC_HAVE_SDL2)
-  if (!name || !SDL_GL_GetCurrentContext()) return 0;
+  if (!name || !(GlQueueOn() || SDL_GL_GetCurrentContext())) return 0;
   // The same two names are intercepted here as in the import table: an engine
   // that resolves them this way instead would otherwise reach the driver with
   // GLSL ES in hand.
@@ -1808,6 +1890,11 @@ uint64_t EglGetProcAddress(const char* name) {
 // numbers would name. RGBA, bottom row first, as GL returns it.
 bool ShimGlReadFrame(std::vector<unsigned char>* rgba, int* w, int* h) {
 #if defined(ARC_HAVE_SDL2)
+  if (GlQueueOn() && !GlQueueHere()) {
+    bool ok = false;
+    GlRun([&] { ok = ShimGlReadFrame(rgba, w, h); });
+    return ok;
+  }
   static auto get = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
   static auto read = reinterpret_cast<void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)>(
       Real("glReadPixels"));
@@ -1825,13 +1912,33 @@ bool ShimGlReadFrame(std::vector<unsigned char>* rgba, int* w, int* h) {
 #endif
 }
 
+static void CtxNextAtlasPicture(Arm64Ctx* c) {
+  g_atlas_w = static_cast<int>(c->x[0]);
+  g_atlas_h = static_cast<int>(c->x[1]);
+}
 void ShimGlNextAtlasPicture(int w, int h) {
+  if (GlQueueOn() && !GlQueueHere()) {  // in its place among the queued calls
+    GlQueueNextPicture(w, h);
+    Arm64Ctx c = {};
+    c.x[0] = static_cast<uint64_t>(w), c.x[1] = static_cast<uint64_t>(h);
+    if (GlQueueCtx(CtxNextAtlasPicture, &c)) return;
+  }
   g_atlas_w = w;
   g_atlas_h = h;
 }
 
+static int AskVideoMemoryMb();
 int ShimGlVideoMemoryMb() {
   static const int mb = [] {
+    int found = 0;
+    GlRun([&] { found = AskVideoMemoryMb(); });
+    return found;
+  }();
+  return mb;
+}
+
+static int AskVideoMemoryMb() {
+  {
     auto get_iv = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
     auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
     if (!get_iv || !get_error) return 0;
@@ -1845,8 +1952,7 @@ int ShimGlVideoMemoryMb() {
     }
     while (get_error()) {}
     return kb[0] > 0 ? kb[0] / 1024 : 0;
-  }();
-  return mb;
+  }
 }
 
 // The game's frame copied down to the window, which is then what the video, the panel and a screenshot draw on and
@@ -1921,7 +2027,7 @@ void ShimGLReport(FILE* out) {
   fprintf(out, "[memstats] gl streamed draws %lld (%lld MB)\n", g_streamed.load(), g_streamed_bytes.load() >> 20);
 }
 
-uint64_t ShimResolveGL(const char* name) {
+static uint64_t ResolveGlPlain(const char* name) {
   if (strcmp(name, "eglGetProcAddress") == 0)
     return reinterpret_cast<uint64_t>(&EglGetProcAddress);
 #if defined(ARC_HAVE_SDL2)
@@ -1983,6 +2089,22 @@ uint64_t ShimResolveGL(const char* name) {
 #else
   (void)name;
   return 0;
+#endif
+}
+
+uint64_t ShimResolveGL(const char* name) {
+#if defined(ARC_HAVE_SDL2)
+  uint64_t a = 0;
+  if (strncmp(name, "gl", 2) == 0) GlRun([&] { a = ResolveGlPlain(name); });  // asks the driver, so on its thread
+  else a = ResolveGlPlain(name);
+  if (strncmp(name, "gl", 2) == 0) {
+    for (const CtxEntry& e : kCtxTable)
+      if (strcmp(e.name, name) == 0) return a;  // takes the game's registers, not arguments
+    return Recorded(name, GlQueueWrap(name, a));
+  }
+  return a;
+#else
+  return ResolveGlPlain(name);
 #endif
 }
 

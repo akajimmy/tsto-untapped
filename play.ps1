@@ -151,6 +151,7 @@ if ($settings.ContainsKey("JobListAtIdle")) {
 }
 if (-not $env:ARC_NO_PLAY_STATS) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
+    $envs.ARC_ATLAS_TRACE = "2"  # which pictures come back to the graphics card, every 600 frames (2026-12-17)
 }
 # New game scripts from the server (2026-12-04, Nick: "can we accomodate that automatically going forward and/or
 # can we throw up a warning when it does"). The server sometimes sends a new gamescripts revision; the game uses it

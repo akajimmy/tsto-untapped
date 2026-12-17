@@ -77,6 +77,22 @@ float SmallWindowScale(int menu_id, int width, int height) {
   return scale > 1.0f ? scale : 1.0f;
 }
 
+// The screen's background is one picture over the whole area it was laid out on, the first thing in its root: moving the
+// menu's parts after a resize left it at the old size, with black below (2026-12-17). It is scaled with the area.
+void StretchMenuBackground(int menu_id, uint64_t root, float width_ratio, float height_ratio) {
+  constexpr int kAgeScreen = 66;
+  constexpr uint64_t kGraphicVt = 0x1a51a80, kSetSize = 0x13fb5b4;  // (element; x scale, y scale), kept at +0xc4 and +0xc8
+  if (menu_id != kAgeScreen || !root) return;
+  const uint64_t kids = Ptr(root + 0xe0), e = kids && Ref<uint64_t>(kids) < Ref<uint64_t>(kids + 8) ? Ptr(Ref<uint64_t>(kids)) : 0;
+  if (!e || Ptr(e) != At(kGraphicVt) || Ref<float>(e + 0x14) != 0.0f || Ref<float>(e + 0x24) != 0.0f) {
+    Log("[mods] menu %d: its background is not where it was expected, left as it is\n", menu_id);
+    return;
+  }
+  const float x = Ref<float>(e + 0xc4), y = Ref<float>(e + 0xc8);
+  Call(kSetSize, Regs{e}.S(0, x * width_ratio).S(1, y * height_ratio));
+  Log("[mods] menu %d: background scale %.3f, %.3f to %.3f, %.3f\n", menu_id, x, y, Ref<float>(e + 0xc4), Ref<float>(e + 0xc8));
+}
+
 namespace detail {
 
 void InstallTitle() {

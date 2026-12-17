@@ -281,8 +281,12 @@ float Picture(uint64_t parent, int index, int instance, float x, float middle, f
                                           static_cast<uint64_t>(instance), 0, 0}).x0;
   return e ? PlacePicture(parent, e, x, middle, h) : 0.0f;
 }
+float PlaceChild(uint64_t e, float x, float middle, float h);
 float PlacePicture(uint64_t parent, uint64_t e, float x, float middle, float h) {
   AddChild(parent, e);
+  return PlaceChild(e, x, middle, h);
+}
+float PlaceChild(uint64_t e, float x, float middle, float h) {
   const Pending p{e, x, middle, 1.6f * h, h, false};
   if (FitPicture(p)) {
     float w = static_cast<float>(Width(e)), eh = static_cast<float>(Height(e));
@@ -292,6 +296,43 @@ float PlacePicture(uint64_t parent, uint64_t e, float x, float middle, float h) 
   SetScale(e, kUnsized, kUnsized);
   g_p.pending.push_back(p);
   return 1.3f * h;
+}
+
+// The pictures the game puts beside a job's time for what the job is: jobsettings.xml gives flags of a job a picture each
+// (IconForJobFlag; only "animated" has one, the walking figures: the job is seen being done in the town). The job manager
+// (0x1ae33a8) keeps the list at +0xc8, an entry: the flag's name at +0, the picture at +8 and +0x10, the one for a locked
+// job at +0x18 and +0x20, all string ids; 0xec70e8(job, flag) asks the job. (0x8e89f4 does this for the game's own rows.)
+std::vector<std::string> JobBadges(uint64_t job, bool locked) {
+  std::vector<std::string> out;
+  const uint64_t manager = Ptr(At(0x1ae33a8));
+  uint64_t b = 0, e = 0;
+  if (!job || !manager || !Read(manager + 0xc8, &b) || !Read(manager + 0xd0, &e) || !b || e < b || e - b > 8 * 200) return out;
+  const auto words = [](uint64_t id) {
+    const uint64_t p = Ref<uint64_t>(id) ? Call(0x13d38f0, Regs{id}).x0 : 0;
+    return p && Readable(p, 1) ? std::string(reinterpret_cast<const char*>(p)) : std::string();
+  };
+  for (; b < e; b += 8) {
+    const uint64_t entry = Ref<uint64_t>(b);
+    if (!entry || !Readable(entry, 0x48)) continue;
+    const std::string flag = words(entry);
+    if (flag.empty() || !(Call(0xec70e8, Regs{job, Addr(flag.c_str())}).x0 & 1)) continue;
+    const uint64_t at = entry + (locked ? 0x18 : 0x08);
+    const std::string file = words(at) + words(at + 8);
+    if (!file.empty()) out.push_back(file);
+  }
+  return out;
+}
+// Draws them from x, middle at height middle, and returns how wide they all are with a gap after each.
+float DrawBadges(uint64_t parent, const std::vector<std::string>& files, float x, float middle, float h, float gap) {
+  float w = 0.0f;
+  for (const std::string& file : files)
+    if (const uint64_t e = Art(parent, file.c_str(), kWhite, 0, 0, 1.0f, 1.0f)) w += PlaceChild(e, x + w, middle, h) + gap;
+  return w;
+}
+// ARC_TEST_JOB_BADGE: where they go (1 beside the time, 2 after the name, 3 after the pay), for choosing.
+int BadgePlace() {
+  static const int place = getenv("ARC_TEST_JOB_BADGE") ? atoi(getenv("ARC_TEST_JOB_BADGE")) : 0;
+  return place;
 }
 
 // ---- sorting --------------------------------------------------------------------------------------------------------
@@ -467,9 +508,11 @@ void PanelSizeHook(Hooked& h) {
 float RowHeight() { return P(38.0f); }
 constexpr float kPad = 12.0f;
 
-constexpr uint32_t kSpend = 0x7a2352ff;  // under the mouse, a row whose press spends donuts
 constexpr uint32_t kPink = 0xd6338aff, kBlue = 0x0a78ccff, kIdle = 0x7ed957ff;
-float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon = nullptr);
+constexpr uint32_t kPinkHeld = 0xf05aa8ff, kBlueHeld = 0x2f9cf0ff, kCancelHeld = 0x6d7480ff;  // under the mouse
+struct Words;
+float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon = nullptr,
+          Words* said = nullptr);
 
 // The game's words for one of its text keys, in the player's language.
 std::string GameWords(const char* key, const char* otherwise) {
@@ -567,9 +610,19 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
   }
 
   // Left: the name, and under it what the job pays, in the game's parts (any currency; separators for tiers).
+  const std::vector<std::string> badges = BadgePlace() ? JobBadges(job, false) : std::vector<std::string>();
+  if (!badges.empty() && g_log && !held) Log("[joblist] row %d has the picture %s\n", row, badges[0].c_str());
+  const float bh = P(BadgePlace() == 3 ? 13 : 16), bn = static_cast<float>(badges.size());
+  if (BadgePlace() == 1 && bn > 0.0f) {
+    const float bw = bn * (1.6f * bh + P(5));  // (at most 1.6 times as wide as high: PlaceChild)
+    DrawBadges(parent, badges, right - side - bw, P(under ? 10 : 19), bh, P(5));
+    side += bw;
+  }
   const float most = right - side - P(10) - P(kPad);
+  const float name_most = BadgePlace() == 2 ? most - bn * (1.6f * bh + P(5)) : most;
   const Words name = Text(parent, Say(0x24, 0x1f, instance), true, 14, held ? kWhite : go_to ? kRed : quest ? kQuest : kWhite,
-                          P(kPad), P(4), most);
+                          P(kPad), P(4), name_most);
+  if (BadgePlace() == 2) DrawBadges(parent, badges, P(kPad) + name.w + P(6), P(11), bh, P(5));
   if (!held) Ref<uint64_t>(Ref<uint64_t>(g_p.menu + kMenuRowTable) + 8 * 0x24) = name.e;
   const uint32_t grey = held ? kWhite : kGrey;
   float x = P(kPad);
@@ -585,6 +638,7 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
       x = std::max(from + P(54), x + P(8));
     }
   }
+  if (BadgePlace() == 3 && bn > 0.0f) x += DrawBadges(parent, badges, x, P(28), bh, P(8));
   if (Sort() == 2 && job) {
     const int64_t hour = CashHour(job, g_p.info);
     if (hour >= 0) Text(parent, Number(hour) + " / hour", false, 11.5f, grey, x, P(21), std::max(P(20), P(kPad) + most - x));
@@ -745,12 +799,22 @@ bool Rushing(uint64_t job) {
 }
 // What a press on a job under way does: start the rush, take it back, or, once the job is over (its state at +0xb0 is 2 or
 // 3), go to it in the town: 0x9650dc only moves the camera there (0xfb0458) and never asks for donuts.
-enum Press { kSpeedUp, kCancel, kGoTo };
-constexpr const char* kPressNames[] = {"Speed Up", "Cancel", "Go To"};
+// A rush that costs nothing (0xe227ac, the donuts it takes now) is the game's "Free": blue, and no donut beside it
+// (0x962b28; Nick, 2026-12-17).
+enum Press { kSpeedUp, kCancel, kGoTo, kFree, kPresses };
+constexpr const char* kPressNames[] = {"Speed Up", "Cancel", "Go To", "Free"};
+float SecondsLeft(uint64_t job);
 int PressOf(uint64_t job) {
   if (Rushing(job)) return kCancel;
-  return job && Readable(job, 0xb4) && (Ref<uint32_t>(job + 0xb0) & ~1u) == 2 ? kGoTo : kSpeedUp;
+  if (!job || !Readable(job, 0xb4)) return kSpeedUp;
+  if ((Ref<uint32_t>(job + 0xb0) & ~1u) == 2) return kGoTo;
+  // ARC_TEST_RUSH_FREE=SECONDS (test tooling): shown as free from then on. The game's own rule (rushrulesdefaults.xml) is
+  // the last tenth of a job, two hours at most, and not for the jobs at the dump, the only short ones of the test town.
+  static const float free_from = getenv("ARC_TEST_RUSH_FREE") ? static_cast<float>(atof(getenv("ARC_TEST_RUSH_FREE"))) : 0.0f;
+  if (free_from > 0.0f && SecondsLeft(job) <= free_from) return kFree;
+  return static_cast<int32_t>(Call(0xe227ac, Regs{job}).x0) == 0 ? kFree : kSpeedUp;
 }
+std::string SpeedUpWords(const std::string& price) { return price.empty() ? "Speed Up" : "Speed Up  " + price; }
 float SecondsLeft(uint64_t job) {
   return job && Readable(job, 0x40) ? std::max(0.0f, Call(0xfab338, Regs{job}).s0 - Call(0xfab350, Regs{job}).s0) : 0.0f;
 }
@@ -764,8 +828,11 @@ struct Clock {
   std::string said;
   uint64_t bar[2] = {};           // the filled part of a progress bar, plain and pressed
   float bar_w = 0;                // the whole bar
-  uint64_t tab[3][2] = {};        // its buttons, by Press: Speed Up, Cancel while that runs, Go To when it is over
+  uint64_t tab[kPresses] = {};    // its buttons, by Press; one of them shows
   int press = kSpeedUp;
+  Words price[2];                 // the words of Speed Up, plain and pressed: the price falls as the time runs
+  float price_right = 0;
+  std::string price_said;
 };
 struct GeneralRow {
   uint64_t top = 0;
@@ -798,9 +865,10 @@ bool Census() { return g_p.provider && Ptr(g_p.provider) == At(kCensusVt); }
 
 uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle, float h, float* w);
 // A button as the game draws them: a tab from the panel's right edge with its point to the left. Returns its left edge.
-float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon) {
+float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge, float row_h, const char* icon, Words* said) {
   const float h = P(24), y = std::round((row_h - h) * 0.5f), end = edge - P(10) - (icon ? P(20) : 0.0f);
   const Words t = Text(parent, words, false, 14, kWhite, end, y + P(3), P(130), true);
+  if (said) *said = t;
   const float left = std::round(end - t.w - P(6));
   float tip_w = 0.0f;
   const uint64_t box = Container(parent);
@@ -830,7 +898,7 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   const Kind& k = *r.kind;
   const int c = k.component, i = r.instance;
   const float w = static_cast<float>(g_p.width), h = r.h, right = w - P(kPad);
-  if (held) Rect(parent, c == 0x1d ? kSpend : kHover, 0, 0, w, h);
+  if (held) Rect(parent, kHover, 0, 0, w, h);
   const bool locked = k.lock_part == -2 || (k.lock_part >= 0 && Part(k.lock_part, c, i));
   const bool buy = !locked && k.buy_part >= 0 && !Part(k.buy_part, c, i);
   const bool person = c == 0x15, working = c == 0x1d;
@@ -852,16 +920,30 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   } else if (working) {  // a press finishes it now for donuts, so the row says so (Nick, 2026-12-16: "more obvious")
     // ... and while that runs the same press takes it back (Nick: "useful when misclicking").
     // ... and a job that is over has nothing left to speed up (Nick, 2026-12-16: "should change to go to").
+    // Only the button takes the press, the rest of the row none (Nick, 2026-12-17): a stray click costs no donuts.
     const int press = PressOf(r.who.job);
-    const std::string go = GameWords("UI_GoTo", "Go To");
-    if (g_log && !held) Log("[joblist] a job under way offers %s\n", kPressNames[press]);
-    uint64_t tab[3];
-    for (uint64_t& e : tab) e = Container(parent);
-    side = right - std::min({Tab(tab[kSpeedUp], act.empty() ? "Speed Up" : "Speed Up  " + act, kPink, w, h, "ICO_GENR_DONUT_MD"),
-                             Tab(tab[kCancel], Say(0x0d, c, i), kButtonHeld, w, h), Tab(tab[kGoTo], go, kBlue, w, h)});
-    for (int n = 0; n < 3; ++n) {
-      if (n != press) Hide(tab[n]);
-      if (clock) clock->tab[n][held ? 1 : 0] = tab[n];
+    if (g_log) Log("[joblist] a job under way offers %s\n", kPressNames[press]);
+    struct Look { std::string words; uint32_t colour, under_mouse; const char* icon; };
+    const Look looks[kPresses] = {{SpeedUpWords(act), kPink, kPinkHeld, "ICO_GENR_DONUT_MD"},
+                                  {Say(0x0d, c, i), kButtonHeld, kCancelHeld, nullptr},
+                                  {GameWords("UI_GoTo", "Go To"), kBlue, kBlueHeld, nullptr},
+                                  {SpeedUpWords(GameWords("UI_Free", "Free")), kBlue, kBlueHeld, nullptr}};
+    for (int n = 0; n < kPresses; ++n) {
+      const uint64_t plain = Container(0), under = Container(0);
+      Words said[2];
+      const float left = std::floor(std::min(Tab(plain, looks[n].words, looks[n].colour, w, h, looks[n].icon, &said[0]),
+                                             Tab(under, looks[n].words, looks[n].under_mouse, w, h, looks[n].icon, &said[1])));
+      const uint64_t e = Touch(parent, k.id + i, left, 0, w - left, h, plain, under);
+      SetPosition(plain, -left, 0), SetPosition(under, -left, 0);  // (drawn against the row, as the other parts)
+      r.touch.push_back(Row{e, 0, left, w - left, h});
+      side = std::max(side, right - left);
+      if (n != press) Hide(e);
+      if (!clock) continue;
+      clock->tab[n] = e;
+      if (n == kSpeedUp) {
+        clock->price[0] = said[0], clock->price[1] = said[1], clock->price_said = act;
+        if (said[0].e) clock->price_right = Ref<float>(said[0].e + 0x14) + said[0].w;
+      }
     }
     if (clock) clock->press = press;
   } else if (!k.time && !person) {
@@ -1045,7 +1127,9 @@ void GeneralRowHook(Hooked& h, int component) {
   r.left = SecondsLeft(r.who.job);
   const bool locked = k->lock_part == -2 || (k->lock_part >= 0 && Part(k->lock_part, component, instance));
   Clock clock;
-  if (locked || !k->id || (component == 0x15 && !Census())) {
+  if (component == 0x1d) {
+    GeneralContents(top, r, false, &clock);  // (its button is all there is to press)
+  } else if (locked || !k->id || (component == 0x15 && !Census())) {
     GeneralContents(top, r, false, nullptr);
   } else {
     const bool buy = k->buy_part >= 0 && !Part(k->buy_part, component, instance);
@@ -1679,13 +1763,25 @@ void JobListFrame(uint64_t mgr, const FrameIn& in) {
           if (e) RectWidth(e, std::max(1, static_cast<int>(c.bar_w * Done(c.job))));
         const int press = PressOf(c.job);
         if (press != c.press) {
-          for (int n = 0; n < 3; ++n)
-            for (const uint64_t e : c.tab[n])
-              if (e) n == press ? Show(e) : Hide(e);
+          for (int n = 0; n < kPresses; ++n)
+            if (c.tab[n]) n == press ? Show(c.tab[n]) : Hide(c.tab[n]);
           if (g_log && (press == kCancel || c.press == kCancel))
             Log("[joblist] row %d: speeding up %s\n", c.instance, press == kCancel ? "started" : "ended");
           if (g_log) Log("[joblist] row %d now offers %s\n", c.instance, kPressNames[press]);
           c.press = press;
+        }
+        if (const std::string price = press == kSpeedUp ? Say(0x0c, c.component, c.instance) : std::string();
+            !price.empty() && price != c.price_said) {
+          const std::string words = SpeedUpWords(price);
+          for (const Words& q : c.price) {
+            const float was = q.e ? WordsWidth(q.e) : 0.0f;
+            if (was <= 0.0f) continue;
+            const float scale = Ref<float>(q.e + 0x08);
+            Method(q.e, 0xb0, Regs{q.e, Addr(words.c_str()), words.size()});
+            SetPosition(q.e, std::round(c.price_right - WordsWidth(q.e) * scale), Ref<float>(q.e + 0x24));
+          }
+          if (g_log) Log("[joblist] row %d price %s, was %s\n", c.instance, price.c_str(), c.price_said.c_str());
+          c.price_said = price;
         }
       }
       const std::string now = ClockWords(c);

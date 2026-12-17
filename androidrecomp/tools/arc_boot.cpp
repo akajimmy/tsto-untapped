@@ -3038,7 +3038,14 @@ int main(int argc, char** argv) {
                     const float lx = transparent ? 0 : sTx - paccx, ly = transparent ? 0 : sTy - paccy;
                     const int rx = static_cast<int>(lx >= 0 ? lx + 0.5f : lx - 0.5f);
                     const int ry = static_cast<int>(ly >= 0 ? ly + 0.5f : ly - 0.5f);
-                    if (rx || ry) set_pos(c, x + rx, y + ry, z);
+                    if (rx || ry) {
+                      set_pos(c, x + rx, y + ry, z);
+                      // A mirrored picture keeps its place plus its size (it is drawn back from there), and the game
+                      // adds that at every placing: a popup's right and bottom corners ended up 12 pixels outside
+                      // its frame (2026-12-17). What was added is taken off again.
+                      const float ox = rdf(c + 0x14) - (x + rx), oy = rdf(c + 0x24) - (y + ry);
+                      if (std::fabs(ox) > 0.5f || std::fabs(oy) > 0.5f) set_pos(c, x + rx - ox, y + ry - oy, z);
+                    }
                     place(c, ax, ay, sTx, sTy, sanch, paccx + rx, paccy + ry, depth + 1);
                   }
                 };
@@ -3103,6 +3110,7 @@ int main(int argc, char** argv) {
               dw = fit1 * static_cast<float>(window.width()) - was_w;
               dh = fit1 * static_cast<float>(window.height()) - was_h;
               place(root, rdf(root + 0x14), rdf(root + 0x24), 0, 0, false, 0, 0, 0);
+              mods::StretchMenuBackground(s.id, root, (was_w + dw) / was_w, (was_h + dh) / was_h);
               if (fit0 != fit1) {  // the root's matrix, as 0x1293354 writes it: x scale at +0x8, y scale at +0x1c
                 const float shrink = 1.0f / fit1;
                 memcpy(reinterpret_cast<void*>(root + 0x8), &shrink, 4);
@@ -5457,7 +5465,10 @@ int main(int argc, char** argv) {
           }
           static int id_x = -1, id_y = -1;
           if (a.rfind("mdownid=", 0) == 0) {
-            const int32_t want = static_cast<int32_t>(strtol(a.c_str() + 8, nullptr, 16));
+            char* rest = nullptr;  // (clickid=HEX/DX/DY: DX, DY pixels from its middle instead)
+            const int32_t want = static_cast<int32_t>(strtol(a.c_str() + 8, &rest, 16));
+            int dx = 0, dy = 0;
+            if (rest && *rest == '/') sscanf(rest + 1, "%d/%d", &dx, &dy);
             std::vector<UiBox> all;
             button_at(-100000, -100000, false, &all);
             id_x = id_y = -1;
@@ -5466,6 +5477,7 @@ int main(int argc, char** argv) {
               if (b.id < want || b.id >= want + 64 || x < 0 || y < 0 || x >= window.width() || y >= window.height()) continue;
               if (id_y < 0 || y < id_y) id_x = x, id_y = y;
             }
+            if (id_x >= 0) id_x += dx, id_y += dy;
             fprintf(stderr, "[script] clickid %#x: %s %d,%d\n", want, id_x < 0 ? "NOT FOUND" : "at", id_x, id_y);
             if (id_x >= 0) window.InjectMouse(arc::Window::Pointer::Down, id_x, id_y);
             return true;

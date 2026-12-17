@@ -2740,20 +2740,23 @@ int main(int argc, char** argv) {
       return open;
     };
     while (alive && pump_events()) {
-      if (window.TakeResized()) {
+      // A changed HUD size (the F1 panel, mods\hud.cpp) lays the HUD out again the way a resize does.
+      const bool resized = window.TakeResized(), hud_sizes = mods::HudSizesChanged();
+      if (hud_sizes) fprintf(stderr, "[window] frame %ld: the HUD sizes changed\n", frames);
+      if (resized || hud_sizes) {
         const auto t0 = std::chrono::steady_clock::now();
-        fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
+        if (resized) fprintf(stderr, "[window] +%.1fs frame %ld OGLESResize %dx%d\n", arc::ShimSecondsSinceLaunch(), frames,
                 window.width(), window.height());
         arc::ShimSetScreenSize(window.width(), window.height());
         const int old_w = g_screen_w.load(), old_h = g_screen_h.load();  // for the open-menu realignment below
         NoteScreenSize(window.width(), window.height());
-        if (resize_reinit && reinit) {
+        if (resized && resize_reinit && reinit) {
           fprintf(stderr, "[window] OGLESInit %dx%d first (ARC_RESIZE_REINIT)\n", window.width(), window.height());
           alive = call(reinit, {static_cast<uint64_t>(window.width()), static_cast<uint64_t>(window.height())});
         }
-        if (alive) alive = call(resize, {static_cast<uint64_t>(window.width()),
+        if (alive && resized) alive = call(resize, {static_cast<uint64_t>(window.width()),
                               static_cast<uint64_t>(window.height())});
-        fprintf(stderr, "[window] OGLESResize returned after %lld ms%s\n",
+        if (resized) fprintf(stderr, "[window] OGLESResize returned after %lld ms%s\n",
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now() - t0)
                                            .count()),
@@ -2956,7 +2959,7 @@ int main(int argc, char** argv) {
             const char* e = getenv("ARC_MENU_REALIGN");
             return !(e && *e == '0');
           }();
-          if (alive && realign && old_w > 0 && old_h > 0) {
+          if (alive && resized && realign && old_w > 0 && old_h > 0) {
             const uint64_t base = ctx.image_base;
             // The area a menu is laid out on, before, and how much it changes: the window's, but for a menu that is laid
             // out larger and shrunk to fit a small window (mods::SmallWindowScale; set per menu below).

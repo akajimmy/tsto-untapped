@@ -93,6 +93,9 @@ void StoreDragEnd();
 // A store main-page element by its name-list index (StoreMenusNameList.txt), or 0.
 uint64_t StoreElement(uint64_t store_menu, int index);
 
+// True once after one of the HUD's sizes changed: lay the HUD out again. hud.cpp
+bool HudSizesChanged();
+
 // How much larger than the window a menu is laid out to fit into it (1: as it is). title.cpp
 float SmallWindowScale(int menu_id, int width, int height);
 // The same screen's background picture, when its area grows or shrinks by these two ratios (mods\title.cpp).

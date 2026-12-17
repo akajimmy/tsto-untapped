@@ -96,6 +96,9 @@ constexpr Choice kSpeeds[] = {{"slow", "1.05", L"Slow"}, {"normal", "1.1", L"Nor
 // Store UI Size (Nick, 2026-12-08: "make that a tweakable setting (Store UI Size, scales the whole thing)"): the new
 // store's whole screen scaled about the centre (mods/store_src.cpp StoreUiSize, ARC_STORE_UI_SIZE, percent).
 constexpr Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"}, {"70", "70", L"70%"}};
+// The HUD's sizes (Nick, 2026-12-17: a size for each group; mods/hud.cpp, percent).
+constexpr Choice kHudSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"},
+                                {"70", "70", L"70%"},    {"60", "60", L"60%"}, {"50", "50", L"50%"}};
 // New Store (Nick, 2026-12-09: "Add the switch"): a toggle whose settings.ini words are these, off then on. play.ps1
 // turns enhanced into ARC_STORE_GRID; the store's hooks go in while the game loads, so it is for the next start.
 constexpr Choice kStoreLayouts[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
@@ -128,7 +131,7 @@ struct Item {
 // The panel's tabs (Nick, 2026-12-13: "the F1 menu is getting crowded", then vertical tabs, no subtitles; mockup
 // docs\mockups\settings-vertical-tabs.png). Each section heading (an Item's group) belongs to one tab; rows are
 // listed tab by tab, section by section.
-constexpr const wchar_t* kTabs[] = {L"Look", L"Controls", L"Store", L"Gameplay", L"Sound"};
+constexpr const wchar_t* kTabs[] = {L"Look", L"Controls", L"Store", L"Gameplay", L"Sound", L"Sizes"};
 constexpr int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
 struct Section {
   const wchar_t* heading;
@@ -136,7 +139,8 @@ struct Section {
 };
 constexpr Section kSections[] = {{L"TOWN", 0},           {L"ICONS", 0}, {L"TEXT", 0},  {L"MOUSE AND KEYS", 1},
                                  {L"ZOOM", 1},           {L"STORE", 2}, {L"LISTS", 3}, {L"DROPS", 3},
-                                 {L"EVENTS", 4}};
+                                 {L"EVENTS", 4},
+                                 {L"TOWN SCREEN", 5}};
 
 // Rows other rows point at (depends, under). The static_asserts after the table keep them right when a row is added.
 constexpr int kRowIcons = 2, kRowMouse = 9, kRowNewStore = 15;
@@ -196,6 +200,15 @@ constexpr Item kItems[] = {
     // Sound (Nick, 2026-12-16: "add a "sound" tab to the f1 settings and put the merrymaker mute toggle there")
     {L"EVENTS", false, kToggle, "MuteMerrymakers", "ARC_MUTE_MERRYMAKERS", L"Mute Merrymakers",
      L"No sound when you click one (winter event)", kNow, false, -1, nullptr, 0, 0},
+    // Sizes (Nick, 2026-12-17)
+    {L"TOWN SCREEN", false, kChoice, "HudSizeBar", "ARC_HUD_SIZE_BAR", L"Level and Money Bar", L"With the task book", kNow, false, -1,
+     kHudSizes, 6, 0},
+    {L"TOWN SCREEN", false, kChoice, "HudSizeRound", "ARC_HUD_SIZE_ROUND", L"Top Buttons",
+     L"Idle citizens, daily and event buttons, zoom bar", kNow, false, -1, kHudSizes, 6, 0},
+    {L"TOWN SCREEN", false, kChoice, "HudSizeBottom", "ARC_HUD_SIZE_BOTTOM", L"Bottom Buttons", L"Friends, move and build",
+     kNow, false, -1, kHudSizes, 6, 0},
+    {L"TOWN SCREEN", false, kChoice, "HudSizeTasks", "ARC_HUD_SIZE_TASKS", L"Task List",
+     L"Smaller shows more tasks at once", kNow, false, -1, kHudSizes, 6, 0},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 static_assert(std::string_view(kItems[kRowIcons].key) == "ShrinkIndicatorsWithZoom");

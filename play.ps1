@@ -126,6 +126,11 @@ if ($settings.ContainsKey("StoreLayout") -and $settings.StoreLayout -eq "enhance
 if ($settings.ContainsKey("StoreUISize") -and $settings.StoreUISize -match '^(5\d|[6-9]\d|100)$') {
     $envs.ARC_STORE_UI_SIZE = $settings.StoreUISize
 }
+# HudSizeBar, HudSizeRound, HudSizeBottom, HudSizeTasks (2026-12-17): the sizes of the town screen's level bar, top
+# buttons, bottom buttons and task list, in percent, 50 to 100 (ARC_HUD_SIZE_...; F1 panel: Sizes).
+foreach ($k in "Bar", "Round", "Bottom", "Tasks") {
+    if ($settings.ContainsKey("HudSize$k") -and $settings["HudSize$k"] -match '^([5-9]\d|100)$') { $envs["ARC_HUD_SIZE_$($k.ToUpper())"] = $settings["HudSize$k"] }
+}
 # StoreSort and StoreFilters (2026-12-08): the new store's sort and filter bar, written by the game when they change
 # (mods\store_src.cpp). StoreSort: store, low, high, newest, name, cashhour or xphour. StoreFilters: a comma list of
 # locked, afford, new, limited, cash, donuts, currency:NAME (or none).
@@ -189,13 +194,18 @@ if (-not $DryRun -and $wantNoWinter -and -not (Test-Path "$T\mods\overlay-nowint
 }
 $modsUncovered = @()
 $modsSkipped = @()
+# An overlay made by an older version of the script mods is made again, once (2026-12-17; MODS_VERSION in mod_scripts.py).
+$modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"), '(?m)^MODS_VERSION = (\d+)').Groups[1].Value
 if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
         if (-not (Test-Path "$dir\dlc")) { continue }
         $missing = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
-        if (-not $missing) { continue }
-        Write-Host "new game scripts from the server ($($missing -join ', ')): adding them to mods\$($ov[0])..."
+        $hasVersion = if (Test-Path "$dir\mods_version.txt") { "$(Get-Content "$dir\mods_version.txt" -TotalCount 1)".Trim() } else { "1" }
+        $older = $scriptRevs -and $hasVersion -ne $modsVersion
+        if (-not $missing -and -not $older) { continue }
+        if ($older) { Write-Host "mods\$($ov[0]) is from an older version: making its game scripts again (once, up to half a minute)..." }
+        else { Write-Host "new game scripts from the server ($($missing -join ', ')): adding them to mods\$($ov[0])..." }
         $flags = $ov[1] -split ' '
         # Never stops the launch: Python's warnings on stderr would be errors under "Stop" in PowerShell 5.1, and a
         # missing Python is reported by the box below like any other failure.

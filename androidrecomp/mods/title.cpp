@@ -53,16 +53,22 @@ constexpr uint64_t kManagerWidth = 0x598, kManagerHeight = 0x59c, kManagerScale 
 void LayoutMenuHook(Hooked& h) {
   const uint64_t manager = h.X(0);
   const int id = static_cast<int>(h.X(3));
-  const float scale = SmallWindowScale(id, Ref<int32_t>(manager + kManagerWidth), Ref<int32_t>(manager + kManagerHeight));
+  float scale = SmallWindowScale(id, Ref<int32_t>(manager + kManagerWidth), Ref<int32_t>(manager + kManagerHeight));
+  const float size = detail::HudMenuSize(id);  // the HUD's own sizes (hud.cpp)
+  scale /= size;
+  const uint64_t menu = h.X(1);
+  const bool laid = menu && !Ref<uint8_t>(menu + 0xa5);  // (a menu that is showing is left as it is)
   if (scale == 1.0f) {
     h.Original();
+    if (laid) detail::HudMenuLaidOut(id, menu);
     return;
   }
   const float before = Ref<float>(manager + kManagerScale);
   Ref<float>(manager + kManagerScale) = before * scale;
   h.Original();
   Ref<float>(manager + kManagerScale) = before;
-  Log("[mods] menu %d laid out %.3f times the window, to fit\n", id, scale);
+  if (laid) detail::HudMenuLaidOut(id, menu);
+  if (size == 1.0f) Log("[mods] menu %d laid out %.3f times the window, to fit\n", id, scale);
 }
 
 }  // namespace

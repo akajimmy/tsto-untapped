@@ -248,6 +248,9 @@ void InstallTown();
 // (ARC_JOB_LIST_CORNER=1, or =button for only when that button opened it), both off unless set.
 void InstallJobList();
 void JobListFrame(uint64_t mgr, const FrameIn& in);
+void InstallHud();  // hud.cpp: the HUD's sizes
+float HudMenuSize(int id);                      // a HUD menu's size setting, 1 for any other menu
+void HudMenuLaidOut(int id, uint64_t menu);     // right after the game laid it out
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)
 void PortPictures();  // pictures.cpp: makes sure the game knows the port's own pictures (ARC_PORT_PICTURES)
 void InstallDownload();  // download.cpp: the dialog for content downloads of 100 MB or more (ARC_LARGE_DOWNLOAD)

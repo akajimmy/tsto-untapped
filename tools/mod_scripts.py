@@ -54,6 +54,9 @@ ROOT = os.path.dirname(HERE)
 ASSETS = os.path.join(ROOT, "work", "assets")
 ART = os.path.join(ROOT, "mods", "art")
 NO_WINTER = False
+# Raised when the script mods themselves change, so an overlay built by an older version is built again once (play.ps1
+# compares it with the number in the overlay's mods_version.txt). 2 (2026-12-17): the HUD groups for the sizes.
+MODS_VERSION = 2
 
 # The bar (Nick's mockup, 2026-12-03): under the daily missions button at the top right (menu 25, 88 canvas units
 # wide: 132 px at the 1.5 px per unit of 2560x1440, run zb1) and exactly as wide, three buttons in a row; anchored
@@ -61,7 +64,8 @@ NO_WINTER = False
 # (116, 12, 248, 56). The art keeps its 3:1 shape, scaled by the game to the layer.
 BAR = (871, 91, 959, 120)
 BAR_ANCHOR = (956, 0, 960, 4)
-ZOOM_BAR = """\tStdLayer "set canvas screen", {0,0,0,0}
+ZOOM_BAR = """\tStartGroup "ZoomBarGroup c"
+\tStdLayer "set canvas screen", {0,0,0,0}
 \tStdLayer "set anchor position 1 0", {0,0,0,0}
 \tStdLayer "ZoomBarAnchor g BSE_GENR_Anchor hide", {AX0,AY0,AX1,AY1}
 \tStdLayer "set canvas ZoomBarAnchor", {0,0,0,0}
@@ -75,6 +79,7 @@ ZOOM_BAR = """\tStdLayer "set canvas screen", {0,0,0,0}
 \tEndGroup
 \tStartGroup "ZoomMaxButton b"
 \t\tStdLayer "set area", {XB,Y0,X1,Y1}
+\tEndGroup
 \tEndGroup
 """
 
@@ -384,6 +389,19 @@ def mod_mainhud(text):
     return text[:end] + block + text[end:]
 
 
+def mod_idle_group(text):
+    """The idle citizens button and its small pictures in a group of their own (IdleCharacterGroup), so the port can
+    size them apart from the level bar (mods\\hud.cpp). Nothing looks different at full size."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    anchor = text.index('"IdleCharacterAnchor g ')
+    start = text.rindex('\tStdLayer "set canvas screen"', 0, anchor)
+    last = text.index('"ICO_NIC_Idle_WOquest g ', anchor)
+    end = text.index(nl, last) + len(nl)
+    part = text[start:end]
+    assert part.count("StartGroup") == part.count("EndGroup") == 1, "mainhud.mnt: the idle button is laid out differently"
+    return text[:start] + '\tStartGroup "IdleCharacterGroup c"' + nl + part + "\tEndGroup" + nl + text[end:]
+
+
 def bar_piece_files():
     """The store sort and filter bar's round parts (tools\\make_mod_art.py bar_pieces: white, coloured by the port),
     as mod_bar_*.rgb. The port loads them by name (mods\\store_src.cpp GridBar)."""
@@ -609,9 +627,10 @@ def main():
     if new_only:
         scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
         menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
-        missing = [s for s in scripts if not os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))]
+        older = read_version(out_root) != MODS_VERSION
+        missing = [s for s in scripts if older or not os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))]
         for s in missing:
-            print(f"modding new revision {os.path.basename(s)}")
+            print(f"modding {'' if older else 'new '}revision {os.path.basename(s)}")
             # Built in a temporary folder and moved in whole, so a failure never leaves half a package behind.
             tmp = out_root.rstrip("\\/") + "-new"
             if os.path.isdir(tmp):
@@ -621,8 +640,16 @@ def main():
                 return r
             dst = os.path.join(out_root, os.path.relpath(s, ASSETS))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
+            old = out_root.rstrip("\\/") + "-old"
+            if os.path.isdir(dst):  # an older version's copy: out of the way first, deleted once the new one is in place
+                if os.path.isdir(old):
+                    shutil.rmtree(old)
+                os.rename(dst, old)
             shutil.move(os.path.join(tmp, os.path.relpath(s, ASSETS)), dst)
             shutil.rmtree(tmp)
+            if os.path.isdir(old):
+                shutil.rmtree(old)
+        write_version(out_root)
         print(f"new revisions added: {len(missing)}")
         return 0
     # The server delivers new gamescripts revisions (r3695899304 arrived 2026-12-02 and the game loaded it, so the
@@ -639,7 +666,21 @@ def main():
     if NO_WINTER:
         no_winter_packs(out_root)
         sand_as_dirt(out_root)
+    write_version(out_root)
     return 0
+
+
+def read_version(out_root):
+    try:
+        with open(os.path.join(out_root, "mods_version.txt"), encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 1  # built before there was a number
+
+
+def write_version(out_root):
+    with open(os.path.join(out_root, "mods_version.txt"), "w", encoding="ascii") as f:
+        f.write(f"{MODS_VERSION}\n")
 
 
 def mod_one(script_dir, menu, out_root, store_settings):
@@ -669,6 +710,7 @@ def mod_one(script_dir, menu, out_root, store_settings):
             print(f"MOD SKIPPED: {name} ({type(e).__name__}: {e})")
 
     step("zoom bar", ("mainhud.mnt", mod_mainhud, "latin-1"))
+    step("idle button group", ("mainhud.mnt", mod_idle_group, "latin-1"))
     if NO_WINTER:
         step("no winter: the ground", ("settings_config.xml", no_winter_look, "utf-8"))
         step("no winter: the snow flag", ("dates.xml", no_winter_flag, "utf-8"))

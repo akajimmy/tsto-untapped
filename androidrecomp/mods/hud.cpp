@@ -1,0 +1,147 @@
+// hud.cpp -- the sizes of the town screen's buttons and bars (local, 2026-12-17; Nick: a size for each group).
+//
+// Four sizes in percent, read at every lay-out, so a change shows as soon as the HUD is laid out again (the host does
+// that through the game's own hide and show when HudSizesChanged says so):
+//   ARC_HUD_SIZE_BAR     the level and money bar (menu 2, bottom left)
+//   ARC_HUD_SIZE_ROUND   the idle citizens button, the event buttons (menu 25) and the zoom bar under them
+//   ARC_HUD_SIZE_BOTTOM  friends, move and build (menu 24, bottom right)
+//   ARC_HUD_SIZE_TASKS   the task list (menu 3, left)
+//
+// A menu's size is the game's own: its layout routine lays a menu out on an area that much larger and shrinks the root
+// (title.cpp, LayoutMenuHook), so words, pictures and touch areas go together and every part keeps its screen corner.
+// The idle button and the zoom bar are in the level bar's menu; tools\mod_scripts.py puts each in a group of its own in
+// mainhud.mnt (IdleCharacterGroup, ZoomBarGroup), which is sized here. Without those groups (the plain game scripts)
+// they follow the bar.
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "game.h"
+#include "mods.h"
+#include "mods_internal.h"
+
+namespace mods {
+
+using namespace game;
+
+namespace {
+
+constexpr int kBarMenu = 2, kTaskMenu = 3, kBottomMenu = 24, kEventMenu = 25;
+constexpr uint64_t kMenuWidth = 0x94, kMenuHeight = 0x98, kMenuRoot = 0x10;
+constexpr uint64_t kSetPosition = 0x13fb7f0;  // (element; x, y, z)
+constexpr uint64_t kSetScale = 0x13fb5b4;     // (element; x, y)
+constexpr uint64_t kTaskListSize = 0xc22718;  // the task list's size method: counts the rows that fit, once
+
+struct Sizes {
+  float bar, round, bottom, tasks;
+  bool operator==(const Sizes& o) const {
+    return bar == o.bar && round == o.round && bottom == o.bottom && tasks == o.tasks;
+  }
+};
+
+float Percent(const char* name) {
+  const float v = SettingFloat(name, 100.0f) / 100.0f;
+  return v >= 0.4f && v <= 1.5f ? v : 1.0f;
+}
+Sizes Now() {
+  return {Percent("ARC_HUD_SIZE_BAR"), Percent("ARC_HUD_SIZE_ROUND"), Percent("ARC_HUD_SIZE_BOTTOM"), Percent("ARC_HUD_SIZE_TASKS")};
+}
+
+int32_t Measure(uint64_t e, uint64_t slot) { return static_cast<int32_t>(CallAt(Ptr(Ptr(e) + slot), Regs{e}).x0); }
+uint64_t Element(uint64_t menu, int page, int index) {
+  return CallAt(Ptr(Ptr(menu) + 0x40), Regs{menu, static_cast<uint32_t>(page), static_cast<uint32_t>(index)}).x0;
+}
+
+// An element of the main HUD by its name in mainhud.mnt.
+uint64_t HudElement(uint64_t menu, const std::string& name) {
+  const uint64_t page = Ptr(At(0x1abcd60));  // the component number the HUD's own elements are asked for with
+  if (!page) return 0;
+  const uint64_t id = Call(0x13d3948, Regs{Addr(name.c_str()), name.size()}).x0;
+  return Element(menu, Ref<int32_t>(page), static_cast<int32_t>(id));
+}
+
+// Shrinks or grows a group about the top corner it belongs to (x: 0 left, the area's width right).
+void SizeGroup(uint64_t menu, const char* name, float k, float corner_x) {
+  const uint64_t e = HudElement(menu, name);
+  static bool said = false;
+  if (!e) {
+    if (!said) Log("[hud] no group %s in the game scripts: it follows the level bar's size\n", name);
+    said = true;
+    return;
+  }
+  if (k == 1.0f) return;
+  Call(kSetScale, Regs{e}.S(0, k).S(1, k));
+  Call(kSetPosition, Regs{e}.S(0, std::round(corner_x * (1.0f - k))).S(1, 0.0f).S(2, 0.0f));
+}
+
+// The rows that fit: (the list's area height - the heights of two parts of the level bar and of the idle button) / a
+// row's height - 1. The three heights are the parts' own, so the area is changed for the call by as much as they are
+// larger or smaller on the list's scale.
+void TaskListSizeHook(Hooked& h) {
+  const uint64_t menu = h.X(0);
+  const Sizes s = Now();
+  const uint64_t bar = Call(0x1293234, Regs{Ptr(At(0x1ae0128)), kBarMenu, 0}).x0;
+  if (Ref<int32_t>(menu + 0x110) != 0 || !bar || !Ptr(bar + kMenuRoot) || (s.bar == s.tasks && s.round == s.tasks)) {
+    h.Original();
+    return;
+  }
+  const int page = Ref<int32_t>(Ptr(At(0x1abcd60)));
+  const auto height = [&](uint64_t id) {
+    const uint64_t e = Element(bar, page, Ref<int32_t>(Ptr(At(id))));
+    return e ? static_cast<float>(Measure(e, 0x40)) : 0.0f;
+  };
+  const float parts = height(0x1abec50) + height(0x1abec58), idle = height(0x1abec60);
+  const float was = Ref<float>(menu + kMenuHeight);
+  Ref<float>(menu + kMenuHeight) = was + parts * (1.0f - s.bar / s.tasks) + idle * (1.0f - s.round / s.tasks);
+  h.Original();
+  Ref<float>(menu + kMenuHeight) = was;
+  Log("[hud] task list: %d rows (list %.0f%%, bar %.0f%%, round %.0f%%)\n", Ref<int32_t>(menu + 0x110), s.tasks * 100.0f,
+      s.bar * 100.0f, s.round * 100.0f);
+}
+
+}  // namespace
+
+bool HudSizesChanged() {
+  static Sizes last = Now();
+  const Sizes now = Now();
+  if (now == last) return false;
+  last = now;
+  return true;
+}
+
+namespace detail {
+
+float HudMenuSize(int id) {
+  const Sizes s = Now();
+  switch (id) {
+    case kBarMenu: return s.bar;
+    case kTaskMenu: return s.tasks;
+    case kBottomMenu: return s.bottom;
+    case kEventMenu: return s.round;
+    default: return 1.0f;
+  }
+}
+
+void HudMenuLaidOut(int id, uint64_t menu) {
+  const Sizes s = Now();
+  if (id == kBarMenu && s.round != s.bar) {
+    SizeGroup(menu, "IdleCharacterGroup", s.round / s.bar, 0.0f);
+    SizeGroup(menu, "ZoomBarGroup", s.round / s.bar, Ref<float>(menu + kMenuWidth));
+  }
+  if (id == kTaskMenu && s.tasks != s.bar) {
+    // The list stands on the level bar: its lower end's distance from the window's bottom goes with the bar's size.
+    const uint64_t root = Ptr(menu + kMenuRoot), foot = Element(menu, 0, 1);
+    if (!root || !foot) return;
+    const float above = Ref<float>(menu + kMenuHeight) - static_cast<float>(Measure(foot, 0x50));
+    const float x = Ref<float>(root + 0x14), y = Ref<float>(root + 0x24);
+    Call(kSetPosition, Regs{root}.S(0, x).S(1, std::round(y + above * (s.tasks - s.bar))).S(2, Ref<float>(root + 0x34)));
+    Log("[hud] task list: its lower end is %.0f above the window's bottom at full size, moved by %.0f\n", above,
+        Ref<float>(root + 0x24) - y);
+  }
+}
+
+void InstallHud() { Hook(kTaskListSize, TaskListSizeHook); }
+
+}  // namespace detail
+}  // namespace mods

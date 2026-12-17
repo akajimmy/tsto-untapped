@@ -75,6 +75,7 @@ void Install() {
   detail::InstallTown();
   detail::InstallJobList();
   detail::InstallTitle();
+  detail::InstallHud();
   detail::InstallDownload();
   detail::InstallTap();
   detail::InstallDrawSort();

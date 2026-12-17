@@ -1366,7 +1366,7 @@ float HudBar() {
   if (!detail::Showing(menu)) return 0.0f;
   const uint64_t root = Ptr(menu + 0x10);
   const float h = root ? static_cast<float>(Height(root)) : 0.0f;
-  return h > 0.0f && h < Ref<float>(menu + 0x98) * 0.3f ? h : 0.0f;
+  return h > 0.0f && h < Ref<float>(menu + 0x98) * 0.3f ? h * detail::HudMenuSize(kHudBarMenu) : 0.0f;
 }
 
 // The frame around the rows, once the game has built its own.
@@ -1613,19 +1613,20 @@ std::array<float, 4> IdleButton() {
   const uint64_t want = page ? Element(menu, Ref<int32_t>(page), static_cast<int32_t>(id)) : 0;
   if (!want) return box;
   float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-  std::function<void(uint64_t, int, float, float, bool)> walk = [&](uint64_t node, int depth, float px, float py, bool in) {
+  // k: how large the node's parents draw it (the HUD sizes, hud.cpp).
+  std::function<void(uint64_t, int, float, float, float, bool)> walk = [&](uint64_t node, int depth, float px, float py, float k, bool in) {
     if (depth > 20 || !Readable(node, 0xe8)) return;
     in = in || node == want;
-    const float x = px + Ref<float>(node + 0x14), y = py + Ref<float>(node + 0x24);
-    const int w = Ref<int32_t>(node + 0xb8), h = Ref<int32_t>(node + 0xbc);
+    const float x = px + k * Ref<float>(node + 0x14), y = py + k * Ref<float>(node + 0x24);
+    const float w = k * static_cast<float>(Ref<int32_t>(node + 0xb8)), h = k * static_cast<float>(Ref<int32_t>(node + 0xbc));
     if (in && w > 0 && h > 0 && w < 400 && h < 400)
       x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x + w), y1 = std::max(y1, y + h);
     const uint64_t kids = Ref<uint64_t>(node + 0xe0);
     uint64_t b = 0, e = 0;
     if (!kids || !Read(kids, &b) || !Read(kids + 8, &e) || !b || e < b || (e - b) % 8 || e - b > 8 * 2000) return;
-    for (uint64_t p = b; p < e; p += 8) walk(Ptr(p), depth + 1, x, y, in);
+    for (uint64_t p = b; p < e; p += 8) walk(Ptr(p), depth + 1, x, y, k * Ref<float>(node + 8), in);
   };
-  walk(root, 0, 0.0f, 0.0f, false);
+  walk(root, 0, 0.0f, 0.0f, 1.0f, false);
   if (x1 - x0 < 20.0f || x1 - x0 > 400.0f || x0 < -20.0f || y0 < -20.0f || x1 > 600.0f) {
     if (g_log) Log("[joblist] idle button box %.0f,%.0f-%.0f,%.0f not used\n", x0, y0, x1, y1);
     return box;

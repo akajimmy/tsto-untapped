@@ -63,6 +63,7 @@ void Install() {
   detail::InstallBonus();
   detail::InstallPool();
   detail::InstallIdFind();
+  detail::InstallAtlasSource();
   detail::InstallTextPool();
   detail::InstallXml();
   detail::InstallIntern();

@@ -251,7 +251,13 @@ void Pan(uint64_t cam, bool town, int kx, int ky) {
 // was drawn last, i.e. at the OLD zoom. Small pinch steps hide that; a jump from 1.5 to 0.3 leaves a diagonal a fifth
 // of the size it should be. So the game's own 0x71b8f0 is run again on the two frames after any zoom change, and once
 // a second (a window resize leaves it stale too). ARC_DIAG_RECACHE=0 turns it off.
-void RecacheDiagonal(float z, long frame) {
+//
+// A town just entered (2026-12-16, Nick: "it loads the center of buildings before everything else pops in a moment
+// later"): the game measured its new camera at its own zoom, 0.75, and the zoom carried over is the one of the town
+// before, so nothing looked changed and the middle of the town stood alone until the next once-a-second turn. Measuring
+// now would still give the old zoom, so the range is worked out from the last one measured: it goes with 1 / zoom. The
+// town's first frame is black, so all of it is there when it can be seen. drawn: the zoom the camera was drawn at last.
+void RecacheDiagonal(float z, long frame, bool new_town, float drawn) {
   static const bool on = !SettingOff("ARC_DIAG_RECACHE");
   if (!on) return;
   static float last_z = -1;
@@ -260,18 +266,27 @@ void RecacheDiagonal(float z, long frame) {
     last_z = z;
     pending = 2;
   }
+  if (new_town) pending = 2;
   if (!pending && (frame % 60) != 0) return;
-  if (pending) --pending;
+  if (!new_town) pending = pending ? pending - 1 : 0;
   // The diagonal is also the cull range (see WideCullHook): stored times ARC_CULL_RANGE (default 2, squared since
   // the game keeps it squared), so a building is drawn out to two screen diagonals from the centre.
   static const float range = [] {
     const float r = SettingFloat("ARC_CULL_RANGE", 2.f);
     return r >= 1.f && r <= 10.f ? r : 2.f;
   }();
-  static float last_raw = 0;
+  static float last_raw = 0, raw_z = 0;
   detail::CullSourceReport();
+  if (new_town && last_raw > 0) {
+    const float by = raw_z / z;
+    Ref<float>(At(0x1adfb88)) = last_raw * by * by * range * range;
+    Log("[zoom] new town: cull range %.0f town units from its first frame\n", std::sqrt(last_raw) * by * range);
+    return;
+  }
   if (!detail::CullDiagonalSource() && !Call(0x71b8f0).ok) return;  // from source (culling_src.cpp) or the game's own
-  const float raw = Ref<float>(At(0x1adfb88));
+  float raw = Ref<float>(At(0x1adfb88));
+  if (new_town && drawn > 0) raw *= (drawn / z) * (drawn / z);
+  raw_z = z;
   Ref<float>(At(0x1adfb88)) = raw * range * range;
   if (last_raw <= 0 || std::fabs(raw - last_raw) > last_raw * 0.01f) {
     static int said = 0;
@@ -366,11 +381,11 @@ void RaiseAtlasLimits() {
 // of them. Once a texture's worth of them was copied within kGrowEvery frames, a texture is added, so a crowd has its
 // room in a second or two. A page may pass the game's own limit (8 for characters, 624 pictures) through the game's
 // routine that raises it, 0x1441204. Nothing is added while the room is enough.
-// At most ARC_ATLAS_GROW_MB in all (0 = off); without it 1/32 of the graphics card's memory, 96 to 384 MB, and
+// At most ARC_ATLAS_GROW_MB in all (0 = off); without it 1/8 of the graphics card's memory, 96 to 1536 MB, and
 // 192 MB when the driver does not say how much it has. More did not help: a busy town has more different pictures than
 // any room (1.5 GB filled, the same frame time), so a picture loaded again is also made cheap, see PictureKeep.
 // ARC_ATLAS_TRACE=1 logs the loads of every 60 frames and how many different pictures they were.
-constexpr int kGrowEvery = 60, kMostTextures = 64;
+constexpr int kGrowEvery = 60, kMostTextures = 128;
 constexpr long kAgain = 1200;
 using PictureName = std::array<uint64_t, 3>;
 struct PictureHash {
@@ -399,9 +414,8 @@ int PageIndex(uint64_t page) {
   return -1;
 }
 
-void AtlasLoadHook(Hooked& h) {
-  PageLoads& p = g_page_loads[h.X(0)];
-  const uint64_t at = h.X(1);
+void CountAtlasLoad(uint64_t page, uint64_t at) {
+  PageLoads& p = g_page_loads[page];
   const PictureName name{Ref<uint64_t>(at), Ref<uint64_t>(at + 8), Ref<uint32_t>(at + 0x10)};
   const long now = FrameNumber();
   if (p.seen.size() > 20000) p.seen.clear();
@@ -415,6 +429,10 @@ void AtlasLoadHook(Hooked& h) {
     ++p.trace_names[name];
   }
   g_loading_again = again;
+}
+
+void AtlasLoadHook(Hooked& h) {
+  CountAtlasLoad(h.X(0), h.X(1));
   h.Original();
   arc::ShimGlNextAtlasPicture(0, 0);
 }
@@ -529,7 +547,7 @@ void AtlasTrace(uint64_t page, PageLoads& p, long now) {
 
 void AtlasUpdateHook(Hooked& h) {
   const uint64_t page = h.X(0);
-  h.Original();
+  detail::AtlasUpdateSource(h);
   const auto found = g_page_loads.find(page);
   if (found == g_page_loads.end()) return;
   PageLoads& p = found->second;
@@ -552,7 +570,7 @@ void AtlasUpdateHook(Hooked& h) {
   for (const auto& [address, loads] : g_page_loads) grown += loads.grown_mb;
   if (g_grow_mb < 0) {
     const int card = arc::ShimGlVideoMemoryMb();
-    g_grow_mb = card ? std::clamp(card / 32.f, 96.f, 384.f) : 192.f;
+    g_grow_mb = card ? std::clamp(card / 8.f, 96.f, 1536.f) : 192.f;
     Log("[atlas] the graphics card has %d MB (0 = it does not say): up to %.0f MB more room for pictures\n", card, g_grow_mb);
   }
   if (used >= kMostTextures || grown + mb > g_grow_mb) return;
@@ -588,6 +606,13 @@ void WideCullHook(Hooked& h) {
 
 namespace detail {
 
+// atlas_src.cpp loads a picture by calling the game's routine, which goes past AtlasLoadHook.
+void AtlasPictureLoad(uint64_t page, uint64_t name, uint32_t place, uint64_t how) {
+  if (g_atlas_trace || g_grow_mb != 0) CountAtlasLoad(page, name);
+  Call(0x1441f84, {page, name, place, how});
+  arc::ShimGlNextAtlasPicture(0, 0);
+}
+
 void InstallCamera() {
   Hook(0x125a36c, HudPressHook);
   Hook(0x125c32c, HudImageHook);
@@ -596,10 +621,8 @@ void InstallCamera() {
   Hook(0x143d298, AtlasPageHook);
   g_atlas_trace = SettingIs("ARC_ATLAS_TRACE", '1');
   g_grow_mb = SettingFloat("ARC_ATLAS_GROW_MB", -1.f);
-  if (g_atlas_trace || g_grow_mb != 0) {
-    Hook(0x1441f84, AtlasLoadHook);
-    Hook(0x1441cc0, AtlasUpdateHook);
-  }
+  if (g_atlas_trace || g_grow_mb != 0) Hook(0x1441f84, AtlasLoadHook);
+  Hook(0x1441cc0, AtlasUpdateHook);
   const float keep = SettingFloat("ARC_ATLAS_KEEP_MB", 256.f);
   g_keep.most = keep > 0 && !SettingOff("ARC_ATLAS_KEEP") ? static_cast<size_t>(keep * 1048576.f) : 0;
   g_keep.check = SettingIs("ARC_ATLAS_KEEP", 'c');
@@ -624,7 +647,8 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
       // it is at the same address. Limits changed in the F1 panel are not that.
       static float set_min = 0, set_max = 0;
       static uint64_t kept_for = 0;
-      if (kept_for != cam) g_keep.Clear();
+      const bool new_cam = kept_for != cam;
+      if (new_cam) g_keep.Clear();
       kept_for = cam;
       bool renewed = false;
       if (lim[0] != zmin || lim[1] != zmax) {
@@ -692,7 +716,7 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
         }
       }
       z = ZoomMemory(mgr, cam, renewed, z, notches || gliding, in.frame);
-      RecacheDiagonal(z, in.frame);
+      RecacheDiagonal(z, in.frame, new_cam || renewed, zoom);
       RaiseAtlasLimits();
       if (z <= zmin + 0.001f) out->zoom_limit = -1;
       else if (z >= zmax - 0.001f) out->zoom_limit = 1;

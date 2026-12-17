@@ -66,6 +66,9 @@ void PoolReport();
 // idfind_src.cpp: the lookup by id 0x1036c78 (cache tree, else a walk over the set of objects) as host code.
 // ARC_SRC_IDFIND (0 the game's own, check both compared).
 void InstallIdFind();
+void InstallAtlasSource();
+void AtlasUpdateSource(game::Hooked& h);
+void AtlasPictureLoad(uint64_t page, uint64_t name, uint32_t place, uint64_t how);
 // textpool_src.cpp: text pools without re-reading their files for every new key: each text source's zip stream is
 // inflated once and its reads served from that copy (ARC_TEXT_CACHE). TextPoolFrame logs totals after a load.
 void InstallTextPool();

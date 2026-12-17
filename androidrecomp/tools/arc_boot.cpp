@@ -2895,7 +2895,10 @@ int main(int argc, char** argv) {
           }();
           if (alive && realign && old_w > 0 && old_h > 0) {
             const uint64_t base = ctx.image_base;
-            const float dw = static_cast<float>(window.width() - old_w), dh = static_cast<float>(window.height() - old_h);
+            // The area a menu is laid out on, before, and how much it changes: the window's, but for a menu that is laid
+            // out larger and shrunk to fit a small window (mods::SmallWindowScale; set per menu below).
+            float was_w = static_cast<float>(old_w), was_h = static_cast<float>(old_h);
+            float dw = static_cast<float>(window.width() - old_w), dh = static_cast<float>(window.height() - old_h);
             auto rd8 = [](uint64_t at, uint64_t* v) {
               if (!at || !ReadableHere(reinterpret_cast<const void*>(at), 8)) return false;
               memcpy(v, reinterpret_cast<const void*>(at), 8);
@@ -2957,8 +2960,8 @@ int main(int argc, char** argv) {
                       return false;
                     };
                     float fx = 0, fy = 0;
-                    const bool kx = axis(ax, static_cast<float>(old_w), &fx);
-                    const bool ky = axis(ay, static_cast<float>(old_h), &fy);
+                    const bool kx = axis(ax, was_w, &fx);
+                    const bool ky = axis(ay, was_h, &fy);
                     // A nested anchor re-anchors only on a screen corner (the store's corner buttons under its
                     // centred frame); other nested anchors are relative and inherit. Targets in whole pixels, so
                     // children are not nudged by rounding at each level.
@@ -3026,7 +3029,18 @@ int main(int argc, char** argv) {
               uint64_t root = 0;
               if (!rd8(s.menu + 0x10, &root) || !root) continue;
               const long before = moved;
+              const float fit0 = mods::SmallWindowScale(s.id, old_w, old_h);
+              const float fit1 = mods::SmallWindowScale(s.id, window.width(), window.height());
+              was_w = fit0 * static_cast<float>(old_w);
+              was_h = fit0 * static_cast<float>(old_h);
+              dw = fit1 * static_cast<float>(window.width()) - was_w;
+              dh = fit1 * static_cast<float>(window.height()) - was_h;
               place(root, rdf(root + 0x14), rdf(root + 0x24), 0, 0, false, 0, 0, 0);
+              if (fit0 != fit1) {  // the root's matrix, as 0x1293354 writes it: x scale at +0x8, y scale at +0x1c
+                const float shrink = 1.0f / fit1;
+                memcpy(reinterpret_cast<void*>(root + 0x8), &shrink, 4);
+                memcpy(reinterpret_cast<void*>(root + 0x1c), &shrink, 4);
+              }
               fprintf(stderr, "[window] realigned open menu %d in place: %ld elements moved%s\n", s.id, moved - before,
                       failed ? " (some moves FAILED)" : "");
             }

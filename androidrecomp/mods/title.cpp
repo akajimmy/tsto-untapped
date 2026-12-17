@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "game.h"
+#include "mods.h"
 #include "mods_internal.h"
 
 namespace mods {
@@ -41,11 +42,45 @@ void TapToContinueEnterHook(Hooked& h) {
   Log("[mods] title skip: continue requested at frame %ld\n", FrameNumber());
 }
 
+// The date of birth screen of a first start (menu 66, eMenu_COPPAVerification) is a panel of 1440 x 806 pixels whatever
+// the window, so in a 1280 x 720 one its title, tick box and Confirm button hung over the edges (2026-12-17). The game's
+// layout routine 0x1293354 has a scale for that (manager +0x5a8, normally 1): the menu is laid out on an area that much
+// larger and its root shrunk to the window. This hook sets it for this one menu while it is laid out. The resize code in
+// arc_boot.cpp asks SmallWindowScale too. ARC_FIT_AGE_SCREEN=0 turns it off.
+constexpr uint64_t kLayoutMenu = 0x1293354;  // (manager, menu, provider, menu id, bool, bool, bool)
+constexpr uint64_t kManagerWidth = 0x598, kManagerHeight = 0x59c, kManagerScale = 0x5a8;
+
+void LayoutMenuHook(Hooked& h) {
+  const uint64_t manager = h.X(0);
+  const int id = static_cast<int>(h.X(3));
+  const float scale = SmallWindowScale(id, Ref<int32_t>(manager + kManagerWidth), Ref<int32_t>(manager + kManagerHeight));
+  if (scale == 1.0f) {
+    h.Original();
+    return;
+  }
+  const float before = Ref<float>(manager + kManagerScale);
+  Ref<float>(manager + kManagerScale) = before * scale;
+  h.Original();
+  Ref<float>(manager + kManagerScale) = before;
+  Log("[mods] menu %d laid out %.3f times the window, to fit\n", id, scale);
+}
+
 }  // namespace
+
+float SmallWindowScale(int menu_id, int width, int height) {
+  constexpr int kAgeScreen = 66;
+  constexpr float kFitsWidth = 1600, kFitsHeight = 900;  // the panel and a margin
+  static const bool off = SettingOff("ARC_FIT_AGE_SCREEN");
+  if (off || menu_id != kAgeScreen || width <= 0 || height <= 0) return 1.0f;
+  const float w = kFitsWidth / static_cast<float>(width), h = kFitsHeight / static_cast<float>(height);
+  const float scale = w > h ? w : h;
+  return scale > 1.0f ? scale : 1.0f;
+}
 
 namespace detail {
 
 void InstallTitle() {
+  Hook(kLayoutMenu, LayoutMenuHook);
   if (SettingOff("ARC_SKIP_TITLE")) return;
   Hook(kTapToContinueOnEnter, TapToContinueEnterHook);
 }

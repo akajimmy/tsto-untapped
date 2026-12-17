@@ -347,11 +347,34 @@ void PlaySoundHook(Hooked& h) {
   h.Original();
 }
 
+// A menu picture is handed its place in the art atlas each frame (0x1400b7c(element, place)) and measures it only when the
+// place is another one than before. A place that was given up and filled with another picture keeps its address, so the
+// element went on with the old picture's size and offset: the idle citizens button showed some portraits low and to the
+// right until the HUD had been hidden once (Nick, 2026-12-17). A place whose size changed counts as a new one.
+// ARC_PICTURE_PLACE=0 leaves the game's way and only logs.
+void PicturePlaceHook(Hooked& h) {
+  const uint64_t element = h.X(0), place = h.X(1);
+  if (place && !Ref<uint64_t>(element + 0x140) && Ref<uint64_t>(element + 0x148) == place) {
+    const float w = Ref<float>(place + 0x18) * static_cast<float>(Ref<int32_t>(place + 0x28));
+    const float high = Ref<float>(place + 0x1c) * static_cast<float>(Ref<int32_t>(place + 0x2c));
+    if (w != Ref<float>(element + 0xe0) || high != Ref<float>(element + 0xe4)) {
+      static const bool off = SettingOff("ARC_PICTURE_PLACE");
+      static long said = 0;
+      if (++said <= 200)
+        Log("[picture] frame %ld: a place was filled with another picture: %.0f x %.0f, now %.0f x %.0f%s\n", FrameNumber(),
+            Ref<float>(element + 0xe0), Ref<float>(element + 0xe4), w, high, off ? " (left as it is)" : "");
+      if (!off) Ref<uint64_t>(element + 0x148) = 0;
+    }
+  }
+  h.Original();
+}
+
 }  // namespace
 
 namespace detail {
 
 void InstallTown() {
+  Hook(0x1400b7c, PicturePlaceHook);
   Hook(0x13e9c38, PlaySoundHook);
   Hook(0x724abc, WarningSoundHook);
   Hook(0x805a04, PanelStateUpdateHook);

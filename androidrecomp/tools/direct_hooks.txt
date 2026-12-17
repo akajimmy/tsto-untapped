@@ -64,3 +64,4 @@
 0x1442870  # art atlas: a picture opened and unpacked (1 direct call, from 0x1441f84): mods\camera.cpp PictureUnpackHook
 0x13e9c38  # a sound effect starts (10 direct calls, all in the sound manager): mods\town.cpp PlaySoundHook
 0x143d7f0  # art atlas: a drawn picture's place (18 direct calls): mods\atlas_src.cpp FindPictureHook
+0x1400b7c  # a menu picture is handed its place in the art atlas (7 direct calls): mods\town.cpp PicturePlaceHook

@@ -20,13 +20,20 @@
 // none, over the one drawn last, which a circle needs again the latest. What does not fit is loaded again, the rest
 // stays. ARC_ATLAS_EVICT=oldest is the game's choice, newest this one.
 //
+// When more is asked for than there are places (2026-12-17, Nick: buildings popping in when he moves fast zoomed out in a
+// large town), the page gets textures at once, within the room the port allows, and after that the pictures nearest to
+// the middle of the screen win. Every building within two screens asks for its picture, so a full page used to leave
+// out the one coming into view while those behind it kept their places.
+//
 // ARC_SRC_ATLAS: unset or 1 this runs; 0 the game's own; check: the choice is worked out first, then the game's
 // routine runs, and the lists and the number of pictures loaded are compared ("[atlas-src]").
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "game.h"
@@ -47,6 +54,7 @@ constexpr uint64_t kEmptyTree = 0x1442e1c;    // (tree, root)
 
 int g_mode = 1;  // 0 the game's, 1 this, 2 check
 bool g_newest = true;  // which picture makes room, see above
+bool g_room = true;    // room for every picture asked for, see above (ARC_ATLAS_ROOM=0 off)
 int64_t g_stale_ms = 3000;
 std::map<uint64_t, std::vector<int64_t>> g_drawn;  // page -> for each place, when its picture was last drawn (ms)
 long g_calls = 0, g_different = 0, g_finds = 0, g_finds_different = 0;
@@ -96,6 +104,7 @@ class FreeList {
   }
   bool Fits() const { return names_.size() == places_.size(); }
   bool Empty() const { return left_ == 0; }
+  size_t Left() const { return left_; }
   // The first free place holding this picture; false when there is none.
   bool Take(const Name& name, int32_t* place) {
     int& slot = slots_[Slot(name)];
@@ -173,6 +182,8 @@ class FreeList {
 };
 FreeList g_free;
 
+size_t FreePlaces(uint64_t page) { return (Ref<uint64_t>(page + 0xa68) - Ref<uint64_t>(page + 0xa60)) / 4; }
+
 void TakeInTree(uint64_t page, const Name& name, int32_t place) {
   struct {
     Name name;
@@ -233,28 +244,59 @@ void UpdateNewest(uint64_t page) {
     drawn[static_cast<size_t>(place)] = now;
   };
   static std::vector<uint64_t> missing;
+  static std::vector<std::pair<uint64_t, int32_t>> held;  // asked for and there: the asking, the place
   missing.clear();
+  held.clear();
   ListAsked(page);
   g_free.Read(page);
   const uint64_t end = Ref<uint64_t>(page + 8);
   for (uint64_t at = Ref<uint64_t>(page); at != end; at += 0x30) {
     int32_t place = 0;
-    if (g_free.Take(Ref<Name>(at), &place)) take(Ref<Name>(at), place);
+    if (g_free.Take(Ref<Name>(at), &place)) held.emplace_back(at, place);
     else missing.push_back(at);
   }
-  for (const uint64_t at : missing) {
-    Name name = Ref<Name>(at);
-    if (g_free.Empty()) {
-      g_free.Write(page);
-      if (Ref<int32_t>(page + 0xae4) == Ref<int32_t>(page + 0xae0)) break;
-      Call(kAddTexture, {page});
-      g_free.Read(page);
-      if (g_free.Empty()) break;
+  // Textures until everything asked for has a place, as far as the page's limit and the room for pictures go.
+  bool more = missing.size() > g_free.Left();
+  if (more) {
+    g_free.Write(page);
+    for (int added = 0; more && added < 8; ++added) {
+      const size_t before = FreePlaces(page);
+      if (missing.size() <= before) break;
+      if (Ref<int32_t>(page + 0xae4) != Ref<int32_t>(page + 0xae0)) Call(kAddTexture, {page});
+      else if (!g_room || !AtlasMoreRoom(page, static_cast<int>(missing.size() - before))) more = false;
+      if (FreePlaces(page) == before) more = false;
     }
-    const int32_t place = g_free.TakeFor(drawn, now);
+    g_free.Read(page);
+  }
+  // Still too few: the missing ones nearest to the middle of the screen take the places of those farthest from it
+  // (a building asks with its squared distance, +0x18). Without that the pictures of buildings out of sight kept their
+  // places and the one coming into view was not drawn.
+  static std::vector<std::pair<uint64_t, int32_t>> over;  // missing pictures that get such a place
+  over.clear();
+  size_t fit = std::min(missing.size(), g_free.Left());
+  if (missing.size() > fit) {
+    const auto far = [](uint64_t at) { return Ref<float>(at + 0x18); };
+    std::stable_sort(missing.begin(), missing.end(), [&](uint64_t a, uint64_t b) { return far(a) < far(b); });
+    size_t left = missing.size() - fit;
+    if (g_room) {
+      std::stable_sort(held.begin(), held.end(), [&](const auto& a, const auto& b) { return far(a.first) < far(b.first); });
+      for (size_t m = fit; m < missing.size() && !held.empty() && far(held.back().first) > far(missing[m]); ++m) {
+        over.emplace_back(missing[m], held.back().second);
+        held.pop_back();
+        --left;
+      }
+    }
+    const size_t first_out = left ? fit + over.size() : fit;
+    AtlasLeftOut(page, static_cast<int>(left), static_cast<int>(over.size()), far(missing[first_out]));
+  }
+  for (const auto& [at, place] : held) take(Ref<Name>(at), place);
+  const auto load = [&](uint64_t at, int32_t place) {
+    Name name = Ref<Name>(at);
     take(name, place);
     AtlasPictureLoad(page, Addr(&name), static_cast<uint32_t>(place), at + 0x18);
-  }
+  };
+  for (size_t m = 0; m < fit; ++m) load(missing[m], g_free.TakeFor(drawn, now));
+  for (const auto& [at, place] : over) load(at, place);
   g_free.Write(page);
   Call(kEmptyTree, {page + 0x18, Ref<uint64_t>(page + 0x30)});
   Ref<uint64_t>(page + 0x20) = Ref<uint64_t>(page + 0x28) = page + 0x20;
@@ -358,6 +400,7 @@ void AtlasUpdateSource(Hooked& h) {
 
 void InstallAtlasSource() {
   if (SettingOff("ARC_SRC_ATLAS")) g_mode = 0;
+  g_room = !SettingOff("ARC_ATLAS_ROOM");
   if (SettingIs("ARC_SRC_ATLAS", 'c')) g_mode = 2;
   g_stale_ms = static_cast<int64_t>(SettingFloat("ARC_ATLAS_STALE_MS", 3000.f));
   g_newest = !SettingIs("ARC_ATLAS_EVICT", 'o');

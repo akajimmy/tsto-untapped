@@ -69,6 +69,8 @@ void InstallIdFind();
 void InstallAtlasSource();
 void AtlasUpdateSource(game::Hooked& h);
 void AtlasPictureLoad(uint64_t page, uint64_t name, uint32_t place, uint64_t how);
+bool AtlasMoreRoom(uint64_t page, int missing);  // a texture more for a page that is full; false: no room left
+void AtlasLeftOut(uint64_t page, int left_out, int over, float nearest);  // for the log
 // textpool_src.cpp: text pools without re-reading their files for every new key: each text source's zip stream is
 // inflated once and its reads served from that copy (ARC_TEXT_CACHE). TextPoolFrame logs totals after a load.
 void InstallTextPool();

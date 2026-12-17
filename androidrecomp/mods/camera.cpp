@@ -397,6 +397,7 @@ struct PageLoads {
   long window = 0;  // the frame the count of pictures loaded again started at
   int again = 0;
   float grown_mb = 0;
+  float placed_mb = 0;  // the part of it added for pictures without a place
   std::unordered_map<PictureName, long, PictureHash> seen;  // picture -> the frame it was last loaded
   long trace_from = 0;                                      // trace only, as the rest
   int trace_loads = 0, trace_again = 0;
@@ -549,6 +550,34 @@ void AtlasTrace(uint64_t page, PageLoads& p, long now) {
   p.trace_names.clear();
 }
 
+// One more texture for a page, also past its limit, while the room for pictures lasts. `placing`: for pictures asked
+// for that have no place at all (buildings not drawn). Those get at most two thirds of the room: with little of it
+// they took everything, and the characters' steps were loaded again all the time (10 a frame instead of 2).
+bool AddTexture(uint64_t page, PageLoads& p, int pictures, bool placing, long frames) {
+  const int per_tex = Get<int32_t>(page + 0xad0), used = Get<int32_t>(page + 0xae0);
+  if (g_grow_mb == 0 || per_tex <= 0) return false;
+  const float mb =
+      static_cast<float>(Get<int32_t>(page + 0xaf0)) * static_cast<float>(Get<int32_t>(page + 0xaf4)) * 4.f / 1048576.f;
+  float grown = 0, placed = 0;
+  for (const auto& [address, loads] : g_page_loads) grown += loads.grown_mb, placed += loads.placed_mb;
+  if (g_grow_mb < 0) {
+    const int card = arc::ShimGlVideoMemoryMb();
+    g_grow_mb = card ? std::clamp(card / 8.f, 96.f, 1536.f) : 192.f;
+    Log("[atlas] the graphics card has %d MB (0 = it does not say): up to %.0f MB more room for pictures\n", card, g_grow_mb);
+  }
+  if (used >= kMostTextures || grown + mb > g_grow_mb) return false;
+  if (placing && placed + mb > g_grow_mb * 2.f / 3.f) return false;
+  if (used >= Get<int32_t>(page + 0xae4))
+    Call(0x1441204, Regs().X(0, page).X(1, static_cast<uint64_t>(per_tex * (used + 1))));
+  if (used >= Get<int32_t>(page + 0xae4)) return false;
+  Call(0x14412c4, {page});
+  p.grown_mb += mb;
+  if (placing) p.placed_mb += mb;
+  Log("[atlas] page %d: %d pictures %s in %ld frames, a texture added: %d of %d (%.0f MB added so far)\n", PageIndex(page),
+      pictures, placing ? "without a place" : "loaded again", frames, Get<int32_t>(page + 0xae0), Get<int32_t>(page + 0xae4), grown + mb);
+  return true;
+}
+
 void AtlasUpdateHook(Hooked& h) {
   const uint64_t page = h.X(0);
   detail::AtlasUpdateSource(h);
@@ -567,24 +596,7 @@ void AtlasUpdateHook(Hooked& h) {
   if (p.again < per_tex) return;
   const int again = p.again;
   p.again = 0;
-  const int used = Get<int32_t>(page + 0xae0);
-  const float mb =
-      static_cast<float>(Get<int32_t>(page + 0xaf0)) * static_cast<float>(Get<int32_t>(page + 0xaf4)) * 4.f / 1048576.f;
-  float grown = 0;
-  for (const auto& [address, loads] : g_page_loads) grown += loads.grown_mb;
-  if (g_grow_mb < 0) {
-    const int card = arc::ShimGlVideoMemoryMb();
-    g_grow_mb = card ? std::clamp(card / 8.f, 96.f, 1536.f) : 192.f;
-    Log("[atlas] the graphics card has %d MB (0 = it does not say): up to %.0f MB more room for pictures\n", card, g_grow_mb);
-  }
-  if (used >= kMostTextures || grown + mb > g_grow_mb) return;
-  if (used >= Get<int32_t>(page + 0xae4))
-    Call(0x1441204, Regs().X(0, page).X(1, static_cast<uint64_t>(per_tex * (used + 1))));
-  if (used >= Get<int32_t>(page + 0xae4)) return;
-  Call(0x14412c4, {page});
-  p.grown_mb += mb;
-  Log("[atlas] page %d: %d pictures loaded again in %ld frames, a texture added: %d of %d (%.0f MB added so far)\n",
-      PageIndex(page), again, now - p.window, Get<int32_t>(page + 0xae0), Get<int32_t>(page + 0xae4), grown + mb);
+  AddTexture(page, p, again, false, now - p.window);
 }
 
 // Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
@@ -609,6 +621,28 @@ void WideCullHook(Hooked& h) {
 }  // namespace
 
 namespace detail {
+
+bool AtlasMoreRoom(uint64_t page, int missing) { return AddTexture(page, g_page_loads[page], missing, true, 1); }
+
+// Pictures asked for that got no place this frame, so what they belong to is not drawn. Counted every 600 frames.
+void AtlasLeftOut(uint64_t page, int left_out, int over, float nearest) {
+  struct Count {
+    long from = -1, frames = 0, frames_seen = 0, pictures = 0, most = 0, over = 0;
+  };
+  static std::map<uint64_t, Count> counts;
+  Count& c = counts[page];
+  const long now = FrameNumber();
+  if (c.from < 0) c.from = now;
+  // In sight, roughly: nearer to the middle than half the screen's diagonal. The cached one is the cull range, squared.
+  static const float range = SettingFloat("ARC_CULL_RANGE", 2.f);
+  const bool seen = left_out > 0 && nearest < Ref<float>(At(0x1adfb88)) / (range * range) / 4.0f;
+  c.frames += left_out > 0, c.frames_seen += seen, c.pictures += left_out, c.over += over;
+  if (left_out > c.most) c.most = left_out;
+  if (now - c.from < 600) return;
+  Log("[atlas] frames %ld-%ld page %d: pictures left out in %ld frames (%ld in sight), at most %ld; %ld took a farther one's place\n",
+      c.from, now, PageIndex(page), c.frames, c.frames_seen, c.most, c.over);
+  c = Count{};
+}
 
 // atlas_src.cpp loads a picture by calling the game's routine, which goes past AtlasLoadHook.
 void AtlasPictureLoad(uint64_t page, uint64_t name, uint32_t place, uint64_t how) {

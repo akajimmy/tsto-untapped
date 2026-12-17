@@ -25,7 +25,7 @@ import install  # noqa: E402
 # What install.py reads from the source folder.
 FILES = ["LICENSE", "play.ps1", "run-tsto.bat.example", "settings-default.ini", "launcher", "mods/art",
          "profiles/profiles.ps1", "profiles/springfield.ini", "tools/mod_scripts.py", "tools/sharp_splash.py", "tools/tsto_server_fetch.py", "setup",
-         "androidrecomp/LICENSE", "androidrecomp/mods", "androidrecomp/runtime", "androidrecomp/tools/arc_boot.cpp",
+         "androidrecomp/LICENSE", "androidrecomp/mods", "androidrecomp/runtime", "androidrecomp/third_party", "androidrecomp/tools/arc_boot.cpp",
          "androidrecomp/tools/lifter.py", "androidrecomp/tools/direct_hooks.txt", "androidrecomp/tools/ctx_local.py"]
 ALLOWED = re.compile(r"(\.(py|ps1|cs|cmd|cpp|c|h|inc|txt|ini|png|iss|example|json)|/LICENSE|^LICENSE|^mods/art/pictures/[01])$")
 

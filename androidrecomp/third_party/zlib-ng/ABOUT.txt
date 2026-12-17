@@ -1,0 +1,9 @@
+zlib-ng 2.3.3, https://github.com/zlib-ng/zlib-ng, under the zlib license (LICENSE). Unchanged files, in the
+compatible mode (the names and types of zlib itself).
+
+Only what a 64-bit PC needs is here: no gz files, no other processors, no AVX-512 and no Chorba checksums. zlib.h,
+zconf.h and zlib_name_mangling.h are the generated ones from the release's zlib-ng-win-x86-64-compat.zip.
+
+Built by androidrecomp\CMakeLists.txt and setup\build_game.py. The switches are the same in both, except that the
+first has HAVE_CPUID_MS and the second, for llvm-mingw, HAVE_CPUID_GNU. The files whose names end in _ssse3, _sse42,
+_pclmulqdq and _avx2 get the compiler flag for that; which of them run is chosen at start by what the processor has.

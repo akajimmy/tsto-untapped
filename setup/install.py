@@ -59,8 +59,6 @@ TOOLS = {
                  190692164, "89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158"),
     "sdl": (GITHUB + "libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip",
             14260563, "f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac"),
-    "zlib": (GITHUB + "madler/zlib/releases/download/v1.4/zlib14.zip",
-             1622749, "38bc7ed1c8ac3c870a159623deacf74a46c393ae1ad23f1dca1ed8e272deb058"),
     "python": ("https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip",
                11441267, "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"),
     "pyelftools": (PYPI + "46/2a/f9697576603dae937727827505a6126a066affb227034e77e6f9068910da/"
@@ -351,8 +349,6 @@ class Install:
         self.sdl = os.path.join(self.tools, "sdl")
         self.unpack(got["sdl"], self.sdl, strip=2,
                     keep=lambda n: n in ("bin/SDL2.dll", "lib/libSDL2.dll.a") or n.startswith("include/"))
-        self.zlib = os.path.join(self.tools, "zlib")
-        self.unpack(got["zlib"], self.zlib, strip=1, keep=lambda n: "/" not in n and n.endswith((".c", ".h")))
         if self.a.python:
             self.python = self.a.python
             return
@@ -431,7 +427,7 @@ class Install:
     def compile(self):
         self.exe = build_game.build(
             os.path.join(SOURCE, "androidrecomp"), self.generated, os.path.join(self.build, "game"), self.compiler,
-            self.sdl, self.zlib, os.path.join(self.app, "tsto.ico"), self.a.jobs, self.report.log,
+            self.sdl, os.path.join(self.app, "tsto.ico"), self.a.jobs, self.report.log,
             lambda part: self.report.progress(0.97 * part))
 
     def put(self, source, *rel):

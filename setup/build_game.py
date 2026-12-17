@@ -19,6 +19,12 @@ import time
 DEFINES = ["-DARC_FRAMES", "-DARC_HAVE_SDL2", "-DARC_HAVE_ZLIB", "-DARC_LIFTED", "-DNOMINMAX",
            "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"]
 COMMON = ["-DNDEBUG", "-fms-extensions", "-w"]
+ZLIB_DEFINES = ["-DZLIB_COMPAT", "-DWITHOUT_CHORBA", "-DWITHOUT_CHORBA_SSE", "-DWITH_OPTIM", "-DHAVE_CPUID_GNU",
+                "-DHAVE_ATTRIBUTE_ALIGNED", "-DHAVE_BUILTIN_ASSUME_ALIGNED", "-DHAVE_BUILTIN_CTZ",
+                "-DHAVE_BUILTIN_CTZLL", "-DX86_FEATURES", "-DX86_HAVE_XSAVE_INTRIN", "-DX86_SSE2", "-DX86_SSSE3",
+                "-DX86_SSE41", "-DX86_SSE42", "-DX86_PCLMULQDQ_CRC", "-DX86_AVX2"]
+ZLIB_FLAGS = {"_ssse3.c": ["-mssse3"], "_sse42.c": ["-msse4.2"], "_pclmulqdq.c": ["-msse4.2", "-mpclmul"],
+              "_avx2.c": ["-mavx2", "-mbmi2"], "x86_features.c": ["-mxsave"]}  # by the end of the file's name
 SYSTEM_LIBS = ["ws2_32", "dbghelp", "xaudio2_9", "ole32", "bcrypt", "mfplat", "mfreadwrite", "mfuuid", "gdiplus",
                "shell32", "user32", "gdi32", "oleaut32", "uuid", "advapi32"]
 MB_PER_JOB = 600       # measured: at most 485 MB for one file
@@ -166,14 +172,15 @@ def compile_all(units, key, toolchain, jobs, log, progress):
         raise BuildError(failed)
 
 
-def build(source, generated, out, toolchain, sdl, zlib, icon, jobs=0, log=print, progress=lambda part: None):
+def build(source, generated, out, toolchain, sdl, icon, jobs=0, log=print, progress=lambda part: None):
     """Builds out\\arc_boot.exe and out\\arc_boot.map. sdl is the x86_64-w64-mingw32 folder of SDL2's development
-    files, zlib the folder of zlib's source."""
+    files."""
     bin_dir = os.path.join(toolchain, "bin")
     cc, cxx = os.path.join(bin_dir, "clang.exe"), os.path.join(bin_dir, "clang++.exe")
     key = subprocess.run([cc, "--version"], capture_output=True, text=True, check=True,
                          creationflags=QUIET).stdout.splitlines()[0]
     runtime, mods = os.path.join(source, "runtime"), os.path.join(source, "mods")
+    zlib = os.path.join(source, "third_party", "zlib-ng")
     outside = ["-isystem", zlib, "-isystem", os.path.join(sdl, "include"), "-isystem",
                os.path.join(sdl, "include", "SDL2")]
     units = []
@@ -193,7 +200,10 @@ def build(source, generated, out, toolchain, sdl, zlib, icon, jobs=0, log=print,
     add(glob.glob(os.path.join(glob.escape(mods), "*.cpp")), "mods", boot)
     add([os.path.join(source, "tools", "arc_boot.cpp")], "boot", boot)
     add(glob.glob(os.path.join(glob.escape(generated), "*.c")), "game", boot)
-    add(glob.glob(os.path.join(glob.escape(zlib), "*.c")), "zlib", COMMON + ["-O2", "-I", zlib])
+    for sub in ((), ("arch", "x86"), ("arch", "generic")):
+        for f in glob.glob(os.path.join(glob.escape(zlib), *sub, "*.c")):
+            own = [flags for end, flags in ZLIB_FLAGS.items() if f.endswith(end)]
+            add([f], "zlib", COMMON + ZLIB_DEFINES + ["-O2", "-I", zlib] + (own[0] if own else []))
     compile_all(units, key, toolchain, jobs or default_jobs(), log, progress)
 
     log("linking")

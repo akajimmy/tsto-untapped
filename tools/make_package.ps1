@@ -50,7 +50,7 @@ Note "1/6 programs and build"
 Copy-Item "$T\Tapped Out.exe", "$T\Tapped Out Settings.exe" "$P\"
 Copy-Item "$T\tools\package-README.txt" "$P\README.txt"
 New-Item -ItemType Directory "$A\stable" | Out-Null
-foreach ($f in "arc_boot.exe", "arc_boot.map", "SDL2.dll", "libz.dll") { Copy-Item "$BuildDir\$f" "$A\stable\" }
+foreach ($f in "arc_boot.exe", "arc_boot.map", "SDL2.dll") { Copy-Item "$BuildDir\$f" "$A\stable\" }
 if (Test-Path "$BuildDir\BUILD.txt") { Copy-Item "$BuildDir\BUILD.txt" "$A\stable\" }
 else { Set-Content "$A\stable\BUILD.txt" "test build from $BuildDir, $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding ascii }
 # The Visual C++ runtime, app-local, so the PC needs no redistributable installed.

@@ -1,6 +1,7 @@
 // camera.cpp -- the town camera: zoom limits, wheel zoom, zoom memory, the HUD zoom buttons and zoom bar image, and
 // key panning (local, 2026-11-30 .. 12-02; moved from arc_boot.cpp 2026-12-02). CODE-MAP "Zoom".
 
+#include <list>
 #include <vector>
 #include <utility>
 #include <map>
@@ -15,6 +16,12 @@
 
 #include "game.h"
 #include "mods_internal.h"
+
+namespace arc {
+// runtime/shim_gl.cpp
+int ShimGlVideoMemoryMb();
+void ShimGlNextAtlasPicture(int w, int h);
+}
 
 namespace mods {
 
@@ -352,20 +359,38 @@ void RaiseAtlasLimits() {
 // is unpacked and uploaded (0x1441f84). A texture is added (0x14412c4) only when no place is free at all. So a page
 // holds little more than what is shown at one moment, and every walking character's next step is loaded anew: 12 a
 // frame in a town with 275 characters, 8 percent of the frame, with 3 of 8 textures in use.
-// So a page that keeps loading gets another texture while it is under its own limit: kLoadsToGrow loads within
-// kGrowEvery frames, one texture at a time, and at most ARC_ATLAS_GROW_MB in all (default 96; 0 = off).
-// ARC_ATLAS_TRACE=1 logs the loads of every 200 frames and how many different pictures they were.
-// Only pages of small pictures (49 or 78 to a texture: characters and small decorations): a texture of 9 or fewer is
-// the same memory for little.
-constexpr int kGrowEvery = 60, kLoadsToGrow = 60, kSmallPictures = 40;
+// Pages of every size do it (a level 101 town: medium pictures, 9 to a texture, went round in a cycle of 250 to 470
+// with room for 81, at 1 MB a picture and as much again for the blank copied first).
+// So a page that keeps loading gets more textures. Only pictures loaded AGAIN count (loaded before within kAgain
+// frames, so a town's first loads do not): they come back in a cycle, and a page a little too small misses nearly all
+// of them. Once a texture's worth of them was copied within kGrowEvery frames, a texture is added, so a crowd has its
+// room in a second or two. A page may pass the game's own limit (8 for characters, 624 pictures) through the game's
+// routine that raises it, 0x1441204. Nothing is added while the room is enough.
+// At most ARC_ATLAS_GROW_MB in all (0 = off); without it 1/32 of the graphics card's memory, 96 to 384 MB, and
+// 192 MB when the driver does not say how much it has. More did not help: a busy town has more different pictures than
+// any room (1.5 GB filled, the same frame time), so a picture loaded again is also made cheap, see PictureKeep.
+// ARC_ATLAS_TRACE=1 logs the loads of every 60 frames and how many different pictures they were.
+constexpr int kGrowEvery = 60, kMostTextures = 64;
+constexpr long kAgain = 1200;
+using PictureName = std::array<uint64_t, 3>;
+struct PictureHash {
+  size_t operator()(const PictureName& n) const {
+    return static_cast<size_t>(((n[0] * 0x9E3779B97F4A7C15ull) ^ n[1]) * 0xC2B2AE3D27D4EB4Full ^ n[2]);
+  }
+};
 struct PageLoads {
-  long window = 0;  // the frame the count started at
-  int loads = 0;
-  std::map<std::array<uint64_t, 3>, int> names;  // trace only
+  long window = 0;  // the frame the count of pictures loaded again started at
+  int again = 0;
+  float grown_mb = 0;
+  std::unordered_map<PictureName, long, PictureHash> seen;  // picture -> the frame it was last loaded
+  long trace_from = 0;                                      // trace only, as the rest
+  int trace_loads = 0, trace_again = 0;
+  std::map<PictureName, int> trace_names;
 };
 std::map<uint64_t, PageLoads> g_page_loads;
 bool g_atlas_trace = false;
-float g_grow_mb = 0, g_grown_mb = 0;
+bool g_loading_again = false;  // the picture being loaded was loaded before
+float g_grow_mb = 0;
 
 int PageIndex(uint64_t page) {
   const uint64_t mgr = Ptr(At(0x1ae0118));
@@ -376,12 +401,130 @@ int PageIndex(uint64_t page) {
 
 void AtlasLoadHook(Hooked& h) {
   PageLoads& p = g_page_loads[h.X(0)];
-  ++p.loads;
+  const uint64_t at = h.X(1);
+  const PictureName name{Ref<uint64_t>(at), Ref<uint64_t>(at + 8), Ref<uint32_t>(at + 0x10)};
+  const long now = FrameNumber();
+  if (p.seen.size() > 20000) p.seen.clear();
+  const auto [it, fresh] = p.seen.try_emplace(name, now);
+  const bool again = !fresh && now - it->second < kAgain;
+  it->second = now;
+  p.again += again;
   if (g_atlas_trace) {
-    const uint64_t name = h.X(1);
-    ++p.names[{Ref<uint64_t>(name), Ref<uint64_t>(name + 8), Ref<uint32_t>(name + 0x10)}];
+    ++p.trace_loads;
+    p.trace_again += again;
+    ++p.trace_names[name];
   }
+  g_loading_again = again;
   h.Original();
+  arc::ShimGlNextAtlasPicture(0, 0);
+}
+
+// Unpacked pictures kept in memory (2026-12-16). 0x1442870(page, name, how, &size) opens the picture's file, unpacks it
+// into the buffer at 0x1b009b8 (its size at 0x1b009c0) and gives its width and height; the caller copies it to the page.
+// A picture that came back once is kept here, up to ARC_ATLAS_KEEP_MB (default 256; 0 = off), the one unused longest
+// dropped first, and copied into that buffer the next time. Dropped when another town is loaded, so a picture that a
+// download or the season changes is read anew. ARC_ATLAS_KEEP=check unpacks every kept picture as well and compares.
+struct PictureKeep {
+  using Key = std::array<uint64_t, 5>;
+  struct Hash {
+    size_t operator()(const Key& k) const {
+      uint64_t v = 0;
+      for (const uint64_t x : k) v = (v ^ x) * 0x9E3779B97F4A7C15ull ^ (v >> 29);
+      return static_cast<size_t>(v);
+    }
+  };
+  struct Picture {
+    Key key;
+    int w = 0, h = 0;
+    std::vector<uint8_t> pixels;
+  };
+  std::list<Picture> all;  // used last first
+  std::unordered_map<Key, std::list<Picture>::iterator, Hash> by_key;
+  size_t bytes = 0, most = 0;
+  bool check = false;
+  long hits = 0, misses = 0, different = 0, dropped = 0;
+
+  void Clear() {
+    all.clear();
+    by_key.clear();
+    bytes = 0;
+  }
+  void Add(const Key& key, int w, int h, const uint8_t* from, size_t n) {
+    if (n > most / 8) return;
+    all.push_front({key, w, h, std::vector<uint8_t>(from, from + n)});
+    by_key[key] = all.begin();
+    bytes += n;
+    while (bytes > most) {
+      bytes -= all.back().pixels.size();
+      by_key.erase(all.back().key);
+      all.pop_back();
+      ++dropped;
+    }
+  }
+};
+PictureKeep g_keep;
+size_t PixelSize(int type) {
+  switch (type) {
+    case 0x1401: return 4;                             // GL_UNSIGNED_BYTE
+    case 0x8033: case 0x8034: case 0x8363: return 2;   // 4444, 5551, 565
+    default: return 0;
+  }
+}
+
+void PictureUnpackHook(Hooked& h) {
+  const uint64_t page = h.X(0), name = h.X(1), how = h.X(2), size = h.X(3);
+  const size_t pixel = PixelSize(Get<int32_t>(page + 0xad8));
+  static const bool edge_only = !SettingOff("ARC_ATLAS_EDGE");
+  if (!g_keep.most || !pixel) {
+    h.Original();
+    if (edge_only && Get<int32_t>(size) > 0) arc::ShimGlNextAtlasPicture(Get<int32_t>(size), Get<int32_t>(size + 4));
+    return;
+  }
+  const PictureKeep::Key key{Get<uint64_t>(name), Get<uint64_t>(name + 8), Get<uint32_t>(name + 0x10),
+                             Get<uint64_t>(how + 8), (static_cast<uint64_t>(pixel) << 8) | Get<uint8_t>(how + 0x10)};
+  const auto found = g_keep.by_key.find(key);
+  if (found != g_keep.by_key.end()) {
+    const auto it = found->second;
+    const size_t n = it->pixels.size();
+    g_keep.all.splice(g_keep.all.begin(), g_keep.all, it);
+    if (g_keep.check) {
+      h.Original();
+      const bool same = Get<int32_t>(size) == it->w && Get<int32_t>(size + 4) == it->h &&
+                        memcmp(reinterpret_cast<const void*>(Ptr(At(0x1b009b8))), it->pixels.data(), n) == 0;
+      if (!same && ++g_keep.different <= 20)
+        Log("[atlas] kept picture %#llx frame %#llx is DIFFERENT from its file\n", static_cast<unsigned long long>(key[0]),
+            static_cast<unsigned long long>(key[1]));
+    } else if (Ptr(At(0x1b009b8)) && Ref<uint32_t>(At(0x1b009c0)) >= n) {
+      memcpy(reinterpret_cast<void*>(Ptr(At(0x1b009b8))), it->pixels.data(), n);
+      Ref<int32_t>(size) = it->w;
+      Ref<int32_t>(size + 4) = it->h;
+    } else {
+      h.Original();
+    }
+    ++g_keep.hits;
+  } else {
+    h.Original();
+    ++g_keep.misses;
+    const int w = Get<int32_t>(size), high = Get<int32_t>(size + 4);
+    const uint64_t pixels = Ptr(At(0x1b009b8));
+    const size_t n = w > 0 && high > 0 ? pixel * static_cast<size_t>(w) * static_cast<size_t>(high) : 0;
+    if (g_loading_again && n && pixels && n <= Ref<uint32_t>(At(0x1b009c0)))
+      g_keep.Add(key, w, high, reinterpret_cast<const uint8_t*>(pixels), n);
+  }
+  if (edge_only && Get<int32_t>(size) > 0) arc::ShimGlNextAtlasPicture(Get<int32_t>(size), Get<int32_t>(size + 4));
+  if (g_atlas_trace && (g_keep.hits + g_keep.misses) % 2000 == 0)
+    Log("[atlas] kept pictures: %zu, %.0f MB; %ld used again, %ld unpacked, %ld dropped, %ld different\n", g_keep.all.size(),
+        static_cast<double>(g_keep.bytes) / 1048576.0, g_keep.hits, g_keep.misses, g_keep.dropped, g_keep.different);
+}
+
+void AtlasTrace(uint64_t page, PageLoads& p, long now) {
+  if (now - p.trace_from < kGrowEvery) return;
+  Log("[atlas] frames %ld-%ld page %d: %d loads, %d again, %zu pictures; %d per texture of %dx%d, %d of %d textures\n",
+      p.trace_from, now, PageIndex(page), p.trace_loads, p.trace_again, p.trace_names.size(), Get<int32_t>(page + 0xad0),
+      Get<int32_t>(page + 0xaf0), Get<int32_t>(page + 0xaf4), Get<int32_t>(page + 0xae0), Get<int32_t>(page + 0xae4));
+  p.trace_from = now;
+  p.trace_loads = p.trace_again = 0;
+  p.trace_names.clear();
 }
 
 void AtlasUpdateHook(Hooked& h) {
@@ -391,23 +534,35 @@ void AtlasUpdateHook(Hooked& h) {
   if (found == g_page_loads.end()) return;
   PageLoads& p = found->second;
   const long now = FrameNumber();
-  const int every = g_atlas_trace && g_grow_mb <= 0 ? 200 : kGrowEvery;
-  if (now - p.window < every) return;
-  const int used = Get<int32_t>(page + 0xae0), limit = Get<int32_t>(page + 0xae4);
-  const int wide = Get<int32_t>(page + 0xaf0), high = Get<int32_t>(page + 0xaf4);
-  if (g_atlas_trace)
-    Log("[atlas] frames %ld-%ld page %d: %d loads, %zu pictures; %d per texture of %dx%d, %d of %d textures\n", p.window,
-        now, PageIndex(page), p.loads, p.names.size(), Get<int32_t>(page + 0xad0), wide, high, used, limit);
-  const float mb = static_cast<float>(wide) * static_cast<float>(high) * 4.f / 1048576.f;
-  if (p.window && p.loads >= kLoadsToGrow && Get<int32_t>(page + 0xad0) >= kSmallPictures && used < limit && g_grown_mb + mb <= g_grow_mb) {
-    g_grown_mb += mb;
-    Call(0x14412c4, {page});
-    Log("[atlas] page %d: %d pictures loaded in %ld frames, a texture added: %d of %d (%.0f MB added so far)\n",
-        PageIndex(page), p.loads, now - p.window, Get<int32_t>(page + 0xae0), limit, g_grown_mb);
+  if (g_atlas_trace) AtlasTrace(page, p, now);
+  const int per_tex = Get<int32_t>(page + 0xad0);
+  if (g_grow_mb == 0 || per_tex <= 0) return;
+  if (now - p.window >= kGrowEvery) {
+    p.window = now;
+    p.again = 0;
+    return;
   }
-  p.window = now;
-  p.loads = 0;
-  p.names.clear();
+  if (p.again < per_tex) return;
+  const int again = p.again;
+  p.again = 0;
+  const int used = Get<int32_t>(page + 0xae0);
+  const float mb =
+      static_cast<float>(Get<int32_t>(page + 0xaf0)) * static_cast<float>(Get<int32_t>(page + 0xaf4)) * 4.f / 1048576.f;
+  float grown = 0;
+  for (const auto& [address, loads] : g_page_loads) grown += loads.grown_mb;
+  if (g_grow_mb < 0) {
+    const int card = arc::ShimGlVideoMemoryMb();
+    g_grow_mb = card ? std::clamp(card / 32.f, 96.f, 384.f) : 192.f;
+    Log("[atlas] the graphics card has %d MB (0 = it does not say): up to %.0f MB more room for pictures\n", card, g_grow_mb);
+  }
+  if (used >= kMostTextures || grown + mb > g_grow_mb) return;
+  if (used >= Get<int32_t>(page + 0xae4))
+    Call(0x1441204, Regs().X(0, page).X(1, static_cast<uint64_t>(per_tex * (used + 1))));
+  if (used >= Get<int32_t>(page + 0xae4)) return;
+  Call(0x14412c4, {page});
+  p.grown_mb += mb;
+  Log("[atlas] page %d: %d pictures loaded again in %ld frames, a texture added: %d of %d (%.0f MB added so far)\n",
+      PageIndex(page), again, now - p.window, Get<int32_t>(page + 0xae0), Get<int32_t>(page + 0xae4), grown + mb);
 }
 
 // Objects popping out at the screen edge (2026-12-03, Nick: "as soon as a building's square begins to go offscreen,
@@ -440,11 +595,15 @@ void InstallCamera() {
   Hook(0x11dac8c, BuildingCullHook);
   Hook(0x143d298, AtlasPageHook);
   g_atlas_trace = SettingIs("ARC_ATLAS_TRACE", '1');
-  g_grow_mb = SettingFloat("ARC_ATLAS_GROW_MB", 96.f);
-  if (g_atlas_trace || g_grow_mb > 0) {
+  g_grow_mb = SettingFloat("ARC_ATLAS_GROW_MB", -1.f);
+  if (g_atlas_trace || g_grow_mb != 0) {
     Hook(0x1441f84, AtlasLoadHook);
     Hook(0x1441cc0, AtlasUpdateHook);
   }
+  const float keep = SettingFloat("ARC_ATLAS_KEEP_MB", 256.f);
+  g_keep.most = keep > 0 && !SettingOff("ARC_ATLAS_KEEP") ? static_cast<size_t>(keep * 1048576.f) : 0;
+  g_keep.check = SettingIs("ARC_ATLAS_KEEP", 'c');
+  Hook(0x1442870, PictureUnpackHook);
 }
 
 // Zoom limits (2026-11-30; CODE-MAP "Zoom"). The town camera keeps its zoom at +0x84 and its limits at +0x44
@@ -464,6 +623,9 @@ bool CameraFrame(uint64_t mgr, const FrameIn& in, FrameOut* out) {
       // The game's own limits on a camera whose limits were set before: the game has set the camera up again, even if
       // it is at the same address. Limits changed in the F1 panel are not that.
       static float set_min = 0, set_max = 0;
+      static uint64_t kept_for = 0;
+      if (kept_for != cam) g_keep.Clear();
+      kept_for = cam;
       bool renewed = false;
       if (lim[0] != zmin || lim[1] != zmax) {
         renewed = set_min == zmin && set_max == zmax;

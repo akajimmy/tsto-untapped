@@ -77,7 +77,7 @@ $envs.ARC_SETTINGS_INI = "$T\settings.ini"
 # The panel's other yes / no keys: each is on unless its line says no.
 $toggles = [ordered]@{ RightClickMove = "ARC_RIGHT_CLICK_MOVE"; WasdPan = "ARC_PAN"; JobListTop = "ARC_JOBLIST_TOP"
     StoreOpenLeft = "ARC_STORE_OPEN_LEFT"; ZoomMemory = "ARC_ZOOM_MEMORY"; ConsolidateDrops = "ARC_CONSOLIDATE_DROPS"
-    AutoCollectDrops = "ARC_AUTO_COLLECT_DROPS" }
+    AutoCollectDrops = "ARC_AUTO_COLLECT_DROPS"; MuteMerrymakers = "ARC_MUTE_MERRYMAKERS" }
 foreach ($k in $toggles.Keys) {
     if ($settings.ContainsKey($k)) { $envs[$toggles[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }

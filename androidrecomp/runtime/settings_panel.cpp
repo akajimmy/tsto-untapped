@@ -128,14 +128,15 @@ struct Item {
 // The panel's tabs (Nick, 2026-12-13: "the F1 menu is getting crowded", then vertical tabs, no subtitles; mockup
 // docs\mockups\settings-vertical-tabs.png). Each section heading (an Item's group) belongs to one tab; rows are
 // listed tab by tab, section by section.
-constexpr const wchar_t* kTabs[] = {L"Look", L"Controls", L"Store", L"Gameplay"};
+constexpr const wchar_t* kTabs[] = {L"Look", L"Controls", L"Store", L"Gameplay", L"Sound"};
 constexpr int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
 struct Section {
   const wchar_t* heading;
   int tab;
 };
 constexpr Section kSections[] = {{L"TOWN", 0},           {L"ICONS", 0}, {L"TEXT", 0},  {L"MOUSE AND KEYS", 1},
-                                 {L"ZOOM", 1},           {L"STORE", 2}, {L"LISTS", 3}, {L"DROPS", 3}};
+                                 {L"ZOOM", 1},           {L"STORE", 2}, {L"LISTS", 3}, {L"DROPS", 3},
+                                 {L"EVENTS", 4}};
 
 // Rows other rows point at (depends, under). The static_asserts after the table keep them right when a row is added.
 constexpr int kRowIcons = 2, kRowMouse = 9, kRowNewStore = 15;
@@ -192,6 +193,9 @@ constexpr Item kItems[] = {
      nullptr, kNow, true, -1, nullptr, 0, 0},
     {L"DROPS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,
      kNow, true, -1, nullptr, 0, 0},
+    // Sound (Nick, 2026-12-16: "add a "sound" tab to the f1 settings and put the merrymaker mute toggle there")
+    {L"EVENTS", false, kToggle, "MuteMerrymakers", "ARC_MUTE_MERRYMAKERS", L"Mute Merrymakers",
+     L"No sound when you click one (winter event)", kNow, false, -1, nullptr, 0, 0},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 static_assert(std::string_view(kItems[kRowIcons].key) == "ShrinkIndicatorsWithZoom");

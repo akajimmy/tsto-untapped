@@ -61,3 +61,5 @@
 0x1441f84  # art atlas: one picture loaded into a page (1 direct call, from 0x1441cc0): mods\camera.cpp AtlasLoadHook
 0x1441cc0  # art atlas: one page's update (8 direct calls, from 0x143d76c): mods\camera.cpp AtlasUpdateHook
 0x113dec8  # the first building of a type (77 direct calls): mods\idfind_src.cpp FirstOfTypeHook
+0x1442870  # art atlas: a picture opened and unpacked (1 direct call, from 0x1441f84): mods\camera.cpp PictureUnpackHook
+0x13e9c38  # a sound effect starts (10 direct calls, all in the sound manager): mods\town.cpp PlaySoundHook

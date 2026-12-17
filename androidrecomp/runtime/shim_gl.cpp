@@ -1137,10 +1137,31 @@ void DeleteTextures(GLsizei n, const GLuint* ids) {
   if (real) real(n, ids);
   g_tex_del.fetch_add(n, std::memory_order_relaxed);
 }
+// An art atlas place is 152 x 336 to 2048 x 2048 and gets a blank of that size before each picture smaller than it
+// (2026-12-16: half of the 5 GB in 10 seconds of a visit to a big town). Set by the mods when a picture is ready.
+thread_local int g_atlas_w = 0, g_atlas_h = 0;
+
 void TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                    GLenum type, const void* pixels) {
   static auto real = reinterpret_cast<void (*)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum,
                                         const void*)>(Real("glTexSubImage2D"));
+  if (g_atlas_w > 0) {
+    const int pw = g_atlas_w, ph = g_atlas_h;
+    if (w == pw && h == ph) {
+      g_atlas_w = 0;  // the picture itself
+    } else if (w >= pw && h >= ph && real) {
+      // The blank. Only the pixels next to the picture can be sampled with it.
+      constexpr int kEdge = 4;
+      const int right = std::min<int>(w - pw, kEdge), below = std::min<int>(h - ph, kEdge);
+      const int wide = pw + right;
+      if (right > 0) real(target, level, x + pw, y, right, ph, format, type, pixels);
+      if (below > 0) real(target, level, x, y + ph, wide, below, format, type, pixels);
+      g_tex_sub.fetch_add((right > 0) + (below > 0), std::memory_order_relaxed);
+      g_tex_sub_bytes.fetch_add(PixelBytes(right, ph, format, type) + PixelBytes(wide, below, format, type),
+                                std::memory_order_relaxed);
+      return;
+    }
+  }
   if (real) real(target, level, x, y, w, h, format, type, pixels);
   g_tex_sub.fetch_add(1, std::memory_order_relaxed);
   g_tex_sub_bytes.fetch_add(PixelBytes(w, h, format, type), std::memory_order_relaxed);
@@ -1802,6 +1823,30 @@ bool ShimGlReadFrame(std::vector<unsigned char>* rgba, int* w, int* h) {
   (void)rgba, (void)w, (void)h;
   return false;
 #endif
+}
+
+void ShimGlNextAtlasPicture(int w, int h) {
+  g_atlas_w = w;
+  g_atlas_h = h;
+}
+
+int ShimGlVideoMemoryMb() {
+  static const int mb = [] {
+    auto get_iv = reinterpret_cast<void (*)(GLenum, GLint*)>(Real("glGetIntegerv"));
+    auto get_error = reinterpret_cast<GLenum (*)()>(Real("glGetError"));
+    if (!get_iv || !get_error) return 0;
+    while (get_error()) {}
+    GLint kb[4] = {0, 0, 0, 0};
+    get_iv(0x9047, kb);  // GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
+    if (get_error() || kb[0] <= 0) {
+      kb[0] = 0;
+      get_iv(0x87FC, kb);  // GL_TEXTURE_FREE_MEMORY_ATI
+      if (get_error()) kb[0] = 0;
+    }
+    while (get_error()) {}
+    return kb[0] > 0 ? kb[0] / 1024 : 0;
+  }();
+  return mb;
 }
 
 // The game's frame copied down to the window, which is then what the video, the panel and a screenshot draw on and

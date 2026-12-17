@@ -328,11 +328,31 @@ void WarningSoundHook(Hooked& h) {
   if (!skip) h.Original();
 }
 
+// Mute Merrymakers (2026-12-16, the F1 panel's Sound tab, MuteMerrymakers in settings.ini, live). Every sound effect the
+// game starts goes through 0x13e9c38(player, category, sound), and no sound (0) is an answer it already takes: it plays
+// nothing and returns 0. A tap on a merrymaker runs a script whose sound action names Merrymaker_Tap; a sound keeps the id
+// of its name at +0x88 (0x13e4e78 makes it, 0x13d3a50 the id), so the events and files that carry it do not matter.
+// ARC_TRACE_SOUND=1 also logs each time it is played.
+void PlaySoundHook(Hooked& h) {
+  static const bool trace = SettingIs("ARC_TRACE_SOUND", '1');
+  const bool mute = SettingIs("ARC_MUTE_MERRYMAKERS", '1');
+  if (h.X(2) && (mute || trace)) {
+    static const uint64_t name = Call(0x13d3a50, {Addr("Merrymaker_Tap")}).x0;
+    if (name && Ptr(h.X(2) + 0x88) == name) {
+      static int said = 0;
+      if (said++ < 20) Log("[sound] a merrymaker's sound was %splayed\n", mute ? "not " : "");
+      if (mute) h.SetX(2, 0);
+    }
+  }
+  h.Original();
+}
+
 }  // namespace
 
 namespace detail {
 
 void InstallTown() {
+  Hook(0x13e9c38, PlaySoundHook);
   Hook(0x724abc, WarningSoundHook);
   Hook(0x805a04, PanelStateUpdateHook);
   Hook(0x904ad4, PanelStateUpdateHook);

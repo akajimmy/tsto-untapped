@@ -5116,6 +5116,20 @@ int main(int argc, char** argv) {
             if (!ok) alive = false;
             return true;
           }
+          // playsound=NAME (tests, 2026-12-16): a sound by name as a script's sound action plays it: found in the game's
+          // sound set (0x1adf8b0 +0x100) by 0x10a3500(set, name, name, default), which makes one when there is none, then
+          // played by 0x7247b0(sound).
+          if (a.rfind("playsound=", 0) == 0) {
+            static std::string name;
+            name = a.substr(10);
+            const uint64_t B = ctx.image_base, sounds = ui_rd8(B + 0x1adf8b0), set = sounds ? ui_rd8(sounds + 0x100) : 0;
+            const uint64_t text = reinterpret_cast<uint64_t>(name.c_str());
+            bool ok = set && guest(B + 0x10a3500, {set, text, text, B + 0x1adffa0});
+            const uint64_t sound = ok ? ctx.x[0] : 0;
+            ok = sound && guest(B + 0x7247b0, {sound});
+            fprintf(stderr, "[script] playsound %s: %s\n", name.c_str(), ok ? "done" : "FAILED");
+            return true;
+          }
           // whatat=XxY: everything under window point X,Y (what_at, "[whatat]" lines).
           if (a.rfind("whatat=", 0) == 0) {
             int wx = 0, wy = 0;

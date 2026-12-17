@@ -104,6 +104,11 @@ void ShimGlDrawCheckReport();  // one line of draw-check totals (the vertex-stat
 // The game's frame in a target of the port's own (ARC_RENDER_SCALE, shim_gl.cpp): copied down to the window before
 // the video, the panel and a screenshot; bound again after the present.
 void ShimGlTargetResolve(int window_w, int window_h);
+// The graphics card's own memory in MB, 0 when the driver does not say (NVIDIA: all of it; AMD: what is free).
+int ShimGlVideoMemoryMb();
+// The next picture the game puts on an art atlas page is w x h: the blank copied over its whole place first is cut
+// down to a thin edge right of it and below it.
+void ShimGlNextAtlasPicture(int w, int h);
 // hold: draw straight to the window for now whatever the setting says (a cutscene video is playing).
 void ShimGlTargetNext(int window_w, int window_h, bool hold = false);
 int64_t ShimLastSaveDoneMs();  // ms since launch of the last "Server save Done!", -1 when none (exit after a fault)

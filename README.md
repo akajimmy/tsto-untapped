@@ -8,7 +8,7 @@ EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped
 
 ![A whole town on screen, zoomed out](docs/images/untapped-town.png)
 
-**This is 1.0.3 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
+**This is 1.1 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
 
 ## Two ways to play
 
@@ -26,6 +26,8 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Icons that shrink when you zoom out,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
 * **Enhanced Shopping Experience,** if you want it, designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
+* **New Job List,** if you want it: compact, sortable lists for a character's jobs, for buildings and for the Town Census, with a button to hide the jobs that cannot be started.
+* **Sizes** for the town screen's level bar, buttons and task list, each on its own.
 * **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.
 * **Toggle Fullscreen** with F11 or resize the window to any size.
 * **Town portraits** are saved to your Pictures folder.
@@ -122,6 +124,7 @@ Any Python 3 can start it. It downloads its own Python 3.13 and the same tools a
 * **sp00nznet** started this port (tstorecomp) and wrote the kit under it (androidrecomp, folded into this repository with its history). This repository is a fork of that work: https://github.com/sp00nznet
 * **The offline server** is sp00nznet's tsto-springfield (https://github.com/sp00nznet/tsto-springfield), based on d-fens' tsto_server (https://github.com/d-fens/tsto_server). It has no licence, so it isn't part of this project: it stays a submodule, and the setup downloads it from GitHub.
 * **Project Springfield**, the community server the online version plays on, is developed by **BodNJenie**. TeamTSTO (https://teamtsto.org/) runs its socials. Thank you to BodNJenie and to the TeamTSTO team: **Ethan Primmer**, **Dractiums**, **Solar Dragon**, **Firedtom**, **Rudeboy**, **HellRider**, **Joee** and **Auracle**.
+* **zlib-ng** (https://github.com/zlib-ng/zlib-ng) unpacks the game's files. Version 2.3.3 is in androidrecomp/third_party/zlib-ng, unchanged, under the zlib licence.
 
 **Untapped is fully unofficial.** It has no affiliation with Electronic Arts, with sp00nznet, d-fens or anyone else named above, or with Project Springfield. The credits say whose work this builds on or connects to; none of them made, reviewed, endorsed or supports this project, so please don't take problems with Untapped to them.
 

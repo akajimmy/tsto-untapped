@@ -5,6 +5,8 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -369,6 +371,111 @@ void PicturePlaceHook(Hooked& h) {
   h.Original();
 }
 
+// ARC_TRACE_GOTO=1: logs every gotoState step a game script runs (GotoStateAction, vtable 0x1a2c4f8, method 4
+// 0x10a7be4): the state now, the state already asked for and its rank (machine +0x7c), and whether the step asked for
+// a change. The step does nothing when a change of rank above 0 is still waiting.
+const char* StateName(uint64_t state) {
+  if (!state || !Readable(state, 8)) return "(none)";
+  const uint64_t s = CallAt(Ref<uint64_t>(Ref<uint64_t>(state) + 0xa8), Regs{state}).x0;
+  return s && Readable(s, 1) ? reinterpret_cast<const char*>(s) : "(?)";
+}
+void GotoStateTraceHook(Hooked& h) {
+  const uint64_t action = h.X(0), machine = Call(0xe26364, Regs{}).x0;
+  const bool ok = machine && Readable(machine, 0x80);
+  const uint64_t now = ok ? Ptr(machine + 0x28) : 0, asked = ok ? Ptr(machine + 0x30) : 0;
+  const int rank = ok ? Ref<int32_t>(machine + 0x7c) : -1;
+  h.Original();
+  const uint64_t after = ok ? Ptr(machine + 0x30) : 0;
+  Log("[goto] frame %ld: step %#llx force %d wait %d; now %s, asked %s rank %d; after the step asked %s%s\n", FrameNumber(),
+      static_cast<unsigned long long>(action), Ref<uint8_t>(action + 0x5c), Ref<uint8_t>(action + 0x5d), StateName(now),
+      StateName(asked), rank, StateName(after), after == asked ? " (no change)" : "");
+}
+
+// With it, the steps before it in the scripts seen so far: runScript (0x1200318) and pantoobject (PanToObjectAction,
+// vtable 0x1a18990: run 0xf241bc, each frame 0xf26698, cut short 0xf26ac0). A step is over when its +0x28 is 2.
+template <int N>
+void StepTraceHook(Hooked& h) {
+  static const char* const kNames[] = {"runScript", "pan run", "pan frame", "pan cut short"};
+  const uint64_t action = h.X(0);
+  const int before = Ref<int32_t>(action + 0x28);
+  h.Original();
+  const int after = Ref<int32_t>(action + 0x28);
+  static uint64_t last = 0;
+  if (N == 2 && before == after && last == action) return;  // one line a pan, and one when it ends
+  last = action;
+  Log("[goto] frame %ld: %s %#llx state %d to %d\n", FrameNumber(), kNames[N], static_cast<unsigned long long>(action),
+      before, after);
+}
+
+// And every script start: ScriptManager_Run 0xf78110(manager, script reference, x2, variables, w4, w5, w6, x7). The
+// reference holds the script name (+0) and its package (+0x18). The manager holds one script at a time that the others
+// wait for (+0xb0) and its state (+0xe0: 0 none); while that is not 0 a new script is put in line or dropped.
+void ScriptRunTraceHook(Hooked& h) {
+  const uint64_t manager = h.X(0), ref = h.X(1);
+  const int w4 = static_cast<int>(h.X(4)), w5 = static_cast<int>(h.X(5)), w6 = static_cast<int>(h.X(6));
+  auto text = [](uint64_t p) { return p && Readable(p, 1) ? reinterpret_cast<const char*>(p) : "(?)"; };
+  const std::string name = ref && Readable(ref, 0x20) ? text(Ptr(ref)) : "(?)";
+  const std::string package = ref && Readable(ref, 0x20) ? text(Ptr(ref + 0x18)) : "(?)";
+  const uint64_t caller = h.X(30) - At(0);
+  const int before = Ref<int32_t>(manager + 0xe0);
+  const uint64_t held = Ptr(manager + 0xb0);
+  static std::unordered_map<uint64_t, std::string> names;
+  h.Original();
+  const int after = Ref<int32_t>(manager + 0xe0);
+  const uint64_t held_after = Ptr(manager + 0xb0);
+  if (held_after && held_after != held) names[held_after] = package + ":" + name;
+  Log("[goto] frame %ld: from %#llx run %s:%s (%d %d %d): hold %d by %s, then %d%s\n", FrameNumber(),
+      static_cast<unsigned long long>(caller), package.c_str(), name.c_str(), w4,
+      w5, w6, before, held ? (names.count(held) ? names[held].c_str() : "an earlier script") : "none", after,
+      held_after != held ? " (this one now holds)" : "");
+}
+
+// A touched building whose own script did not start (2026-12-18; Nick: the Exotic Petting Zoo showed only its name bar,
+// the Best Snowman Ever nothing to do). The game runs one script at a time on an object: the event starter 0x107ace8
+// asks 0xf78c70 and the script starter ScriptManager_Run 0xf78110 asks again, both through 0xf79374(manager, object,
+// script, flag), and both with no script, so that ANY script running on the object counts. An event's script is then
+// not started at all, and a script started another way is put in line and tried again every frame. A building with a
+// looping idle script (the petting zoo's animals: 3 to 5 seconds of every 10 or so) therefore ignored about one touch
+// in three: the plain building window stayed up with only its name, and the level panel came seconds later or never.
+// The idle script is marked parallel="true" in the game's data (bit 0 of the flags byte, +0x60 of the script a running
+// entry points to at +0x78), and for a parallel script the starter itself only looks for the same script. The rule
+// here, for those two questions: a parallel script that is running on the object does not keep another script from
+// starting. The running entries are the manager's list at +0x90 (next at +0); each has its objects at +0x58 / +0x60,
+// 16 bytes each: a pointer and its kind (0 the object, 3 a handle that 0x10a7418 turns into one).
+// ARC_PARALLEL_SCRIPTS=0: the game's own.
+bool OnlyParallelScriptsOn(uint64_t manager, uint64_t object) {
+  const uint64_t head = manager + 0x90;
+  int steps = 0;
+  for (uint64_t node = Ptr(head); node && node != head; node = Ptr(node)) {
+    if (++steps > 4096 || !Readable(node, 0x80)) return false;
+    const uint64_t first = Ptr(node + 0x58), last = Ptr(node + 0x60);
+    if (first == last || last < first || last - first > 0x10000 || !Readable(first, last - first)) continue;
+    bool here = false;
+    for (uint64_t e = first; e + 0x10 <= last && !here; e += 0x10) {
+      const int kind = Ref<int32_t>(e + 8);
+      const uint64_t p = Ptr(e);
+      if (kind == 0) here = p == object;
+      else if (kind == 3) here = p && Call(0x10a7418, Regs{p}).x0 == object;
+      else break;  // the game stops at the first entry of another kind
+    }
+    if (!here) continue;
+    const uint64_t script = Ptr(node + 0x78);
+    if (!script || !Readable(script, 0x68) || !(Ref<uint8_t>(script + 0x60) & 1)) return false;  // one that does block
+  }
+  return true;
+}
+void ScriptBusyHook(Hooked& h) {
+  constexpr uint64_t kAfterStartAsk = 0xf784a0, kAfterEventAsk = 0xf78d38;  // where the two questions return to
+  const uint64_t manager = h.X(0), object = h.X(1), from = h.X(30);
+  const bool ours = !h.X(2) && (from == At(kAfterStartAsk) || from == At(kAfterEventAsk));
+  h.Original();
+  if (!ours || !(h.X(0) & 1) || !manager || !Readable(manager, 0xa0) || !OnlyParallelScriptsOn(manager, object)) return;
+  static long said = 0;
+  if (++said <= 20 || Setting("ARC_TRACE_GOTO"))
+    Log("[scripts] frame %ld: only a parallel script runs on the object: the new script may start\n", FrameNumber());
+  h.SetX(0, 0);
+}
+
 }  // namespace
 
 namespace detail {
@@ -387,6 +494,13 @@ void InstallTown() {
   Hook(0x1439acc, SpriteDrawHook);    // BGSprite method 3: the guard, and the probe when on
   Hook(0x11e9c98, BuildingHideHook);  // BuildingInstance +0x1e8; also called directly from 0xeed5ac
   if (g_probe) Hook(0x11e9d0c, BuildingShowProbeHook);  // +0x1f0; also called directly from 0xeed4d0
+  if (!SettingOff("ARC_PARALLEL_SCRIPTS")) Hook(0xf79374, ScriptBusyHook);
+  if (Setting("ARC_TRACE_GOTO")) {
+    Hook(0x10a7be4, GotoStateTraceHook);
+    Hook(0x1200318, StepTraceHook<0>), Hook(0xf241bc, StepTraceHook<1>), Hook(0xf26698, StepTraceHook<2>);
+    Hook(0xf26ac0, StepTraceHook<3>);
+    Hook(0xf78110, ScriptRunTraceHook);
+  }
 }
 
 // Wheel mode (2026-11-30): zoom (a two-finger pinch) when the town is what is on screen -- the MenuManager shows only

@@ -3713,6 +3713,10 @@ int main(int argc, char** argv) {
           switch (id) {
             case 0: case 1: case 2: case 3: case 4: case 24: case 25: case 71: case 75:          // the HUDs and maps
             case 7: case 67: case 98: case 114: case 135:                                        // placing things
+            // ... and edit mode's own bar (5) and the confirm / cancel buttons beside what is being placed (6): a
+            // click in the town there lays a road or picks the next thing to move (Nick, 2026-12-18: Back was sent
+            // 7 times while laying roads, and once out of edit mode).
+            case 5: case 6:
             case 41:  // a race's banner over Springfield Downs, up until the race ends (Nick, 2026-12-16)
             case 42: case 51: case 68: case 87: case 88: case 107: case 121: case 129:           // games in the town
             case 8: case 9: case 10: case 11:                                                    // talking: a tap goes on

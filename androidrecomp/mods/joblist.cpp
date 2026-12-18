@@ -330,10 +330,15 @@ float DrawBadges(uint64_t parent, const std::vector<std::string>& files, float x
     if (const uint64_t e = Art(parent, file.c_str(), kWhite, 0, 0, 1.0f, 1.0f)) w += PlaceChild(e, x + w, middle, h) + gap;
   return w;
 }
-// ARC_TEST_JOB_BADGE: where they go (1 beside the time, 2 after the name, 3 after the pay), for choosing.
-int BadgePlace() {
-  static const int place = getenv("ARC_TEST_JOB_BADGE") ? atoi(getenv("ARC_TEST_JOB_BADGE")) : 0;
-  return place;
+// A row's pictures, ending at right: left of the time, where the game has them (Nick, 2026-12-17: "Beside the time").
+// Returns how wide they are with the gap after each.
+float RowBadges(uint64_t parent, int row, uint64_t job, bool locked, bool held, float right, float middle) {
+  const std::vector<std::string> badges = JobBadges(job, locked);
+  if (badges.empty()) return 0.0f;
+  if (g_log && !held) Log("[joblist] row %d has the picture %s\n", row, badges[0].c_str());
+  const float bh = P(16), bw = static_cast<float>(badges.size()) * (1.6f * bh + P(5));  // (PlaceChild: at most 1.6 wide)
+  DrawBadges(parent, badges, right - bw, middle, bh, P(5));
+  return bw;
 }
 
 // ---- sorting --------------------------------------------------------------------------------------------------------
@@ -564,9 +569,10 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
   const std::string waits = locked ? WaitsFor(JobAt(g_p.provider, row), Say(9, 9, instance)) : std::string();
   if (!waits.empty()) {  // nothing to unlock and nothing to press: somebody has to finish first
     if (g_log) Log("[joblist] row %d waits for somebody busy\n", row);
+    const float most = right - RowBadges(parent, row, JobAt(g_p.provider, row), true, held, right, h * 0.5f) - P(kPad);
     Ref<uint64_t>(Ref<uint64_t>(g_p.menu + kMenuLockedTable) + 8 * 5) =
-        Text(parent, Say(5, 9, instance), true, 14, kLockedName, P(kPad), P(4), right - P(kPad)).e;
-    Text(parent, "Needs " + waits, false, 11.5f, kGrey, P(kPad), P(21), right - P(kPad));
+        Text(parent, Say(5, 9, instance), true, 14, kLockedName, P(kPad), P(4), most).e;
+    Text(parent, "Needs " + waits, false, 11.5f, kGrey, P(kPad), P(21), most);
     return;
   }
   if (locked) {
@@ -580,7 +586,8 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
       SetColour(lock, 0xffffff80);
       SetPosition(lock, std::round(right - lock_w), std::round((h - lh * s) * 0.5f));
     }
-    const float most = right - lock_w - P(10) - P(kPad);
+    const float badge_w = RowBadges(parent, row, JobAt(g_p.provider, row), true, held, right - lock_w - P(6), h * 0.5f);
+    const float most = right - lock_w - badge_w - P(10) - P(kPad);
     Ref<uint64_t>(Ref<uint64_t>(g_p.menu + kMenuLockedTable) + 8 * 5) =
         Text(parent, Say(5, 9, instance), true, 14, kLockedName, P(kPad), P(4), most).e;
     const std::string what = Say(9, 9, instance);
@@ -611,19 +618,10 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
   }
 
   // Left: the name, and under it what the job pays, in the game's parts (any currency; separators for tiers).
-  const std::vector<std::string> badges = BadgePlace() ? JobBadges(job, false) : std::vector<std::string>();
-  if (!badges.empty() && g_log && !held) Log("[joblist] row %d has the picture %s\n", row, badges[0].c_str());
-  const float bh = P(BadgePlace() == 3 ? 13 : 16), bn = static_cast<float>(badges.size());
-  if (BadgePlace() == 1 && bn > 0.0f) {
-    const float bw = bn * (1.6f * bh + P(5));  // (at most 1.6 times as wide as high: PlaceChild)
-    DrawBadges(parent, badges, right - side - bw, P(under ? 10 : 19), bh, P(5));
-    side += bw;
-  }
+  side += RowBadges(parent, row, job, false, held, right - side, P(under ? 10 : 19));
   const float most = right - side - P(10) - P(kPad);
-  const float name_most = BadgePlace() == 2 ? most - bn * (1.6f * bh + P(5)) : most;
   const Words name = Text(parent, Say(0x24, 0x1f, instance), true, 14, held ? kWhite : go_to ? kRed : quest ? kQuest : kWhite,
-                          P(kPad), P(4), name_most);
-  if (BadgePlace() == 2) DrawBadges(parent, badges, P(kPad) + name.w + P(6), P(11), bh, P(5));
+                          P(kPad), P(4), most);
   if (!held) Ref<uint64_t>(Ref<uint64_t>(g_p.menu + kMenuRowTable) + 8 * 0x24) = name.e;
   const uint32_t grey = held ? kWhite : kGrey;
   float x = P(kPad);
@@ -639,7 +637,6 @@ void RowContents(uint64_t parent, int row, int instance, bool locked, bool held)
       x = std::max(from + P(54), x + P(8));
     }
   }
-  if (BadgePlace() == 3 && bn > 0.0f) x += DrawBadges(parent, badges, x, P(28), bh, P(8));
   if (Sort() == 2 && job) {
     const int64_t hour = CashHour(job, g_p.info);
     if (hour >= 0) Text(parent, Number(hour) + " / hour", false, 11.5f, grey, x, P(21), std::max(P(20), P(kPad) + most - x));

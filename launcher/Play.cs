@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 static class Play
@@ -29,6 +30,19 @@ static class Play
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
+
+        // One start at a time for this folder (2026-12-18). The check above only sees the game itself, and after an
+        // update the game appears up to a minute after the click: a second click then started a second preparation,
+        // and the two removed each other's files. Held until this program ends, which is when the game has ended.
+        bool first;
+        var once = new Mutex(true, "Local\\TappedOutUntapped-" + app.ToLowerInvariant().GetHashCode().ToString("x8"), out first);
+        if (!first)
+        {
+            MessageBox.Show("The game is already starting.", "The Simpsons: Tapped Out: Untapped",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 0;
+        }
+        GC.KeepAlive(once);
 
         string launcherLog = Path.Combine(app, "_launcher.log");
         var psi = new ProcessStartInfo("powershell.exe",
@@ -65,6 +79,7 @@ static class Play
         lock (text) said = text.ToString();
         try { File.WriteAllText(launcherLog, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " exit " + code + "\r\n" + said); }
         catch (Exception) { }
+        GC.KeepAlive(once);
         if (code == 0) return 0;
 
         // Something went wrong: say what, briefly, and offer the log.

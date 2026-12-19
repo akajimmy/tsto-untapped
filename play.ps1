@@ -7,18 +7,20 @@
 param([string]$Profile = "", [switch]$DryRun)
 $ErrorActionPreference = "Stop"
 $T = $PSScriptRoot
+# (Paths are given with -LiteralPath throughout, 2026-12-18: in a folder named with [ or ] every file test took the
+# path for a pattern, found nothing, and the game never started.)
 . "$T\profiles\profiles.ps1"
 # Python: the copy the setup puts in python\ (it also holds what the local server needs), or else the py launcher and
 # the server's own environment.
 $ownPython = "$T\python\python.exe"
-$py = $(if (Test-Path $ownPython) { $ownPython } else { "py" })
+$py = $(if (Test-Path -LiteralPath $ownPython) { $ownPython } else { "py" })
 $pyCommand = $(if ($py -eq "py") { "py" } else { '"' + $py + '"' })
-$serverPython = $(if (Test-Path $ownPython) { $ownPython } else { "$T\.venv-server\Scripts\python.exe" })
+$serverPython = $(if (Test-Path -LiteralPath $ownPython) { $ownPython } else { "$T\.venv-server\Scripts\python.exe" })
 if (-not $Profile) { $Profile = Get-CurrentServerProfileId }
 $p = Read-ServerProfile $Profile
 
 $lib = "$T\lib-shipped\arm64-v8a\libscorpio.so"
-if (-not (Test-Path $lib)) { $lib = "$T\$($p.Work)\lib\arm64-v8a\libscorpio.so" }
+if (-not (Test-Path -LiteralPath $lib)) { $lib = "$T\$($p.Work)\lib\arm64-v8a\libscorpio.so" }
 $work = Join-Path $T $p.Work
 $log = Join-Path $T $p.Log
 
@@ -51,12 +53,12 @@ if ($p.Contains("NexusProbe") -and $p.NexusProbe -eq "yes") { $envs.ARC_NEXUS_PR
 # Port settings (2026-12-01): settings.ini beside this script, "Key = yes / no" lines, the same for every server
 # profile. A missing key leaves the port's own default. settings.ini is the player's own and not in git: the first
 # start makes it from settings-default.ini.
-if (-not (Test-Path "$T\settings.ini") -and (Test-Path "$T\settings-default.ini")) {
-    Copy-Item "$T\settings-default.ini" "$T\settings.ini"
+if (-not (Test-Path -LiteralPath "$T\settings.ini") -and (Test-Path -LiteralPath "$T\settings-default.ini")) {
+    [IO.File]::Copy("$T\settings-default.ini", "$T\settings.ini")
 }
 $settings = @{}
-if (Test-Path "$T\settings.ini") {
-    foreach ($line in Get-Content "$T\settings.ini") {
+if (Test-Path -LiteralPath "$T\settings.ini") {
+    foreach ($line in Get-Content -LiteralPath "$T\settings.ini") {
         # Not $t: PowerShell names ignore case, so $t would overwrite $T, the game folder (2026-12-01 launch failure).
         $entry = $line.Trim()
         if (-not $entry -or $entry.StartsWith("#")) { continue }
@@ -154,7 +156,9 @@ if ($settings.ContainsKey("JobListAtIdle")) {
     if ($settings.JobListAtIdle -eq "yes") { $envs.ARC_JOB_LIST_CORNER = "1" }
     if ($settings.JobListAtIdle -eq "button") { $envs.ARC_JOB_LIST_CORNER = "button" }
 }
-if (-not $env:ARC_NO_PLAY_STATS) {
+# For the development copy only (2026-12-18: every player's game ran these four reports all session and wrote
+# them to its log). ARC_PLAY_STATS=1 turns them on anywhere, ARC_NO_PLAY_STATS=1 off.
+if (-not $env:ARC_NO_PLAY_STATS -and ($env:ARC_PLAY_STATS -or (Test-Path -LiteralPath "$T\.git"))) {
     $envs.ARC_MEM_STATS = "1"; $envs.ARC_TRACE_AUDIO = "1"; $envs.ARC_AUDIO_PEEK = "1"
     $envs.ARC_ATLAS_TRACE = "2"  # which pictures come back to the graphics card, every 600 frames (2026-12-17)
 }
@@ -165,26 +169,26 @@ if (-not $env:ARC_NO_PLAY_STATS) {
 # the game read the plain scripts again: winter back, no zoom bar art, no store sort button. Before each start the
 # overlays get a modded copy of any revision they lack (tools\mod_scripts.py --new-scripts-only adds, never
 # removes). If that fails, a message box says so before the game starts.
-$scriptRevs = @(Get-ChildItem "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
+$scriptRevs = @(Get-ChildItem -LiteralPath "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
     ForEach-Object Name)
 # NoWinter = yes with no snow-free overlay yet (2026-12-11: an installed copy never had one, so the setting did
 # nothing there): it is built once, in full, from the game's content (the scripts and the winter art packs), about
 # 30 seconds. Not before the content is there: a new player's first session downloads it, and the next start builds
 # the overlay. Built beside it and renamed when finished, so a stop or a failure never leaves half an overlay.
 $wantNoWinter = $settings.ContainsKey("NoWinter") -and $settings.NoWinter -eq "yes"
-if (-not $DryRun -and $wantNoWinter -and -not (Test-Path "$T\mods\overlay-nowinter\dlc") -and $scriptRevs) {
+if (-not $DryRun -and $wantNoWinter -and -not (Test-Path -LiteralPath "$T\mods\overlay-nowinter\dlc") -and $scriptRevs) {
     $nwDir = "$T\mods\overlay-nowinter"
     $nwTmp = "$T\mods\overlay-nowinter-build"
     Write-Host "NoWinter: building the snow-free overlay (once, about 30 seconds)..."
-    if (Test-Path $nwTmp) { Remove-Item -Recurse -Force $nwTmp }
+    if (Test-Path -LiteralPath $nwTmp) { Remove-Item -Recurse -Force -LiteralPath $nwTmp }
     $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try { $out = & $py -I "$T\tools\mod_scripts.py" $nwTmp --store-settings --no-winter "--assets=$work\assets" 2>&1; $nwOk = ($LASTEXITCODE -eq 0) }
     catch { $out = "could not run Python: $_"; $nwOk = $false }
     $ErrorActionPreference = $eap
-    $out | Out-File -Encoding utf8 "$T\_nowinter_build.log"
-    if ($nwOk -and (Test-Path "$nwTmp\dlc")) {
-        if (Test-Path $nwDir) { Remove-Item -Recurse -Force $nwDir }  # (only ever an overlay with no dlc folder)
-        Rename-Item $nwTmp "overlay-nowinter"
+    $out | Out-File -Encoding utf8 -LiteralPath "$T\_nowinter_build.log"
+    if ($nwOk -and (Test-Path -LiteralPath "$nwTmp\dlc")) {
+        if (Test-Path -LiteralPath $nwDir) { Remove-Item -Recurse -Force -LiteralPath $nwDir }  # (only ever an overlay with no dlc folder)
+        Rename-Item -LiteralPath $nwTmp -NewName "overlay-nowinter"
     } else {
         Add-Type -AssemblyName System.Windows.Forms
         [void][System.Windows.Forms.MessageBox]::Show(
@@ -199,9 +203,9 @@ $modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"),
 if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
-        if (-not (Test-Path "$dir\dlc")) { continue }
-        $missing = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
-        $hasVersion = if (Test-Path "$dir\mods_version.txt") { "$(Get-Content "$dir\mods_version.txt" -TotalCount 1)".Trim() } else { "1" }
+        if (-not (Test-Path -LiteralPath "$dir\dlc")) { continue }
+        $missing = @($scriptRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
+        $hasVersion = if (Test-Path -LiteralPath "$dir\mods_version.txt") { "$(Get-Content -LiteralPath "$dir\mods_version.txt" -TotalCount 1)".Trim() } else { "1" }
         $older = $scriptRevs -and $hasVersion -ne $modsVersion
         if (-not $missing -and -not $older) { continue }
         if ($older) { Write-Host "mods\$($ov[0]) is from an older version: making its game scripts again (once, up to half a minute)..." }
@@ -213,8 +217,8 @@ if (-not $DryRun) {
         try { $out = & $py -I "$T\tools\mod_scripts.py" $dir @flags --new-scripts-only "--assets=$work\assets" 2>&1 }
         catch { $out = "could not run Python: $_" }
         $ErrorActionPreference = $eap
-        $out | Out-File -Encoding utf8 "$T\_mod_update.log"
-        $still = @($scriptRevs | Where-Object { -not (Test-Path "$dir\dlc\Main\$_") })
+        $out | Out-File -Encoding utf8 -LiteralPath "$T\_mod_update.log"
+        $still = @($scriptRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
         if ($still) { $modsUncovered += "mods\$($ov[0]): $($still -join ', ')" }
         # One mod that does not fit the new scripts is left out, the others are in (said once per revision).
         $modsSkipped += @($out | Where-Object { "$_" -match '^MOD SKIPPED: ([^(]+)' } | ForEach-Object { "$_" -replace '^MOD SKIPPED: ([^(]+?) ?\(.*$', '$1' })
@@ -238,24 +242,24 @@ if ($modsSkipped) {
 # A loading screen the server sent again with smaller pictures (2026-12-16, the Christmas one: 1422 x 800 in place of
 # 2731 x 1536) keeps the larger ones the game already downloaded: tools\sharp_splash.py writes such a package into the
 # overlays, once per revision. It never stops the launch; without it the game shows the smaller pictures.
-$splashes = @(Get-ChildItem "$work\assets\dlc\*\core-splashes-*-r*" -Directory -ErrorAction SilentlyContinue |
+$splashes = @(Get-ChildItem ([WildcardPattern]::Escape("$work\assets\dlc") + "\*\core-splashes-*-r*") -Directory -ErrorAction SilentlyContinue |
     Group-Object { $_.Parent.Name + "\" + ($_.Name -replace '-r\d+$', '') } | Where-Object { $_.Count -gt 1 } |
     ForEach-Object { $_.Group } | ForEach-Object { $_.Parent.Name + "\" + $_.Name })
-if (-not $DryRun -and $splashes -and (Test-Path "$T\tools\sharp_splash.py")) {
+if (-not $DryRun -and $splashes -and (Test-Path -LiteralPath "$T\tools\sharp_splash.py")) {
     foreach ($ov in @("overlay", "overlay-nowinter")) {
         $dir = "$T\mods\$ov"
-        if (-not (Test-Path "$dir\dlc")) { continue }
-        if (-not ($splashes | Where-Object { -not (Test-Path "$dir\dlc\$_") })) { continue }
+        if (-not (Test-Path -LiteralPath "$dir\dlc")) { continue }
+        if (-not ($splashes | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\$_") })) { continue }
         $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         try { $out = & $py -I "$T\tools\sharp_splash.py" $dir "--assets=$work\assets" 2>&1 }
         catch { $out = "could not run Python: $_" }
         $ErrorActionPreference = $eap
-        $out | Out-File -Encoding utf8 "$T\_splash_update.log"
+        $out | Out-File -Encoding utf8 -LiteralPath "$T\_splash_update.log"
     }
 }
-if (Test-Path "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
+if (Test-Path -LiteralPath "$T\mods\overlay\dlc") { $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay" }
 # NoWinter = yes: the same mods plus the green, snow-free town (tools\mod_scripts.py --no-winter), when built.
-if ($wantNoWinter -and (Test-Path "$T\mods\overlay-nowinter\dlc")) {
+if ($wantNoWinter -and (Test-Path -LiteralPath "$T\mods\overlay-nowinter\dlc")) {
     $envs.ARC_ASSET_OVERLAY = "$T\mods\overlay-nowinter"
 }
 # New game scripts that arrive while the game runs (2026-12-05, Nick: "it reverted to winter again"): the game
@@ -277,8 +281,8 @@ if ($DryRun) {
     Write-Host "  log: $log"
     exit 0
 }
-if (-not (Test-Path "$T\stable\arc_boot.exe")) { throw "the game is not built yet: there is no arc_boot.exe in $T\stable (run the setup)" }
-if (-not (Test-Path $work)) { throw "the profile's state folder $work does not exist" }
+if (-not (Test-Path -LiteralPath "$T\stable\arc_boot.exe")) { throw "the game is not built yet: there is no arc_boot.exe in $T\stable (run the setup)" }
+if (-not (Test-Path -LiteralPath $work)) { throw "the profile's state folder $work does not exist" }
 
 # The local server: started here when it is not answering on the profile's address, and stopped again when the game
 # ends (it writes the town on every save, before it answers, so nothing is lost). One that was already running is left
@@ -291,10 +295,16 @@ if ($p.LocalServer -eq "yes") {
         Write-Host "starting the local server..."
         # tools\tsto_server_fetch.py is the same server with one addition: a package it does not have (another
         # language's, say) is fetched from EA when the game asks for it.
-        $serverScript = $(if (Test-Path "$T\tools\tsto_server_fetch.py") { "`"$T\tools\tsto_server_fetch.py`"" } else { "tsto_server.py" })
-        $startedServer = Start-Process -FilePath $serverPython -ArgumentList "-u", $serverScript `
-            -WorkingDirectory "$T\server" -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput "$T\_server-play.log" -RedirectStandardError "$T\_server-play.err"
+        $serverScript = $(if (Test-Path -LiteralPath "$T\tools\tsto_server_fetch.py") { "`"$T\tools\tsto_server_fetch.py`"" } else { "tsto_server.py" })
+        # Through cmd, which takes the paths as written (2026-12-18): Start-Process reads its folder and its two log
+        # paths as patterns, so in a folder named with [ or ] the server did not start.
+        $si = New-Object System.Diagnostics.ProcessStartInfo
+        $si.FileName = "$env:SystemRoot\System32\cmd.exe"
+        $si.Arguments = "/c `"`"$serverPython`" -u $serverScript > `"$T\_server-play.log`" 2> `"$T\_server-play.err`"`""
+        $si.WorkingDirectory = "$T\server"
+        $si.UseShellExecute = $false
+        $si.CreateNoWindow = $true
+        $startedServer = [System.Diagnostics.Process]::Start($si)
         foreach ($i in 1..30) {
             Start-Sleep -Milliseconds 500
             try { Invoke-WebRequest -UseBasicParsing "$($p.Server.TrimEnd('/'))/probe" -TimeoutSec 2 | Out-Null; break } catch {}
@@ -304,22 +314,22 @@ if ($p.LocalServer -eq "yes") {
 }
 
 foreach ($kv in $envs.GetEnumerator()) { Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value }
-if (Test-Path "$T\stable\BUILD.txt") { Get-Content "$T\stable\BUILD.txt" }
+if (Test-Path -LiteralPath "$T\stable\BUILD.txt") { Get-Content -LiteralPath "$T\stable\BUILD.txt" }
 $prev = [IO.Path]::ChangeExtension($log, $null).TrimEnd(".") + "-prev.log"
-if (Test-Path $log) { Move-Item -Force $log $prev }
+if (Test-Path -LiteralPath $log) { Move-Item -Force -LiteralPath $log -Destination $prev }
 Write-Host "starting the game (log: $($p.Log))..."
 # The game's log opens with the address of the local server's own page for picking a past event (the port is the
 # setup's choice). Here and not only on screen: this log is written while the game runs, _launcher.log after it ends.
-if ($p.LocalServer -eq "yes") { "local server dashboard (answers while the game runs): $dashboard" | Set-Content -Encoding Ascii $log }
-else { Set-Content -Encoding Ascii $log -Value $null }
+if ($p.LocalServer -eq "yes") { "local server dashboard (answers while the game runs): $dashboard" | Set-Content -Encoding Ascii -LiteralPath $log }
+else { Set-Content -Encoding Ascii -LiteralPath $log -Value $null }
 & cmd /c "`"$T\run-tsto.bat`" >> `"$log`" 2>&1"
 # The game's own exit code (0 closed normally, 2 a fault), for Tapped Out.exe to report (2026-12-01).
 $code = $LASTEXITCODE
 Write-Host "the game ended (exit $code)"
 if ($startedServer -and -not $startedServer.HasExited) {
     # The server's Python can start a second one (a virtual environment's does); both go.
-    Get-CimInstance Win32_Process -Filter "ParentProcessId=$($startedServer.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Stop-Process -Id $startedServer.Id -Force -ErrorAction SilentlyContinue
+    # It and everything it started: cmd, the Python under it, and that one's own Python when it is a virtual environment's.
+    & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $startedServer.Id 2>&1 | Out-Null
     Write-Host "the local server was stopped"
 }
 exit $code

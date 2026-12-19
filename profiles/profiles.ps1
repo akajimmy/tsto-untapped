@@ -5,9 +5,9 @@ $ProfileDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Read-ServerProfile([string]$Id) {
     $path = Join-Path $ProfileDir "$Id.ini"
-    if (-not (Test-Path $path)) { throw "no server profile '$Id' ($path)" }
+    if (-not (Test-Path -LiteralPath $path)) { throw "no server profile '$Id' ($path)" }
     $p = [ordered]@{ Id = $Id }
-    foreach ($line in Get-Content $path) {
+    foreach ($line in Get-Content -LiteralPath $path) {
         $t = $line.Trim()
         if ($t -eq "" -or $t.StartsWith("#")) { continue }
         $i = $t.IndexOf("=")
@@ -24,17 +24,17 @@ function Read-ServerProfile([string]$Id) {
 }
 
 function Get-ServerProfiles {
-    Get-ChildItem (Join-Path $ProfileDir "*.ini") | Sort-Object Name | ForEach-Object { Read-ServerProfile $_.BaseName }
+    Get-ChildItem -LiteralPath $ProfileDir -Filter "*.ini" | Sort-Object Name | ForEach-Object { Read-ServerProfile $_.BaseName }
 }
 
 function Get-CurrentServerProfileId {
     $f = Join-Path $ProfileDir "current.txt"
-    $id = if (Test-Path $f) { (Get-Content $f -TotalCount 1).Trim() } else { "" }
-    if (-not $id -or -not (Test-Path (Join-Path $ProfileDir "$id.ini"))) { $id = "local" }
+    $id = if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -TotalCount 1).Trim() } else { "" }
+    if (-not $id -or -not (Test-Path -LiteralPath (Join-Path $ProfileDir "$id.ini"))) { $id = "local" }
     return $id
 }
 
 function Set-CurrentServerProfileId([string]$Id) {
-    if (-not (Test-Path (Join-Path $ProfileDir "$Id.ini"))) { throw "no server profile '$Id'" }
-    Set-Content -Path (Join-Path $ProfileDir "current.txt") -Value $Id -Encoding ascii
+    if (-not (Test-Path -LiteralPath (Join-Path $ProfileDir "$Id.ini"))) { throw "no server profile '$Id'" }
+    Set-Content -LiteralPath (Join-Path $ProfileDir "current.txt") -Value $Id -Encoding ascii
 }

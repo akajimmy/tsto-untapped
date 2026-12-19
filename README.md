@@ -10,22 +10,23 @@ EA shut Tapped Out down in January 2025. This puts it back on your PC. "Untapped
 
 **This is 1.1 beta.** It has been used fairly extensively and tested thoroughly but issues are likely to arise. Please report them.
 
-## Two ways to play
+## Two Ways to Play
 
-Choose your server mode during setup:
+Choose your Server Mode during setup:
 
 * **Online, on Project Springfield.** Your town is on the Project Springfield community server (https://teamtsto.org/), and can be accessed from other devices.
 * **Offline, on your PC.** Your town is on a small server on your own PC that starts and stops with the game. No account or internet connection required after setup, except to download another language's files the first time you choose it.
 
-## What's different from the phone game
-
+## What's different from the Vanilla game
 Many improvements have been added to improve the play experience on desktop. Most are optional and can be switched on and off through the F1 settings menu.
 
 * **Native Mouse Support.** Removed the touch emulation. Click things normally to select. Drag with the right button, or use W A S D or the arrow keys, to move around. Right click a building to pick it up. A click outside a dialog closes it, and the wheel scrolls any list.
-* **A much faster town.** Three to four times the frame rate of the first releases, and big towns show everything at once when zoomed out. Measured on one PC at 2560 x 1440, zoomed far out: a level 101 town of about 1,250 buildings went from 20 frames a second to 74, a level 102 town of about 3,900 buildings from 12 to 46.
-* **Zoom with the wheel,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town. The zoom stays the same when you visit a friend and come home, and from one session to the next if you want.
-* **Icons that shrink when you zoom out,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
-* **Enhanced Shopping Experience,** if you want it, designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
+* **Performance Improvements.** To account for running on PC, at higher resolutions and higher zooms parts of the graphics pipeline and rendering have been rewritten for speed.
+* **Mouse Wheel Zoom,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town. The zoom stays the same when you visit a friend and come home, and from one session to the next if you want.
+* **Icons That Stay In Proportion to Zoom,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
+* **Enhanced Shopping Experience,** if you want it. Designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
+* **Enhanced Job List, ** if you want it. Designed for a larger monitor and mouse controls: sorting, filtering, improved layout, option to open near the idle button.
+* **Other Enhanced Dialogs, ** such as the Town Census and Event Building dialogs.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
 * **New Job List,** if you want it: compact lists you can sort and act from. See below.
 * **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.
@@ -37,20 +38,6 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Font override,** if you prefer less stylized text.
 
 ![The new store: categories, a grid of cards and a detail pane](docs/images/untapped-store.png)
-
-### The new Job List
-
-Switched on with **New Job List** in F1, Gameplay (it is off by default, and the game's own lists stay available). It replaces the game's job windows with compact lists:
-
-* **A character's jobs** in one list with time, cash and XP on each row. Sort by the game's order, by time or by cash per hour, with one button.
-* **Buildings and depots** open in the same compact style: what the building offers, what it is doing now and its reward. A depot's list says how many are working there.
-* **The Town Census** lists everyone with what they are doing. Sort by Idle first, Idle last, A to Z or Time left.
-* **Act from the list:** start a job, speed one up or cancel it. Only the Speed Up button spends donuts; a job that costs nothing to finish says Free, and a finished job shows Go to.
-* **The eye button** hides the jobs that cannot be started right now.
-* Jobs you can watch in the town carry the game's walking-figures picture.
-* **Job Lists by the Idle Button** opens the lists in one place, for giving out one job after another. **Always Start at Top of Job Lists** does what it says.
-
-The lists are in English whatever the game's language is.
 
 ![A character's jobs in the new list, sorted by time](docs/images/untapped-joblist.png)
 

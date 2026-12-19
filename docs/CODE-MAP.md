@@ -6,7 +6,7 @@ What is known about the game's code and the port, ordered by area. Look here bef
 
 All addresses are image offsets in libscorpio.so (Tapped Out 4.70.5; the shipped copy is in lib-shipped, and test runs use work\lib, which differs only in the content address; see "Version pin and start-up self-check"). The lifted C for an address is in androidrecomp\generated, in the function named fn0_ADDRESS.
 
-Entries do not say whether the maintainer's own game has a change yet: as of 2026-12-18 16:35 it runs the build of 640b760 (branch 1.1), which has everything described here.
+Entries do not say whether the maintainer's own game has a change yet: as of 2026-12-19 09:35 it runs the build of 735fb0c (branch 1.1), which has everything described here.
 
 Each entry says how it is known: **confirmed** (seen in a run: log, trace, watch or save) or **static** (read from the code only; a guess until a run shows it).
 

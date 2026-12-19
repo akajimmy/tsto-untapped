@@ -1,5 +1,16 @@
 # Architecture
 
+## Status (1.1 beta, December 2026)
+
+This document was written at the start of the port, in November 2026, as the plan. It is kept as written below. What became of it:
+
+- The milestones are all done. The game ships by path B: the lifted C, compiled for x86-64. Path A (running the ARM64 library on an ARM64 host) was the stepping stone and is not what the setup builds.
+- The layer that answers the game's calls into Android is complete; "in progress" in the heading below is history.
+- The game's files are unpacked by zlib-ng (since 1.1), where the table below says linked zlib.
+- OpenGL calls run on a thread of their own (since 1.1), and drawing and presenting a frame happen on that one thread.
+- The desktop features (mouse, zoom, the store, the job lists, the F1 settings) are separate modules in androidrecomp\mods that hook the game's own functions. See section 17 of CODE-MAP.md.
+- There are two ways to play. Online, the game talks to the Project Springfield community server and no local server runs. Offline, the local server is sp00nznet's tsto-springfield, which is based on d-fens' tsto_server; it runs as its own process beside the game, as described under "Server and content".
+
 ## The shape of the target
 
 `libscorpio.so` is a stock NDK r23c C++ build: stripped, position-independent,

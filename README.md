@@ -21,14 +21,13 @@ Choose your Server Mode during setup:
 Many improvements have been added to improve the play experience on desktop. Most are optional and can be switched on and off through the F1 settings menu.
 
 * **Native Mouse Support.** Removed the touch emulation. Click things normally to select. Drag with the right button, or use W A S D or the arrow keys, to move around. Right click a building to pick it up. A click outside a dialog closes it, and the wheel scrolls any list.
-* **Performance Improvements.** To account for running on PC, at higher resolutions and higher zooms parts of the graphics pipeline and rendering have been rewritten for speed.
+* **Performance Improvements.** To account for running on PC, at higher resolutions and higher zooms, parts of the graphics pipeline and rendering have been rewritten for speed.
 * **Mouse Wheel Zoom,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town. The zoom stays the same when you visit a friend and come home, and from one session to the next if you want.
 * **Icons That Stay In Proportion to Zoom,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
 * **Enhanced Shopping Experience,** if you want it. Designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
-* **Enhanced Job List, ** if you want it. Designed for a larger monitor and mouse controls: sorting, filtering, improved layout, option to open near the idle button.
-* **Other Enhanced Dialogs, ** such as the Town Census and Event Building dialogs.
+* **Enhanced Job List,** if you want it. Designed for a larger monitor and mouse controls: sorting, filtering, improved layout, option to open near the idle button.
+* **Other Enhanced Dialogs,** such as the Town Census and building dialogs.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
-* **New Job List,** if you want it: compact lists you can sort and act from. See below.
 * **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.
 * **Mute Merrymakers:** no sound when you click one in the winter event.
 * **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.

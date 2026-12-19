@@ -105,7 +105,6 @@ A lifter converts the ARM64 machine code to C, and an ordinary compiler builds t
 
 More detail:
 
-* [docs\ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together.
 * [CODE-MAP.md](docs/CODE-MAP.md): what is where in the game's code, as found while making the port.
 * [docs\triage-libscorpio-arm64.md](docs/triage-libscorpio-arm64.md): measurements of the game's library.
 * [androidrecomp\docs](androidrecomp/docs): the loader, the lifter, the runtime and the Android layer. None of that is specific to this game.

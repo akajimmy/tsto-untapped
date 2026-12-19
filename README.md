@@ -43,7 +43,7 @@ Many improvements have been added to improve the play experience on desktop. Mos
 Switched on with **New Job List** in F1, Gameplay (it is off by default, and the game's own lists stay available). It replaces the game's job windows with compact lists:
 
 * **A character's jobs** in one list with time, cash and XP on each row. Sort by the game's order, by time or by cash per hour, with one button.
-* **Buildings and depots** open in the same compact style: what the building offers, what it is doing now and its reward. A depot lists who is working there.
+* **Buildings and depots** open in the same compact style: what the building offers, what it is doing now and its reward. A depot's list says how many are working there.
 * **The Town Census** lists everyone with what they are doing. Sort by Idle first, Idle last, A to Z or Time left.
 * **Act from the list:** start a job, speed one up or cancel it. Only the Speed Up button spends donuts; a job that costs nothing to finish says Free, and a finished job shows Go to.
 * **The eye button** hides the jobs that cannot be started right now.

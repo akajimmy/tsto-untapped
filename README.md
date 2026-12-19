@@ -21,13 +21,15 @@ Choose your server mode during setup:
 
 Many improvements have been added to improve the play experience on desktop. Most are optional and can be switched on and off through the F1 settings menu.
 
-* **Native Mouse Support.** Removed the touch emulation. Click things normally to select. Drag with the right button, or use W A S D, to move around. Right click a building to pick it up.
-* **Zoom with the wheel,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town.
+* **Native Mouse Support.** Removed the touch emulation. Click things normally to select. Drag with the right button, or use W A S D or the arrow keys, to move around. Right click a building to pick it up. A click outside a dialog closes it, and the wheel scrolls any list.
+* **A much faster town.** Three to four times the frame rate of the first releases, and big towns show everything at once when zoomed out. Measured on one PC at 2560 x 1440, zoomed far out: a level 101 town of about 1,250 buildings went from 20 frames a second to 74, a level 102 town of about 3,900 buildings from 12 to 46.
+* **Zoom with the wheel,** with configurable min/max zoom much further out and further in than default values. Far enough out to see the whole town. The zoom stays the same when you visit a friend and come home, and from one session to the next if you want.
 * **Icons that shrink when you zoom out,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
 * **Enhanced Shopping Experience,** if you want it, designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
-* **New Job List,** if you want it: compact, sortable lists for a character's jobs, for buildings and for the Town Census, with a button to hide the jobs that cannot be started.
-* **Sizes** for the town screen's level bar, buttons and task list, each on its own.
+* **New Job List,** if you want it: compact lists you can sort and act from. See below.
+* **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.
+* **Mute Merrymakers:** no sound when you click one in the winter event.
 * **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.
 * **Toggle Fullscreen** with F11 or resize the window to any size.
 * **Town portraits** are saved to your Pictures folder.
@@ -35,6 +37,24 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Font override,** if you prefer less stylized text.
 
 ![The new store: categories, a grid of cards and a detail pane](docs/images/untapped-store.png)
+
+### The new Job List
+
+Switched on with **New Job List** in F1, Gameplay (it is off by default, and the game's own lists stay available). It replaces the game's job windows with compact lists:
+
+* **A character's jobs** in one list with time, cash and XP on each row. Sort by the game's order, by time or by cash per hour, with one button.
+* **Buildings and depots** open in the same compact style: what the building offers, what it is doing now and its reward. A depot lists who is working there.
+* **The Town Census** lists everyone with what they are doing. Sort by Idle first, Idle last, A to Z or Time left.
+* **Act from the list:** start a job, speed one up or cancel it. Only the Speed Up button spends donuts; a job that costs nothing to finish says Free, and a finished job shows Go to.
+* **The eye button** hides the jobs that cannot be started right now.
+* Jobs you can watch in the town carry the game's walking-figures picture.
+* **Job Lists by the Idle Button** opens the lists in one place, for giving out one job after another. **Always Start at Top of Job Lists** does what it says.
+
+The lists are in English whatever the game's language is.
+
+![A character's jobs in the new list, sorted by time](docs/images/untapped-joblist.png)
+
+![The Town Census in the new list](docs/images/untapped-census.png)
 
 ![The F1 settings](docs/images/untapped-settings.png)
 
@@ -52,6 +72,8 @@ Requires: Windows 10 (1809 or later) or Windows 11, 64-bit, ~6.5 GB free (10 GB 
 3. Pick online or offline, point it at the APK, pick a folder.
 
 The setup builds the game from the APK on your PC. Be patient, this can take about 15 minutes on a fast PC and longer on a slow one.
+
+**Windows and antivirus warnings.** The setup is not signed, so Windows SmartScreen warns before it runs. Some antivirus programs also take the game away as soon as the setup has built it, because it is a new program that no one else has run; Bitdefender has done so, calling it a potentially unwanted application. If the setup fails near the end, allow the install folder in your antivirus program and run the setup again.
 
 ### What the setup does
 
@@ -74,9 +96,10 @@ Start **Tapped Out** from the Start menu.
 |Control|What it does|
 |-|-|
 |Left click|Tap: press buttons, collect, select|
-|Right button held and dragged, or W A S D|Move around town|
+|Left click outside a dialog|Closes it, like its close button|
+|Right button held and dragged, W A S D or the arrow keys|Move around town|
 |Right click on a building or decoration|Pick it up to move it|
-|Mouse wheel|Zoom|
+|Mouse wheel|Zoom in the town; scroll in a list|
 |F1|Settings|
 |F11|Fullscreen on and off|
 |Escape|Equivalent to a mobile Back button. Closes menus; quits.|
@@ -101,7 +124,7 @@ The port replaces Android with a Windows host:
 * a layer that answers the calls it makes into Android's C library, OpenGL and OpenAL;
 * a window with mouse and keyboard input.
 
-A lifter converts the ARM64 machine code to C, and an ordinary compiler builds that for your PC's processor. The game's own functions run unchanged. The mouse, the zoom, the store and the rest are small hooks around them.
+A lifter converts the ARM64 machine code to C, and an ordinary compiler builds that for your PC's processor. Nearly all of the game's own functions run unchanged. The mouse, the zoom, the store, the job lists and the rest are hooks around them, and a handful of the game's slowest routines (deciding what is on screen, sorting what is drawn, reading its data files) were rewritten for speed, each checked against the original's results. The graphics calls run on a thread of their own.
 
 More detail:
 

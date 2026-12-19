@@ -1,5 +1,10 @@
 # The lifter
 
+**December 2026:** two things were added after this was written. Calls to the offsets listed in tools\direct_hooks.txt
+are emitted so that a mod can hook them (tools\apply_direct_hooks.py patches them into existing output). And the
+compiler no longer sees this output directly: tools\ctx_local.py rewrites generated into generated-own first. The
+coverage figures below are from September 2026.
+
 `tools/lifter.py` turns aarch64 machine code into C: one C function per
 function, over an `Arm64Ctx`. Branches inside a function become `goto`, calls
 become direct calls, and indirect branches go through a dispatch table keyed on

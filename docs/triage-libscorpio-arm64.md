@@ -1,5 +1,9 @@
 # Triage: `libscorpio.so`
 
+Output of androidrecomp\tools\apk_probe.py, September 2026, kept unedited. Which APK version it was run on was not
+recorded. The line under Shim surface is the tool's fixed wording: the libraries the APK ships beside the game are
+loaded, not written as shims.
+
 - machine: `EM_AARCH64`
 - file: 28.2 MB, `.text`: 19.8 MB @ `0x6e5000`
 - instructions: 4,940,609 (707 distinct mnemonics)

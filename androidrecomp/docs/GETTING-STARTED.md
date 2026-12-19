@@ -1,5 +1,19 @@
 # Getting started
 
+**December 2026, in this repository (tsto-untapped):** this is sp00nznet's walkthrough for porting any title with the
+kit, from September 2026, kept as written. It is not how this repository is built or laid out:
+
+- To build Tapped Out, use the setup, or setup\install.py as the README at the top of the repository says.
+- zlib does not come from vcpkg any more: zlib-ng is in third_party and always built. Only SDL2 is external.
+- Step 6, running the mapped library directly on an arm64 machine, was never built: arc_host prints the work list and
+  opens an empty window.
+- arc_boot is built together with the Tapped Out features and checks the library against known Tapped Out builds;
+  whether it still boots another title's library has not been tried.
+- Where to put your own code: here it lives inside this folder, in mods and tools\arc_boot.cpp, not in a separate
+  repository.
+- The flag and environment tables are still right, but many more ARC_ variables exist now; docs\CODE-MAP.md at the top
+  of the repository lists them.
+
 You have an APK. This is the whole path from there to a window with the game
 drawing in it, in the order you actually walk it.
 

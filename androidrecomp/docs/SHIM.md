@@ -3,6 +3,10 @@
 An Android engine imports a few hundred symbols from Bionic, libc++, libm,
 libGLES, libz and libandroid. The shim answers them.
 
+(December 2026: two parts have no section below. runtime\shim_audio.cpp answers the OpenAL calls on XAudio2, and
+runtime\shim_math.cpp the imports that take or return floats. The zlib behind shim_zlib is now zlib-ng, built from
+third_party in its zlib-compatible mode; what is said about the struct sizes still holds.)
+
 ## Three layers, in order
 
 1. **Explicit implementations** — Android-only entry points no host runtime can

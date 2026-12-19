@@ -51,7 +51,9 @@ engine's imports. That is what answers `libc++_shared.so`'s NDK-mangled
 The rule: **if the APK ships it, load it.** Everything else is an Android system
 library and falls to the shim. One exception worth knowing — a shipped
 `libopenal.so` resolves plenty but drags in `libOpenSLES` imports, because its
-audio backend is Android's. Link native openal-soft instead.
+audio backend is Android's. Link native openal-soft instead. (December 2026:
+this port did neither; the OpenAL calls are answered on XAudio2 in
+runtime\shim_audio.cpp.)
 
 ## What it exposes afterwards
 

@@ -31,8 +31,3 @@ For how it works rather than how to run it, start with
 | Work out why the window is black | [GRAPHICS.md](GRAPHICS.md) |
 | Drive the engine from the host | [JNI.md](JNI.md) |
 | Understand a trap or a fault report | [RUNTIME.md](RUNTIME.md) |
-
-## Also here
-
-- [SIBLINGS.md](SIBLINGS.md) — what this kit and its 32-bit ARM counterpart owe
-  each other. Written down because otherwise each pays the same costs twice.

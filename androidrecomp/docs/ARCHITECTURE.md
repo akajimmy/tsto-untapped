@@ -49,6 +49,10 @@ its instructions.
 
 The host program is needed either way, so it comes first.
 
+(December 2026: the native arm64 path below was never built. arc_host loads the library and prints what it still
+needs; what runs and ships is the lifted x86-64 build. Since then the OpenGL calls also run on a thread of their own,
+runtime\gl_queue.cpp, and audio and the Tapped Out features in mods were added; the diagram above shows none of them.)
+
 **Native arm64.** On Apple Silicon, Windows-on-ARM and arm64 Linux the engine's
 instructions already run; what is missing is Bionic and Android. Once the shim
 is complete the mapped image is callable directly — a playable port with no
@@ -77,6 +81,9 @@ organised around exactly that distinction.
 
 ## Why the kit is a separate repository
 
+(December 2026: in this repository it no longer is. The kit is an ordinary folder here and holds the Tapped Out
+features in mods. The reasoning below is the original author's, for the kit on its own.)
+
 A port supplies its own JNI bridge and host contract and links this. Nothing
 title-specific belongs here.
 
@@ -87,6 +94,3 @@ twenty-seven of its static constructors were won without touching that port at
 all. Extracting a reusable kit *after* a port has grown into it is painful and
 rarely happens.
 
-[SIBLINGS.md](SIBLINGS.md) is what this kit and its 32-bit ARM counterpart owe
-each other — the list of things each learned at a cost that the other is cheaper
-to build in from the start.

@@ -20,7 +20,7 @@ emitted relative to `image_base`, which the host fills in after loading.
 
 ## The context
 
-`Arm64Ctx` holds `x[31]`, `sp`, the unpacked NZCV flags, `q[32]` vector
+`Arm64Ctx` holds `x[32]` (index 31 is the zero register), `sp`, `pc`, the unpacked NZCV flags, `q[32]` vector
 registers, `image_base`, and a shadow slot where a lifted `bl` parks its return
 address.
 
@@ -35,7 +35,8 @@ narrower than 128 bits zeroes the rest of the vector. Those live in the setters
 ## Indirect branches
 
 Every `blr`/`br` target is looked up in a sorted address → function table built
-from the recovered function starts. Three things can happen:
+from the recovered function starts (December 2026: with a cache in front of the
+search, and a shorter four-argument path for plain string and memory imports). Three things can happen:
 
 1. **It is a lifted function.** Call it.
 2. **It is a registered host function.** The guest reaches an import the same

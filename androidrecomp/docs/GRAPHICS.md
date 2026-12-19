@@ -18,6 +18,9 @@ surface before it calls in. Load the engine first and its GL slots are left
 unbound, and an unbound slot is not a missing function, it is a branch into
 nothing.
 
+(December 2026: since 1.1 the OpenGL calls are queued to a third thread that owns the context, runtime\gl_queue.cpp;
+ARC_GL_THREAD=0 puts them back on the guest's thread. The rule below is what that thread now has to satisfy.)
+
 **Make the context current on whichever thread runs the guest.** A GL context
 belongs to one thread at a time, and the guest gets a thread of its own because
 it needs a far larger stack than a default one. Without this the engine's GL

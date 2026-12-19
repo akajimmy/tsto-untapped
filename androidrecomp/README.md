@@ -3,7 +3,24 @@
 > A toolkit for turning Android games' native engines into native desktop
 > applications. Bring your own APK.
 
-**Status: a title plays.** *The Simpsons: Tapped Out*'s 28 MB Scorpio engine
+**December 2026, in this repository (tsto-untapped):** the text below was written in September 2026 by sp00nznet for
+androidrecomp as a kit of its own, and is kept as written apart from the corrections marked "December 2026". What is
+different here:
+
+- The kit is an ordinary folder of this repository, not a submodule, and it is no longer game-agnostic: the Tapped Out
+  desktop features are in mods, with the settings panel and the video player in runtime, and arc_boot is built with
+  them and checks that the library it is given is a known Tapped Out build.
+- The port is past the status below: it is a released beta that plays the whole game. See the README at the top of
+  the repository.
+- What is built is the lifted x86-64 program only. The setup builds it on the player's PC (setup\install.py, with
+  llvm-mingw); for development it is scripts\_build_opt.cmd, which first rewrites generated into generated-own
+  (tools\ctx_local.py). The cmake commands under Building still configure the generic targets.
+- zlib is not optional and not external any more: zlib-ng is in third_party and always built.
+- Added since and missing from the table below: runtime\shim_audio (OpenAL on XAudio2), runtime\gl_queue (OpenGL
+  calls on a thread of their own), runtime\video, runtime\settings_panel, tools\ctx_local.py,
+  tools\apply_direct_hooks.py with tools\direct_hooks.txt (calls that can be hooked), tools\make_cacerts.py.
+
+**Status (September 2026): a title plays.** *The Simpsons: Tapped Out*'s 28 MB Scorpio engine
 resolves **770 of 776 imports**, runs **all 1,527** of its static constructors
 with no faults, boots its game state machine, reads its own asset packs, talks
 to its server, loads a save, and reaches **its own tutorial** — the first
@@ -128,8 +145,6 @@ is in [`docs/`](docs/README.md):
   aarch64 to C, and how it is proved without arm64 hardware.
 - **[BOOTING](docs/BOOTING.md)** — running a lifted program, and the six silent
   failures between a loaded engine and a frame on the screen.
-- **[SIBLINGS](docs/SIBLINGS.md)** — what this kit and its 32-bit ARM
-  counterpart owe each other.
 
 ## Milestones
 
@@ -149,7 +164,8 @@ is in [`docs/`](docs/README.md):
 - [x] **A frame on the screen.** `--loop` renders, presents, and forwards mouse
       events to `pointerPressed`/`Moved`/`Released` — the part the Java shell
       does on Android. See [BOOTING](docs/BOOTING.md).
-- [ ] **Audio.** The OpenAL surface a title actually calls is implemented —
+- [x] **Audio.** (December 2026: done another way. The OpenAL calls are answered on XAudio2 in
+      runtime\shim_audio.cpp; no libopenal.so is loaded and openal-soft is not used. The September text follows.) The OpenAL surface a title actually calls is implemented —
       buffers, sources, listener, the queueing calls. What is left is
       `libOpenSLES`, which a shipped `libopenal.so` pulls in: its backend is
       Android's, and it is the one library worth replacing with native
@@ -179,8 +195,9 @@ is in [`docs/`](docs/README.md):
 
 ## Acknowledgements
 
-No third-party code is vendored here. One design idea is borrowed and worth
-naming:
+No third-party code was vendored here when this was written; since December 2026
+zlib-ng is in third_party (its own licence is in that folder). One design idea is
+borrowed and worth naming:
 
 - **[PvZ2Native](https://github.com/OptiJuegos/PvZ2Native)** (OptiJuegos,
   staFF6773, Eliandro4 — MIT) runs a native ARM32 Android title on the desktop

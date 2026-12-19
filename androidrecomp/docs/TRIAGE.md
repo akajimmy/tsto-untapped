@@ -14,7 +14,7 @@ Then `tools/arc_host` turns the remaining unknowns into a work list:
 
 ```sh
 ./build/arc_host path/to/libengine.so          # outstanding imports, by owner
-./build/arc_host --contract contract.txt lib.so
+./build/arc_host --contract=contract.txt lib.so
 ```
 
 With no `--contract` it lists every `Java_*` export, which is how a title's host
@@ -46,7 +46,8 @@ everything else is an Android system library and falls to the shim. This is what
 answers `libc++_shared.so`'s NDK-mangled (`_ZNSt6__ndk1...`) symbols, which no
 host STL can provide. The exception worth knowing: a shipped `libopenal.so`
 resolves plenty but drags in `libOpenSLES` imports, because its audio backend is
-Android's — link native openal-soft instead.
+Android's — link native openal-soft instead. (December 2026: this port answers
+OpenAL itself, on XAudio2, in runtime\shim_audio.cpp.)
 
 **Fit inside the guest's storage; do not match its layout.** An engine allocates
 `pthread_mutex_t` inline in its own structures, sized by Bionic's headers when

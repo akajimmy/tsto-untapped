@@ -1,5 +1,9 @@
 # The Simpsons: Tapped Out host contract.
 #
+# December 2026: kept as the record of the boot order found in September 2026. No script reads this file. The real
+# launch also calls entry points by raw offset that are not listed here (see run-tsto.bat.example), and the game now
+# reaches a server, so the "Cannot Connect" screen described below is no longer where it ends.
+#
 # Every JNI entry point the Android Java shell called to drive the engine:
 # lifecycle, a GL surface, a resize hook, a render tick, and pointer/key input.
 # A desktop host implements these fourteen and four more, and the first of the

@@ -227,8 +227,10 @@ Words Text(uint64_t parent, std::string words, bool bold, float units, uint32_t 
     fit = std::max(s * 0.88f, s * most / w);
     w = detail::WordsWidth(e) * fit;
     while (w > most && words.size() > 4) {
-      do words.pop_back();
-      while (!words.empty() && (static_cast<uint8_t>(words.back()) & 0xc0) == 0x80);
+      // One whole character: its continuation bytes, then its first byte (2026-12-18: it was the other way round
+      // and left half an accented letter before the dots).
+      while (words.size() > 1 && (static_cast<uint8_t>(words.back()) & 0xc0) == 0x80) words.pop_back();
+      words.pop_back();
       while (!words.empty() && words.back() == ' ') words.pop_back();
       const std::string cut = words + "...";
       Method(e, 0xb0, Regs{e, Addr(cut.c_str()), cut.size()});
@@ -1229,7 +1231,10 @@ void OrderRows() {
     if (!census) return (x.kind ? x.kind->group : 0) < (y.kind ? y.kind->group : 0);
     if (sort == 2) return false;  // (the game's own order is by name)
     const auto key = [&](const GeneralRow& r) {
-      return !r.who.in_town ? 1e12f : r.who.job ? r.left + 1.0f : sort == 1 ? 2e12f : 0.0f;
+      if (!r.who.in_town) return 1e12f;
+      // Time left (2026-12-18, Nick: "Longest first"; it gave the order of Idle first): the longest job first, idle after.
+      if (sort == 3) return r.who.job ? -r.left : 1.0f;
+      return r.who.job ? r.left + 1.0f : sort == 1 ? 2e12f : 0.0f;
     };
     return key(x) < key(y);
   });

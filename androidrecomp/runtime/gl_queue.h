@@ -36,4 +36,10 @@ void GlQueueWaitWith(void (*wait)(void* event));
 
 void GlQueueReport(FILE* out);
 
+// A fault on the GL thread (2026-12-18). Before the thread existed the driver's calls ran inside the host's guard
+// around a call into the game; on their own thread a fault ended the process with no report and no wait for a
+// save. filter gets the EXCEPTION_POINTERS and returns what an __except filter returns; then runs after it and
+// should not return.
+void GlQueueOnFault(int (*filter)(void* exception_pointers), void (*then)());
+
 }  // namespace arc

@@ -1708,6 +1708,57 @@ std::string FaultWhat(unsigned long code) {
   return out;
 }
 
+// Exit after a fault (local, 2026-12-04; a function of its own 2026-12-18 so that a fault on the GL thread leaves the
+// same way). It used to skip everything and return 0, so a crash looked like a normal close to play.ps1 and the
+// launcher. The game's state is suspect after a fault, so no save is forced and no further frame is run (a save made
+// from damaged state would replace the good town on the server). What is done: a save the game had already started on
+// its worker thread gets time to finish (ARC_EXIT_SAVE_WAIT seconds, default 20), the log says how old the last
+// finished server save is, and the process returns 2, which the launcher reports.
+[[noreturn]] void ExitAfterFault() {
+  arc::ShimAudioMute();
+  const long started = arc::ShimSavesStarted();
+  const int64_t last = arc::ShimLastSaveDoneMs();
+  if (!arc::ShimLoadCompleted())
+    fprintf(stderr, "[boot] exit after a fault: the town had not loaded; nothing to save\n");
+  else if (last < 0)
+    fprintf(stderr, "[boot] exit after a fault: no server save finished in this session; no save forced\n");
+  else
+    fprintf(stderr,
+            "[boot] exit after a fault: last finished server save %.0f s before the exit (progress since then "
+            "is not on the server); no save forced\n",
+            (arc::ShimMsSinceLaunch() - last) / 1000.0);
+  if (arc::ShimSavesDone() < started) {
+    const char* w = getenv("ARC_EXIT_SAVE_WAIT");
+    const long wait_s = w ? strtol(w, nullptr, 10) : 20;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (arc::ShimSavesDone() < started &&
+           std::chrono::steady_clock::now() - t0 < std::chrono::seconds(wait_s))
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    fprintf(stderr, "[boot] exit after a fault: a save already in flight %s\n",
+            arc::ShimSavesDone() < started ? "did NOT finish" : "finished");
+  }
+  fflush(stdout);
+  fflush(stderr);
+  // Leave without the C runtime's shutdown: the game's threads are still running, and one faulted while
+  // main's return was tearing the process down (run rg-fault-exit, 2026-12-04; its report cut into the log).
+  _exit(2);
+}
+
+#if defined(_WIN32)
+// A fault on the GL thread (2026-12-18; gl_queue.h GlQueueOnFault): the same report as for a call into the game, as far
+// as it applies, and the same exit. The other threads are left as they are; the exit does not need them.
+unsigned long g_gl_fault_code = 0;
+int GlFaultFilter(void* ep) { return FaultFilter(static_cast<EXCEPTION_POINTERS*>(ep), &g_gl_fault_code); }
+void GlFaultThen() {
+  const std::string where = HostSymbol(g_fault_pc);
+  printf("\nthe graphics thread faulted%s%s\n", where.empty() ? "" : " in ", where.c_str());
+  ReportHostStack();
+  printf("\n%s\n", FaultWhat(g_gl_fault_code).c_str());
+  fflush(stdout);
+  ExitAfterFault();
+}
+#endif
+
 }  // namespace
 
 #if defined(_WIN32)
@@ -2220,6 +2271,7 @@ int main(int argc, char** argv) {
       // Since 2026-12-17 on a third thread, which only makes the graphics calls (runtime\gl_queue.cpp; ARC_GL_THREAD=0:
       // on the guest thread). This thread must handle window messages while it waits for either.
       arc::GlQueueWaitWith([](void* e) { WaitForGuestThread(e); });
+      arc::GlQueueOnFault(&GlFaultFilter, &GlFaultThen);
       if (g_gl_on_guest)
         arc::GlQueueStart([&window] {
           std::string err;
@@ -2238,7 +2290,7 @@ int main(int argc, char** argv) {
               SetEvent(wk->done);
             }
           },
-          &w, 0, nullptr);
+          &w, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
       g_guest_thread = w.thread;  // for ARC_HWWATCH
     }
     if (!per_call && w.thread) {
@@ -2251,7 +2303,7 @@ int main(int argc, char** argv) {
     } else {
       // 512 MB reserved. It is address space, not memory: only the pages the
       // guest actually touches are ever committed.
-      HANDLE th = CreateThread(nullptr, 512u << 20, RunEntry, call, 0, nullptr);
+      HANDLE th = CreateThread(nullptr, 512u << 20, RunEntry, call, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
       if (th) {
         WaitForGuestThread(th);
         CloseHandle(th);
@@ -6865,6 +6917,10 @@ int main(int argc, char** argv) {
                         ? "the frame limit was reached"
                         : "the window closed");
     fflush(stdout);
+    // A step that failed is a call into the game that did not come back whole (the HUD handler on a resize, the store's
+    // re-show, the keyboard, a mod's frame; 2026-12-18). It used to fall between the two exits: no save wait and exit
+    // code 0, so the launcher showed nothing. It leaves as a fault does.
+    if (!alive && !faulted) faulted = true;
     // Exit like a phone (local, 2026-11-30): leaving the app calls BGCoreJNIBridge.pause. Traced: on this build
     // pause does NOT save (0x145edc8 -> 0x13c9954 -> the game object's pause 0x9d8a30, which releases files);
     // the game saves right after each change instead ("Server save on thread!" ... "Server save Done!"). So:
@@ -7001,41 +7057,10 @@ int main(int argc, char** argv) {
       if (arc::ShimSavesDone() < started)
         fprintf(stderr, "[boot] exit: a save was still in flight after %ld s\n", wait_s);
     }
-    // Exit after a fault (local, 2026-12-04). It used to skip everything above and return 0, so a crash looked
-    // like a normal close to play.ps1 and the launcher. The game's state is suspect after a fault, so no save is
-    // forced and no further frame is run (a save made from damaged state would replace the good town on the
-    // server). What is done: a save the game had already started on its worker thread gets time to finish
-    // (ARC_EXIT_SAVE_WAIT seconds, default 20), the log says how old the last finished server save is, and the
-    // process returns 2, which the launcher reports.
+    // Exit after a fault: see ExitAfterFault.
     if (faulted) {
       window.Hide();
-      arc::ShimAudioMute();
-      const long started = arc::ShimSavesStarted();
-      const int64_t last = arc::ShimLastSaveDoneMs();
-      if (!arc::ShimLoadCompleted())
-        fprintf(stderr, "[boot] exit after a fault: the town had not loaded; nothing to save\n");
-      else if (last < 0)
-        fprintf(stderr, "[boot] exit after a fault: no server save finished in this session; no save forced\n");
-      else
-        fprintf(stderr,
-                "[boot] exit after a fault: last finished server save %.0f s before the exit (progress since then "
-                "is not on the server); no save forced\n",
-                (arc::ShimMsSinceLaunch() - last) / 1000.0);
-      if (arc::ShimSavesDone() < started) {
-        const char* w = getenv("ARC_EXIT_SAVE_WAIT");
-        const long wait_s = w ? strtol(w, nullptr, 10) : 20;
-        const auto t0 = std::chrono::steady_clock::now();
-        while (arc::ShimSavesDone() < started &&
-               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(wait_s))
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        fprintf(stderr, "[boot] exit after a fault: a save already in flight %s\n",
-                arc::ShimSavesDone() < started ? "did NOT finish" : "finished");
-      }
-      fflush(stdout);
-      fflush(stderr);
-      // Leave without the C runtime's shutdown: the game's threads are still running, and one faulted while
-      // main's return was tearing the process down (run rg-fault-exit, 2026-12-04; its report cut into the log).
-      _exit(2);
+      ExitAfterFault();
     }
   }
   // The normal exit leaves the same way: returning from main unmaps the game's memory while its threads still run, and

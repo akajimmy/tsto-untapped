@@ -595,8 +595,11 @@ void Make(unsigned char* p) {
   }
 }
 
-DWORD WINAPI Thread(void*) {
-  t_here = true;
+int (*g_fault_filter)(void*) = nullptr;
+void (*g_fault_then)() = nullptr;
+
+// The loop is a function of its own: the guard in Thread covers calls made inside __try, not code written there.
+__declspec(noinline) void Loop() {
   uint64_t at = 0;
   for (;;) {
     uint64_t head = g_head.load(std::memory_order_acquire);
@@ -623,6 +626,18 @@ DWORD WINAPI Thread(void*) {
   }
 }
 
+int FaultFilterHere(void* ep) { return g_fault_filter ? g_fault_filter(ep) : 0 /* EXCEPTION_CONTINUE_SEARCH */; }
+
+DWORD WINAPI Thread(void*) {
+  t_here = true;
+  __try {
+    Loop();
+  } __except (FaultFilterHere(GetExceptionInformation())) {
+    if (g_fault_then) g_fault_then();
+  }
+  return 0;
+}
+
 bool Wanted() {
   static const bool on = [] {
     const char* e = getenv("ARC_GL_THREAD");
@@ -630,7 +645,7 @@ bool Wanted() {
     // These look at the game's call stack, or name its frame, at the moment of a draw.
     for (const char* v : {"ARC_GL_SKIP_TEX", "ARC_GL_TRACE_FRAME", "ARC_GL_WHO", "ARC_GL_VERTS", "ARC_GL_CENSUS",
                           "ARC_GL_BUILDER", "ARC_THREAD_PER_CALL", "ARC_GL_HANDOVER", "ARC_GL_STREAM"})
-      if (getenv(v)) return false;
+      if (const char* s = getenv(v); s && *s && *s != '0') return false;  // set to 0 is off, as everywhere else
     return true;
   }();
   return on;
@@ -727,6 +742,11 @@ void GlTakeBack() { g_lent = false; }
 
 void GlQueueWaitWith(void (*wait)(void*)) { t_wait = wait; }
 
+void GlQueueOnFault(int (*filter)(void*), void (*then)()) {
+  g_fault_filter = filter;
+  g_fault_then = then;
+}
+
 void GlQueueReport(FILE* out) {
   if (!g_on) return;
   fprintf(out,
@@ -754,6 +774,7 @@ void GlPostFrame(std::function<void()> fn) { fn(); }
 void GlLend(const std::function<void()>&) {}
 void GlTakeBack() {}
 void GlQueueWaitWith(void (*)(void*)) {}
+void GlQueueOnFault(int (*)(void*), void (*)()) {}
 void GlQueueReport(FILE*) {}
 }  // namespace arc
 

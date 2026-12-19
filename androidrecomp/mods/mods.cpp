@@ -88,9 +88,12 @@ bool Frame(const FrameIn& in, FrameOut* out) {
   detail::InternFrame();
   // ARC_WHEEL_ZOOM=0 keeps the wheel a scroll everywhere: no town, no store wheel.
   static const bool wheel_modes = !SettingOff("ARC_WHEEL_ZOOM");
-  const uint64_t mgr = wheel_modes ? Ptr(At(detail::kMenuManager)) : 0;
-  out->town = mgr && detail::TownShowing(mgr);
-  detail::JobListFrame(out->town ? mgr : 0, in);
+  // The switch only decides what the wheel does (2026-12-18: it also kept the job list from its frame's work).
+  const uint64_t menus = Ptr(At(detail::kMenuManager));
+  const bool town = menus && detail::TownShowing(menus);
+  const uint64_t mgr = wheel_modes ? menus : 0;
+  out->town = wheel_modes && town;
+  detail::JobListFrame(town ? menus : 0, in);
   detail::ListAreas(out->town ? mgr : 0, &out->scroll_areas);
   if (!detail::KwikWaitFrame()) return false;
   if (!detail::StoreFrame(mgr, in, out)) return false;

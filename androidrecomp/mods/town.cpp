@@ -443,9 +443,13 @@ void ScriptRunTraceHook(Hooked& h) {
 // starting. The running entries are the manager's list at +0x90 (next at +0); each has its objects at +0x58 / +0x60,
 // 16 bytes each: a pointer and its kind (0 the object, 3 a handle that 0x10a7418 turns into one).
 // ARC_PARALLEL_SCRIPTS=0: the game's own.
+// True only when the walk itself finds what made the game say yes: at least one entry on the object that the game
+// counts, and every such entry parallel. With no object the game counts every running entry, and an entry whose script
+// has bit 0x40 it does not count at all; in both cases, and whenever the walk finds nothing, the game's answer stands.
 bool OnlyParallelScriptsOn(uint64_t manager, uint64_t object) {
+  if (!object) return false;
   const uint64_t head = manager + 0x90;
-  int steps = 0;
+  int steps = 0, counted = 0;
   for (uint64_t node = Ptr(head); node && node != head; node = Ptr(node)) {
     if (++steps > 4096 || !Readable(node, 0x80)) return false;
     const uint64_t first = Ptr(node + 0x58), last = Ptr(node + 0x60);
@@ -460,9 +464,13 @@ bool OnlyParallelScriptsOn(uint64_t manager, uint64_t object) {
     }
     if (!here) continue;
     const uint64_t script = Ptr(node + 0x78);
-    if (!script || !Readable(script, 0x68) || !(Ref<uint8_t>(script + 0x60) & 1)) return false;  // one that does block
+    if (!script || !Readable(script, 0x68)) return false;  // the game says busy for an entry with no script
+    const uint8_t flags = Ref<uint8_t>(script + 0x60);
+    if (flags & 0x40) continue;      // the game does not count this one
+    if (!(flags & 1)) return false;  // one that does block
+    ++counted;
   }
-  return true;
+  return counted > 0;
 }
 void ScriptBusyHook(Hooked& h) {
   constexpr uint64_t kAfterStartAsk = 0xf784a0, kAfterEventAsk = 0xf78d38;  // where the two questions return to

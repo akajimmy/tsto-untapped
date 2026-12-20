@@ -31,6 +31,7 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.
 * **Mute Merrymakers:** no sound when you click one in the winter event.
 * **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.
+* **Skip Login Screen,** if you want it: skips the "tap to play" screen and goes straight into town. For online play, switch it on only after you have logged in.
 * **Toggle Fullscreen** with F11 or resize the window to any size.
 * **Town portraits** are saved to your Pictures folder.
 * **Put the SPRING in Springfield! Mode** overrides the winter look for those who prefer green all year round.

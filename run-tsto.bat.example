@@ -162,7 +162,7 @@ set TITLE_TAPS=
 if "%SKIP_TITLE%"=="1" set ARC_NO_AUTO_CONTINUE=1
 rem Local, 2026-11-30 (only without the skip): tap once, 30 frames after the title screen's TapToContinue state
 rem starts. The frame-70 tap lands before the title screen when the full DLC set is installed.
-if "%SKIP_TITLE%"=="0" set TITLE_TAPS=--entry=%B%_pointerPressed --args=640,360,0 --entry-at=frame:70 --entry=%B%_pointerReleased --args=640,360,0 --entry-at=frame:72
+if "%SKIP_TITLE%"=="0" if not defined ARC_NO_AUTO_CONTINUE set TITLE_TAPS=--entry=%B%_pointerPressed --args=640,360,0 --entry-at=frame:70 --entry=%B%_pointerReleased --args=640,360,0 --entry-at=frame:72
 echo title screen: skip %SKIP_TITLE%
 if not defined ARC_NO_AUTO_CONTINUE if not defined ARC_AUTO_CONTINUE set ARC_AUTO_CONTINUE=30
 

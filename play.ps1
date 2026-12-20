@@ -83,6 +83,12 @@ $toggles = [ordered]@{ RightClickMove = "ARC_RIGHT_CLICK_MOVE"; WasdPan = "ARC_P
 foreach ($k in $toggles.Keys) {
     if ($settings.ContainsKey($k)) { $envs[$toggles[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }
+# SkipLoginScreen (2026-12-20): yes = straight into town (mods\title.cpp). Anything else keeps the title screen and
+# taps nothing, so a new online player can log in there. A value already in the environment is left alone.
+if (-not $env:ARC_SKIP_TITLE) {
+    if ($settings.ContainsKey("SkipLoginScreen") -and $settings.SkipLoginScreen -eq "yes") { $envs.ARC_SKIP_TITLE = "1" }
+    else { $envs.ARC_SKIP_TITLE = "0"; $envs.ARC_NO_AUTO_CONTINUE = "1" }
+}
 # ZoomLimits: vanilla (the stock 0.6 to 1.4), recommended (0.3 to 1.5) or custom (ZoomMin and ZoomMax).
 if ($settings.ContainsKey("ZoomLimits")) {
     switch ($settings.ZoomLimits) {

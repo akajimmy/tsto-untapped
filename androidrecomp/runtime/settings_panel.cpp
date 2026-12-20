@@ -139,6 +139,7 @@ struct Section {
 };
 constexpr Section kSections[] = {{L"TOWN", 0},           {L"ICONS", 0}, {L"TEXT", 0},  {L"MOUSE AND KEYS", 1},
                                  {L"ZOOM", 1},           {L"STORE", 2}, {L"LISTS", 3}, {L"DROPS", 3},
+                                 {L"START", 3},
                                  {L"EVENTS", 4},
                                  {L"TOWN SCREEN", 5}};
 
@@ -197,6 +198,11 @@ constexpr Item kItems[] = {
      nullptr, kNow, true, -1, nullptr, 0, 0},
     {L"DROPS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,
      kNow, true, -1, nullptr, 0, 0},
+    // Nick, 2026-12-20: off unless chosen, so a new online player sees the title screen, the only place the game
+    // offers its login before the tutorial. play.ps1 turns the line into ARC_SKIP_TITLE (mods\title.cpp).
+    {L"START", false, kToggle, "SkipLoginScreen", "ARC_SKIP_TITLE", L"Skip Login Screen",
+     L"Automatically skip past the \"tap to play\" screen. Note: for online play, do not enable until logged in.",
+     kNext, false, -1, nullptr, 0, 0},
     // Sound (Nick, 2026-12-16: "add a "sound" tab to the f1 settings and put the merrymaker mute toggle there")
     {L"EVENTS", false, kToggle, "MuteMerrymakers", "ARC_MUTE_MERRYMAKERS", L"Mute Merrymakers",
      L"No sound when you click one (winter event)", kNow, false, -1, nullptr, 0, 0},

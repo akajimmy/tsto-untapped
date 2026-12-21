@@ -243,7 +243,7 @@ $modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"),
 $censusFlag = @()
 # A build that shows the button only while the Town Hall stands (the same day) moves the idle button itself, so it
 # gets a layout of its own (--census-hall).
-& findstr.exe /m /c:"census button: shown" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
+& findstr.exe /m /c:"shown (the Town Hall stands in the town)" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
 if ($LASTEXITCODE -eq 0) { $censusFlag = @("--census-hall"); $modsVersion += "+census2" }
 else {
     & findstr.exe /m /c:"census button: opened" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null

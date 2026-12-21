@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 
 #include "game.h"
 #include "mods.h"
@@ -35,6 +37,57 @@ constexpr uint64_t kTaskListSize = 0xc22718;  // the task list's size method: co
 constexpr float kCensusStep = 100.0f;         // mod_scripts.py CENSUS_STEP: how far the idle button is moved down
 constexpr uint64_t kCensusState = 0x19f7168;  // GameState_Census's vtable (its entry 0x8e012c needs no building)
 constexpr uint64_t kStateMachine = 0x123dbe4, kSetNextState = 0x708d78;  // as the game's own buttons switch state
+constexpr uint64_t kSetShown = 0x13fb900;     // (element, shown)
+
+// The census button and the Town Hall (Nick, 2026-12-21: "confirm it only appears if city hall is built"). With the
+// game scripts of tools\mod_scripts.py --census-hall the idle button is in a group of its own (IdleButtonMove) and
+// the port decides: g_census_moves says that layout is there, g_hall that the button shows: the Town Hall stands
+// in the town and the F1 switch Census Quick Access Button (ARC_CENSUS_BUTTON, on unless switched off) is on.
+bool g_census_moves = false, g_hall = false;
+
+// True while a Town Hall stands in the town. The town (pointer at [0x1af4338] + 0xd0, what 0x105d988 returns) keeps
+// its buildings behind an object at +0x5b0 whose methods +0x48 and +0x50 write the first and the end place of a
+// list in blocks of 0x100 bytes (place: current, block start, block end, the block's entry in the block table), as
+// the game's own count of one kind of building walks it (0x113eae8). A building's kind is the pointer at +0x1f0 and
+// its name comes from its method +0x48 ("TownHall", the name the game logs when one is selected). Bit 1 of the byte
+// at +0x1d1 and bit 0 of the byte at +0x64 leave a building out of the game's count, so they do here. The name is
+// asked once per kind; after that the walk only reads.
+bool TownHallStands() {
+  uint64_t base = 0, town = 0, list = 0;
+  if (!Read(At(0x1af4338), &base) || !base || !Read(base + 0xd0, &town) || !town || !Read(town + 0x5b0, &list) ||
+      !list || !Readable(list, 8))
+    return false;
+  static uint64_t known_town = 0;
+  static std::unordered_map<uint64_t, bool> known;  // a kind of building -> it is the Town Hall
+  if (town != known_town) known.clear();
+  known_town = town;
+  uint64_t first[4] = {}, end[4] = {};
+  Regs a{list}, z{list};
+  a.x[8] = Addr(first);
+  z.x[8] = Addr(end);
+  if (!CallAt(Ptr(Ptr(list) + 0x48), a).ok || !CallAt(Ptr(Ptr(list) + 0x50), z).ok) return false;
+  uint64_t at = first[0], block_end = first[2], entry = first[3];
+  for (int n = 0; at != end[0] && n < 200000; ++n) {
+    uint64_t b = 0;
+    if (!Read(at, &b)) return false;
+    if (b && Readable(b, 0x1f8) && !(Ref<uint8_t>(b + 0x1d1) & 2) && !(Ref<uint8_t>(b + 0x64) & 1)) {
+      const uint64_t kind = Ptr(b + 0x1f0);
+      auto it = known.find(kind);
+      if (it == known.end()) {
+        const char* const name = reinterpret_cast<const char*>(CallAt(Ptr(Ptr(b) + 0x48), Regs{b}).x0);
+        it = known.emplace(kind, name && Readable(Addr(name), 9) && strcmp(name, "TownHall") == 0).first;
+      }
+      if (it->second) return true;
+    }
+    at += 8;
+    if (at == block_end) {
+      entry += 8;
+      if (!Read(entry, &at) || !at) return false;
+      block_end = at + 0x100;
+    }
+  }
+  return false;
+}
 
 struct Sizes {
   float bar, round, bottom, tasks;
@@ -86,7 +139,8 @@ void TaskListSizeHook(Hooked& h) {
   const Sizes s = Now();
   const uint64_t bar = Call(0x1293234, Regs{Ptr(At(0x1ae0128)), kBarMenu, 0}).x0;
   // The census button (tools\mod_scripts.py --census-button) stands above the idle button, which is that much lower.
-  const float census = bar && Ptr(bar + kMenuRoot) && HudElement(bar, "CensusButton") ? kCensusStep : 0.0f;
+  const float census =
+      bar && Ptr(bar + kMenuRoot) && HudElement(bar, "CensusButton") && (g_hall || !g_census_moves) ? kCensusStep : 0.0f;
   if (Ref<int32_t>(menu + 0x110) != 0 || !bar || !Ptr(bar + kMenuRoot) ||
       (s.bar == s.tasks && s.round == s.tasks && census == 0.0f)) {
     h.Original();
@@ -119,10 +173,22 @@ uint64_t FindState(uint64_t node, uint64_t vtable, int depth) {
 
 }  // namespace
 
+namespace {
+bool CensusWanted() { return !SettingOff("ARC_CENSUS_BUTTON") && TownHallStands(); }
+}  // namespace
+
 bool HudSizesChanged() {
   static Sizes last = Now();
   const Sizes now = Now();
-  if (now == last) return false;
+  // The Town Hall built, stored or put back: the HUD is laid out again, which shows or hides the census button
+  // and counts the task list's rows again. Looked at twice a second.
+  static int frame = 0;
+  bool hall_changed = false;
+  if (g_census_moves && ++frame % 30 == 0 && CensusWanted() != g_hall) {
+    hall_changed = true;
+    Log("[hud] census button: it is %s (the F1 switch or the Town Hall changed)\n", g_hall ? "taken away" : "put up");
+  }
+  if (now == last && !hall_changed) return false;
   last = now;
   return true;
 }
@@ -134,6 +200,10 @@ namespace detail {
 bool OpenCensus() {
   const uint64_t machine = Call(kStateMachine, Regs{}).x0;
   if (!machine || !Readable(machine, 0x80)) return false;
+  if (g_census_moves && !g_hall) {
+    Log("[hud] census button: not opened (it is hidden)\n");
+    return false;
+  }
   const uint64_t state = FindState(Ptr(machine + 0x58), At(kCensusState), 0);
   const int waiting = Ref<int32_t>(machine + 0x7c);
   if (!state || waiting > 0 || Ptr(machine + 0x28) == state) {
@@ -164,6 +234,16 @@ void HudMenuLaidOut(int id, uint64_t menu) {
     // measured from the pixels in hidden runs (tools: the near-white pixels inside the frame), not worked out (with 51, 49 the picture's middle is within half a unit of the button's): with
     // 47, 46 the picture's middle was 3 left of and 2 above the button's middle (59, 56). Another size needs another
     // place (ARC_CENSUS_ICON_SCALE, ARC_CENSUS_ICON_X, ARC_CENSUS_ICON_Y).
+    const uint64_t census = HudElement(menu, "CensusButton"), move = HudElement(menu, "IdleButtonMove");
+    g_census_moves = census && move;
+    if (g_census_moves) {
+      g_hall = CensusWanted();
+      Call(kSetShown, Regs{census, g_hall ? 1u : 0u});
+      if (const uint64_t icon = HudElement(menu, "CensusIconGroup")) Call(kSetShown, Regs{icon, g_hall ? 1u : 0u});
+      Call(kSetPosition, Regs{move}.S(0, 0.0f).S(1, g_hall ? kCensusStep : 0.0f).S(2, 0.0f));
+      Log("[hud] census button: %s\n", g_hall ? "shown (the Town Hall stands in the town)" :
+             SettingOff("ARC_CENSUS_BUTTON") ? "hidden (switched off in F1)" : "hidden (no Town Hall in the town)");
+    }
     if (const uint64_t icon = HudElement(menu, "CensusIconGroup")) {
       const float k = SettingFloat("ARC_CENSUS_ICON_SCALE", 0.42f);
       const float x = SettingFloat("ARC_CENSUS_ICON_X", 51.0f), y = SettingFloat("ARC_CENSUS_ICON_Y", 49.0f);

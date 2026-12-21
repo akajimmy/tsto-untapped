@@ -79,7 +79,8 @@ $envs.ARC_SETTINGS_INI = "$T\settings.ini"
 # The panel's other yes / no keys: each is on unless its line says no.
 $toggles = [ordered]@{ RightClickMove = "ARC_RIGHT_CLICK_MOVE"; WasdPan = "ARC_PAN"; JobListTop = "ARC_JOBLIST_TOP"
     StoreOpenLeft = "ARC_STORE_OPEN_LEFT"; ZoomMemory = "ARC_ZOOM_MEMORY"; ConsolidateDrops = "ARC_CONSOLIDATE_DROPS"
-    AutoCollectDrops = "ARC_AUTO_COLLECT_DROPS"; MuteMerrymakers = "ARC_MUTE_MERRYMAKERS" }
+    AutoCollectDrops = "ARC_AUTO_COLLECT_DROPS"; MuteMerrymakers = "ARC_MUTE_MERRYMAKERS"
+    CensusButton = "ARC_CENSUS_BUTTON" }
 foreach ($k in $toggles.Keys) {
     if ($settings.ContainsKey($k)) { $envs[$toggles[$k]] = $(if ($settings[$k] -eq "no") { "0" } else { "1" }) }
 }
@@ -240,8 +241,14 @@ $modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"),
 # The census button (2026-12-21) goes into the game scripts only for a build that answers its press: a build without
 # the handler would show a button that does nothing. The overlay's version text says which it was made for.
 $censusFlag = @()
-& findstr.exe /m /c:"census button: opened" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
-if ($LASTEXITCODE -eq 0) { $censusFlag = @("--census-button"); $modsVersion += "+census" }
+# A build that shows the button only while the Town Hall stands (the same day) moves the idle button itself, so it
+# gets a layout of its own (--census-hall).
+& findstr.exe /m /c:"census button: shown" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
+if ($LASTEXITCODE -eq 0) { $censusFlag = @("--census-hall"); $modsVersion += "+census2" }
+else {
+    & findstr.exe /m /c:"census button: opened" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
+    if ($LASTEXITCODE -eq 0) { $censusFlag = @("--census-button"); $modsVersion += "+census" }
+}
 # NoWinter = yes with no snow-free overlay yet (2026-12-11: an installed copy never had one, so the setting did
 # nothing there): it is built once, in full, from the game's content (the scripts and the winter art packs), about
 # 30 seconds. Not before the content is there: a new player's first session downloads it, and the next start builds
@@ -272,7 +279,15 @@ if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
         if (-not (Test-Path -LiteralPath "$dir\dlc")) { continue }
-        $missing = @($currentRev | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
+        # Wanted in the overlay: the revision downloaded last and the one the game read last (the port writes its
+        # name to scripts_used.txt; the local server lists an older one than the newest on disk).
+        $wantRevs = @($currentRev)
+        if (Test-Path -LiteralPath "$dir\scripts_used.txt") {
+            foreach ($used in @(Get-Content -LiteralPath "$dir\scripts_used.txt" | ForEach-Object { "$_".Trim() })) {
+                if ($used -and ($scriptRevs -contains $used) -and ($wantRevs -notcontains $used)) { $wantRevs += $used }
+            }
+        }
+        $missing = @($wantRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
         $hasVersion = if (Test-Path -LiteralPath "$dir\mods_version.txt") { "$(Get-Content -LiteralPath "$dir\mods_version.txt" -TotalCount 1)".Trim() } else { "1" }
         $older = $scriptRevs -and $hasVersion -ne $modsVersion
         if (-not $missing -and -not $older) { continue }
@@ -284,7 +299,7 @@ if (-not $DryRun) {
             @("--new-scripts-only", "--current-only", "--assets=$work\assets")) "Updating the game's scripts for this version. This happens once after an update."
         $out = $r.Lines
         $out | Out-File -Encoding utf8 -LiteralPath "$T\_mod_update.log"
-        $still = @($currentRev | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
+        $still = @($wantRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
         if ($still) { $modsUncovered += "mods\$($ov[0]): $($still -join ', ')" }
         # One mod that does not fit the new scripts is left out, the others are in (said once per revision).
         $modsSkipped += @($out | Where-Object { "$_" -match '^MOD SKIPPED: ([^(]+)' } | ForEach-Object { "$_" -replace '^MOD SKIPPED: ([^(]+?) ?\(.*$', '$1' })
@@ -333,7 +348,7 @@ if ($wantNoWinter -and (Test-Path -LiteralPath "$T\mods\overlay-nowinter\dlc")) 
 # seconds on the loading screen, once per revision). Output: _mod_update_live.log.
 if ($envs.ARC_ASSET_OVERLAY) {
     $liveFlags = if ($envs.ARC_ASSET_OVERLAY -like "*overlay-nowinter") { "--store-settings --no-winter" } else { "--store-settings" }
-    if ($censusFlag) { $liveFlags += " --census-button" }
+    if ($censusFlag) { $liveFlags += " " + $censusFlag[0] }
     $liveFlags += " --current-only"
     $envs.ARC_OVERLAY_REFRESH_CMD = "$pyCommand -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
     $envs.ARC_OVERLAY_REFRESH_LOG = "$T\_mod_update_live.log"

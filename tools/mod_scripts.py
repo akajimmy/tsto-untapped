@@ -399,7 +399,11 @@ def mod_census_button(text):
     should appear in the top left corner ABOVE the idle citizen button. census is always available"). It wears the
     idle button's own base; its picture comes from the HUD's resource provider, which the port answers (camera.cpp
     HudImageHook), and the port handles the press (HudPressHook). Only with --census-button: a build without the
-    press handler would show a button that does nothing."""
+    press handler would show a button that does nothing.
+    --census-hall (2026-12-21, Nick: "confirm it only appears if city hall is built"; it did not): the idle button
+    keeps its own place, in a group of its own (IdleButtonMove) that the port moves one step down while the census
+    button shows, and the port shows the census button only while the Town Hall stands (mods\\hud.cpp). A build from
+    before that needs the first layout, where the scripts themselves put the idle button lower."""
     nl = "\r\n" if "\r\n" in text else "\n"
     assert "CensusButton" not in text, "mainhud.mnt already has the census button"
     start = text.index('\tStartGroup "IdleCharacterButton b"')
@@ -416,6 +420,8 @@ def mod_census_button(text):
 
     moved, n = re.subn(r"\{(\d+),(\d+),(\d+),(\d+)\}", lower, part)
     assert n >= 6, "mainhud.mnt: the idle button is laid out differently"
+    if CENSUS_BUTTON == 2:
+        moved = '\tStartGroup "IdleButtonMove c"' + nl + part + "\tEndGroup" + nl
     button = nl.join([
         '\tStartGroup "CensusButton b"',
         '\t\tStdLayer "set area", ' + rect,
@@ -647,7 +653,7 @@ def main():
     global NO_WINTER, ASSETS, STORE_TEST, CENSUS_BUTTON
     NO_WINTER = "--no-winter" in sys.argv
     # --census-button (2026-12-21): play.ps1 passes it when the build it starts has the button's press handler.
-    CENSUS_BUTTON = "--census-button" in sys.argv
+    CENSUS_BUTTON = 2 if "--census-hall" in sys.argv else 1 if "--census-button" in sys.argv else False
     STORE_TEST = "--store-test" in sys.argv
     if STORE_TEST and "testruns" not in os.path.abspath(args[0] if args else "").split(os.sep):
         print("--store-test only builds into a folder under testruns")
@@ -681,15 +687,22 @@ def main():
 
         missing = [s for s in scripts if older or not in_overlay(s)]
         if current_only and scripts:
-            current = newest_revision(scripts)
+            # The one downloaded last, and those the game has read (the port adds each name to the overlay's
+            # scripts_used.txt): the local server lists an older package than the newest one on disk.
+            current = [newest_revision(scripts)]
+            try:
+                used = open(os.path.join(out_root, "scripts_used.txt"), encoding="utf-8").read().lower().split()
+            except OSError:
+                used = []
+            current += [s for s in scripts if os.path.basename(s).lower() in used and s not in current]
             if older:
                 for s in scripts:
-                    if s != current and in_overlay(s):
+                    if s not in current and in_overlay(s):
                         print(f"taking out the older version's copy of {os.path.basename(s)}")
                         shutil.rmtree(os.path.join(out_root, os.path.relpath(s, ASSETS)))
-                missing = [current]
-            elif not in_overlay(current):
-                missing = [current]
+                missing = current
+            elif [s for s in current if not in_overlay(s)]:
+                missing = [s for s in current if not in_overlay(s)]
         for s in missing:
             print(f"modding {'' if older else 'new '}revision {os.path.basename(s)}")
             # Built in a temporary folder and moved in whole, so a failure never leaves half a package behind.
@@ -745,7 +758,7 @@ def newest_revision(scripts):
 def version_now():
     # The number, and what was asked for on top of it (play.ps1 builds the same text): an overlay made without the
     # census button is made again once a build that has it is started, and the other way round.
-    return str(MODS_VERSION) + ("+census" if CENSUS_BUTTON else "")
+    return str(MODS_VERSION) + {False: "", 1: "+census", 2: "+census2"}[CENSUS_BUTTON]
 
 
 def read_version(out_root):

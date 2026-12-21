@@ -194,6 +194,11 @@ constexpr Item kItems[] = {
      L"In one place, for giving out one job after another", kNow, false, -1, kIdleModes, 3, 0},
     {L"LISTS", true, kToggle, "JobListTop", "ARC_JOBLIST_TOP", L"Always Start at Top of Job Lists", nullptr, kNow,
      true, -1, nullptr, 0, 0},
+    // Nick, 2026-12-21: "put the whole thing under a switch in the f1 menu -- Census Quick Access Button".
+    // mods\hud.cpp shows the button while this is on and the Town Hall stands in the town.
+    {L"LISTS", false, kToggle, "CensusButton", "ARC_CENSUS_BUTTON", L"Census Quick Access Button",
+     L"Opens the Town Census from the top left corner. Shown once the Town Hall is built.", kNow, true, -1, nullptr,
+     0, 0},
     {L"DROPS", true, kToggle, "ConsolidateDrops", "ARC_CONSOLIDATE_DROPS", L"Consolidate Drops (one pile per reward)",
      nullptr, kNow, true, -1, nullptr, 0, 0},
     {L"DROPS", true, kToggle, "AutoCollectDrops", "ARC_AUTO_COLLECT_DROPS", L"Auto-Collect Drops (no wait)", nullptr,

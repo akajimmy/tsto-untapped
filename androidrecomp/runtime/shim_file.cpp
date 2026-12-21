@@ -364,6 +364,25 @@ const char* OverlayPath(const char* path, int use) {
     const bool exists = ::stat(candidate.c_str(), &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
     it = cache.emplace(path, exists ? candidate : std::string()).first;
     if (exists) fprintf(stderr, "[file] overlay: %s\n", candidate.c_str());
+    // The scripts package the game reads is written down in the overlay (scripts_used.txt, its folder's name): the
+    // launcher keeps that one modded besides the one downloaded last, which is not the same one when the server
+    // lists an older package (the local server does; tools\mod_scripts.py --current-only, 2026-12-21).
+    if (exists && package) {
+      const std::string note = std::string(overlay) + "/scripts_used.txt";
+      const size_t slash = scripts.find_last_of("/\\");
+      const std::string name = scripts.substr(slash == std::string::npos ? 0 : slash + 1);
+      bool noted = false;  // one line a package, each once
+      if (FILE* f = fopen(note.c_str(), "rb")) {
+        char line[128];
+        while (!noted && fgets(line, sizeof line, f)) noted = strncmp(line, name.c_str(), name.size()) == 0 && line[name.size()] <= ' ';
+        fclose(f);
+      }
+      if (!noted)
+        if (FILE* f = fopen(note.c_str(), "ab")) {
+          fprintf(f, "%s\n", name.c_str());
+          fclose(f);
+        }
+    }
   }
   return it->second.empty() ? path : it->second.c_str();
 }

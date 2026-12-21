@@ -660,6 +660,13 @@ def main():
         if a.startswith("--assets="):
             ASSETS = os.path.abspath(a.split("=", 1)[1])
     new_only = "--new-scripts-only" in sys.argv
+    # --current-only (2026-12-21, Nick's first start after the census button: 17 kept revisions were made again for
+    # each overlay, a minute and a half with nothing on screen): only the revision the game uses is done, the one
+    # downloaded last. Copies of the others made by an older version are taken out of the overlay, so the game finds
+    # them lacking and asks for them through its own refresh if it ever opens one (runtime\shim_file.cpp
+    # AddScriptsToOverlay). Asked again while the newest is in place, every lacking revision is done: that call can
+    # only come from the game wanting another one.
+    current_only = "--current-only" in sys.argv
     if len(args) != 1:
         print(__doc__)
         return 2
@@ -668,7 +675,21 @@ def main():
         scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
         menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
         older = read_version(out_root) != version_now()
-        missing = [s for s in scripts if older or not os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))]
+
+        def in_overlay(s):
+            return os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))
+
+        missing = [s for s in scripts if older or not in_overlay(s)]
+        if current_only and scripts:
+            current = newest_revision(scripts)
+            if older:
+                for s in scripts:
+                    if s != current and in_overlay(s):
+                        print(f"taking out the older version's copy of {os.path.basename(s)}")
+                        shutil.rmtree(os.path.join(out_root, os.path.relpath(s, ASSETS)))
+                missing = [current]
+            elif not in_overlay(current):
+                missing = [current]
         for s in missing:
             print(f"modding {'' if older else 'new '}revision {os.path.basename(s)}")
             # Built in a temporary folder and moved in whole, so a failure never leaves half a package behind.
@@ -698,6 +719,8 @@ def main():
     scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
     menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
     assert scripts and len(menu) == 1, (scripts, menu)
+    if current_only:
+        scripts = [newest_revision(scripts)]
     for s in scripts:
         print(f"modding {os.path.basename(s)}")
         r = mod_one(s, menu, out_root, store_settings)
@@ -708,6 +731,15 @@ def main():
         sand_as_dirt(out_root)
     write_version(out_root)
     return 0
+
+
+def newest_revision(scripts):
+    """The revision downloaded last, by its archive's time (the folder's own time also changes when it is listed
+    into); play.ps1 picks the same one."""
+    def when(s):
+        f = os.path.join(s, "1")
+        return os.path.getmtime(f if os.path.isfile(f) else s)
+    return max(scripts, key=when)
 
 
 def version_now():

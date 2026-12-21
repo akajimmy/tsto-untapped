@@ -177,6 +177,64 @@ if (-not $env:ARC_NO_PLAY_STATS -and ($env:ARC_PLAY_STATS -or (Test-Path -Litera
 # removes). If that fails, a message box says so before the game starts.
 $scriptRevs = @(Get-ChildItem -LiteralPath "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
     ForEach-Object Name)
+# Only the revision the game uses is kept modded, the one downloaded last (2026-12-21: Nick's install had kept 17, and
+# a change to the script mods made all of them again for each overlay, a minute and a half with nothing on screen).
+# The game asks for any other one itself (ARC_OVERLAY_REFRESH_CMD below). mod_scripts.py --current-only picks the
+# same revision, by its archive's time.
+$currentRev = @(Get-ChildItem -LiteralPath "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
+    Sort-Object { $f = Join-Path $_.FullName "1"; if (Test-Path -LiteralPath $f) { (Get-Item -LiteralPath $f).LastWriteTimeUtc } else { $_.LastWriteTimeUtc } } |
+    Select-Object -Last 1 | ForEach-Object Name)
+
+# A step that can take a while before the game's window is there (making an overlay) runs with a small window saying
+# so, shown once the step has lasted a second (2026-12-21, Nick: the wait looked like a start that had failed, and a
+# second start then failed on the first one's log file). Returns the step's output lines and exit code.
+function New-PrepareNotice([string]$Text) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "The Simpsons: Tapped Out: Untapped"
+    $form.FormBorderStyle = "FixedDialog"; $form.ControlBox = $false; $form.ShowInTaskbar = $true
+    $form.StartPosition = "CenterScreen"; $form.TopMost = $true
+    $form.ClientSize = New-Object System.Drawing.Size(440, 120)
+    $form.BackColor = [System.Drawing.Color]::FromArgb(28, 31, 38)
+    if (Test-Path -LiteralPath "$T\tsto.ico") { try { $form.Icon = New-Object System.Drawing.Icon("$T\tsto.ico") } catch {} }
+    $head = New-Object System.Windows.Forms.Label
+    $head.Text = "Preparing the game..."; $head.ForeColor = [System.Drawing.Color]::White
+    $head.Font = New-Object System.Drawing.Font("Segoe UI", 14); $head.AutoSize = $false
+    $head.SetBounds(24, 22, 392, 32)
+    $body = New-Object System.Windows.Forms.Label
+    $body.Text = $Text; $body.ForeColor = [System.Drawing.Color]::FromArgb(170, 176, 188)
+    $body.Font = New-Object System.Drawing.Font("Segoe UI", 9.5); $body.AutoSize = $false
+    $body.SetBounds(24, 58, 392, 44)
+    $form.Controls.Add($head); $form.Controls.Add($body)
+    return $form
+}
+function Invoke-Prepared([string]$File, [string[]]$Arguments, [string]$Text) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = (@($Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_ + '"' } else { $_ } }) -join " ")
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $form = $null
+    try {
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        while (-not $p.WaitForExit(50)) {
+            if (-not $form -and $clock.ElapsedMilliseconds -ge 1000) {
+                try { $form = New-PrepareNotice $Text; $form.Show() } catch { $form = $null }
+            }
+            if ($form) { [System.Windows.Forms.Application]::DoEvents() }
+        }
+        $p.WaitForExit()
+        $lines = @(($out.Result + "`n" + $err.Result) -split "`r?`n" | Where-Object { $_ -ne "" })
+        return [pscustomobject]@{ Lines = $lines; ExitCode = $p.ExitCode }
+    } catch {
+        return [pscustomobject]@{ Lines = @("could not run $File`: $_"); ExitCode = -1 }
+    } finally {
+        if ($form) { $form.Close(); $form.Dispose() }
+    }
+}
 # An overlay made by an older version of the script mods is made again, once (2026-12-17; MODS_VERSION in mod_scripts.py).
 $modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"), '(?m)^MODS_VERSION = (\d+)').Groups[1].Value
 # The census button (2026-12-21) goes into the game scripts only for a build that answers its press: a build without
@@ -194,10 +252,9 @@ if (-not $DryRun -and $wantNoWinter -and -not (Test-Path -LiteralPath "$T\mods\o
     $nwTmp = "$T\mods\overlay-nowinter-build"
     Write-Host "NoWinter: building the snow-free overlay (once, about 30 seconds)..."
     if (Test-Path -LiteralPath $nwTmp) { Remove-Item -Recurse -Force -LiteralPath $nwTmp }
-    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { $out = & $py -I "$T\tools\mod_scripts.py" $nwTmp --store-settings --no-winter @censusFlag "--assets=$work\assets" 2>&1; $nwOk = ($LASTEXITCODE -eq 0) }
-    catch { $out = "could not run Python: $_"; $nwOk = $false }
-    $ErrorActionPreference = $eap
+    $r = Invoke-Prepared $py (@("-I", "$T\tools\mod_scripts.py", $nwTmp, "--store-settings", "--no-winter") + $censusFlag +
+        @("--current-only", "--assets=$work\assets")) "Making the snow-free town. This happens once and takes about half a minute."
+    $out = $r.Lines; $nwOk = ($r.ExitCode -eq 0)
     $out | Out-File -Encoding utf8 -LiteralPath "$T\_nowinter_build.log"
     if ($nwOk -and (Test-Path -LiteralPath "$nwTmp\dlc")) {
         if (Test-Path -LiteralPath $nwDir) { Remove-Item -Recurse -Force -LiteralPath $nwDir }  # (only ever an overlay with no dlc folder)
@@ -215,21 +272,19 @@ if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
         if (-not (Test-Path -LiteralPath "$dir\dlc")) { continue }
-        $missing = @($scriptRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
+        $missing = @($currentRev | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
         $hasVersion = if (Test-Path -LiteralPath "$dir\mods_version.txt") { "$(Get-Content -LiteralPath "$dir\mods_version.txt" -TotalCount 1)".Trim() } else { "1" }
         $older = $scriptRevs -and $hasVersion -ne $modsVersion
         if (-not $missing -and -not $older) { continue }
-        if ($older) { Write-Host "mods\$($ov[0]) is from an older version: making its game scripts again (once, up to half a minute)..." }
+        if ($older) { Write-Host "mods\$($ov[0]) is from an older version: making its game scripts again (once, a few seconds)..." }
         else { Write-Host "new game scripts from the server ($($missing -join ', ')): adding them to mods\$($ov[0])..." }
         $flags = $ov[1] -split ' '
-        # Never stops the launch: Python's warnings on stderr would be errors under "Stop" in PowerShell 5.1, and a
-        # missing Python is reported by the box below like any other failure.
-        $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-        try { $out = & $py -I "$T\tools\mod_scripts.py" $dir @flags @censusFlag --new-scripts-only "--assets=$work\assets" 2>&1 }
-        catch { $out = "could not run Python: $_" }
-        $ErrorActionPreference = $eap
+        # Never stops the launch: a missing Python is reported by the box below like any other failure.
+        $r = Invoke-Prepared $py (@("-I", "$T\tools\mod_scripts.py", $dir) + $flags + $censusFlag +
+            @("--new-scripts-only", "--current-only", "--assets=$work\assets")) "Updating the game's scripts for this version. This happens once after an update."
+        $out = $r.Lines
         $out | Out-File -Encoding utf8 -LiteralPath "$T\_mod_update.log"
-        $still = @($scriptRevs | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
+        $still = @($currentRev | Where-Object { -not (Test-Path -LiteralPath "$dir\dlc\Main\$_") })
         if ($still) { $modsUncovered += "mods\$($ov[0]): $($still -join ', ')" }
         # One mod that does not fit the new scripts is left out, the others are in (said once per revision).
         $modsSkipped += @($out | Where-Object { "$_" -match '^MOD SKIPPED: ([^(]+)' } | ForEach-Object { "$_" -replace '^MOD SKIPPED: ([^(]+?) ?\(.*$', '$1' })
@@ -279,6 +334,7 @@ if ($wantNoWinter -and (Test-Path -LiteralPath "$T\mods\overlay-nowinter\dlc")) 
 if ($envs.ARC_ASSET_OVERLAY) {
     $liveFlags = if ($envs.ARC_ASSET_OVERLAY -like "*overlay-nowinter") { "--store-settings --no-winter" } else { "--store-settings" }
     if ($censusFlag) { $liveFlags += " --census-button" }
+    $liveFlags += " --current-only"
     $envs.ARC_OVERLAY_REFRESH_CMD = "$pyCommand -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
     $envs.ARC_OVERLAY_REFRESH_LOG = "$T\_mod_update_live.log"
 }

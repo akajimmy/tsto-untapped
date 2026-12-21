@@ -159,13 +159,16 @@ float HudMenuSize(int id) {
 void HudMenuLaidOut(int id, uint64_t menu) {
   const Sizes s = Now();
   if (id == kBarMenu) {
-    // The census button's picture is the game's Town Hall picture, larger than the button: made to fit the disc,
-    // and placed by eye (hidden runs, 2026-12-21): the picture stands on a ground tile, so its middle is not the file's.
+    // The census button's picture is the game's Town Hall picture, larger than the button (about 145 x 117 of
+    // mainhud.mnt's units): drawn at 0.42 of its size, 61 x 49 units in the disc. The group's place for that size was
+    // measured from the pixels in hidden runs (tools: the near-white pixels inside the frame), not worked out (with 51, 49 the picture's middle is within half a unit of the button's): with
+    // 47, 46 the picture's middle was 3 left of and 2 above the button's middle (59, 56). Another size needs another
+    // place (ARC_CENSUS_ICON_SCALE, ARC_CENSUS_ICON_X, ARC_CENSUS_ICON_Y).
     if (const uint64_t icon = HudElement(menu, "CensusIconGroup")) {
-      const float k = SettingFloat("ARC_CENSUS_ICON_SCALE", 0.5f);
-      const float cx = SettingFloat("ARC_CENSUS_ICON_X", 61.0f), cy = SettingFloat("ARC_CENSUS_ICON_Y", 80.0f);
+      const float k = SettingFloat("ARC_CENSUS_ICON_SCALE", 0.42f);
+      const float x = SettingFloat("ARC_CENSUS_ICON_X", 51.0f), y = SettingFloat("ARC_CENSUS_ICON_Y", 49.0f);
       Call(kSetScale, Regs{icon}.S(0, k).S(1, k));
-      Call(kSetPosition, Regs{icon}.S(0, std::round(cx * (1.0f - k))).S(1, std::round(cy * (1.0f - k))).S(2, 0.0f));
+      Call(kSetPosition, Regs{icon}.S(0, x).S(1, y).S(2, 0.0f));
     }
   }
   if (id == kBarMenu && s.round != s.bar) {

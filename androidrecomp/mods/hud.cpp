@@ -240,7 +240,14 @@ void HudMenuLaidOut(int id, uint64_t menu) {
       g_hall = CensusWanted();
       Call(kSetShown, Regs{census, g_hall ? 1u : 0u});
       if (const uint64_t icon = HudElement(menu, "CensusIconGroup")) Call(kSetShown, Regs{icon, g_hall ? 1u : 0u});
-      Call(kSetPosition, Regs{move}.S(0, 0.0f).S(1, g_hall ? kCensusStep : 0.0f).S(2, 0.0f));
+      // A group's place is in pixels and mainhud.mnt's numbers are units, 1.5 pixels each at 2560x1440 and at
+      // 1280x720 alike (measured; the manager's UI scale at +0x5a8 reads 1.0 and is not it). The button is 96 units
+      // high in the scripts, so its measured height gives the pixels a unit. 100 as pixels left the idle button
+      // 50 pixels too high, over the census button's lower end (Nick, 2026-12-21: "alignment is off").
+      const float unit = static_cast<float>(Measure(census, 0x40)) / 96.0f;
+      const float px = unit >= 0.25f && unit <= 8.0f ? unit : 1.5f;
+      Call(kSetPosition, Regs{move}.S(0, 0.0f).S(1, g_hall ? std::round(kCensusStep * px) : 0.0f).S(2, 0.0f));
+      Log("[hud] census button: %.3f pixels a unit, the idle button %.0f lower\n", px, g_hall ? std::round(kCensusStep * px) : 0.0f);
       Log("[hud] census button: %s\n", g_hall ? "shown (the Town Hall stands in the town)" :
              SettingOff("ARC_CENSUS_BUTTON") ? "hidden (switched off in F1)" : "hidden (no Town Hall in the town)");
     }

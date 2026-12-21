@@ -177,6 +177,13 @@ if (-not $env:ARC_NO_PLAY_STATS -and ($env:ARC_PLAY_STATS -or (Test-Path -Litera
 # removes). If that fails, a message box says so before the game starts.
 $scriptRevs = @(Get-ChildItem -LiteralPath "$work\assets\dlc\Main" -Directory -Filter "gamescripts-r*" -ErrorAction SilentlyContinue |
     ForEach-Object Name)
+# An overlay made by an older version of the script mods is made again, once (2026-12-17; MODS_VERSION in mod_scripts.py).
+$modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"), '(?m)^MODS_VERSION = (\d+)').Groups[1].Value
+# The census button (2026-12-21) goes into the game scripts only for a build that answers its press: a build without
+# the handler would show a button that does nothing. The overlay's version text says which it was made for.
+$censusFlag = @()
+& findstr.exe /m /c:"census button: opened" "$($envs.ARC_BUILD)\arc_boot.exe" > $null 2> $null
+if ($LASTEXITCODE -eq 0) { $censusFlag = @("--census-button"); $modsVersion += "+census" }
 # NoWinter = yes with no snow-free overlay yet (2026-12-11: an installed copy never had one, so the setting did
 # nothing there): it is built once, in full, from the game's content (the scripts and the winter art packs), about
 # 30 seconds. Not before the content is there: a new player's first session downloads it, and the next start builds
@@ -188,7 +195,7 @@ if (-not $DryRun -and $wantNoWinter -and -not (Test-Path -LiteralPath "$T\mods\o
     Write-Host "NoWinter: building the snow-free overlay (once, about 30 seconds)..."
     if (Test-Path -LiteralPath $nwTmp) { Remove-Item -Recurse -Force -LiteralPath $nwTmp }
     $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { $out = & $py -I "$T\tools\mod_scripts.py" $nwTmp --store-settings --no-winter "--assets=$work\assets" 2>&1; $nwOk = ($LASTEXITCODE -eq 0) }
+    try { $out = & $py -I "$T\tools\mod_scripts.py" $nwTmp --store-settings --no-winter @censusFlag "--assets=$work\assets" 2>&1; $nwOk = ($LASTEXITCODE -eq 0) }
     catch { $out = "could not run Python: $_"; $nwOk = $false }
     $ErrorActionPreference = $eap
     $out | Out-File -Encoding utf8 -LiteralPath "$T\_nowinter_build.log"
@@ -204,8 +211,6 @@ if (-not $DryRun -and $wantNoWinter -and -not (Test-Path -LiteralPath "$T\mods\o
 }
 $modsUncovered = @()
 $modsSkipped = @()
-# An overlay made by an older version of the script mods is made again, once (2026-12-17; MODS_VERSION in mod_scripts.py).
-$modsVersion = [regex]::Match([IO.File]::ReadAllText("$T\tools\mod_scripts.py"), '(?m)^MODS_VERSION = (\d+)').Groups[1].Value
 if (-not $DryRun) {
     foreach ($ov in @(@("overlay", "--store-settings"), @("overlay-nowinter", "--store-settings --no-winter"))) {
         $dir = "$T\mods\$($ov[0])"
@@ -220,7 +225,7 @@ if (-not $DryRun) {
         # Never stops the launch: Python's warnings on stderr would be errors under "Stop" in PowerShell 5.1, and a
         # missing Python is reported by the box below like any other failure.
         $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-        try { $out = & $py -I "$T\tools\mod_scripts.py" $dir @flags --new-scripts-only "--assets=$work\assets" 2>&1 }
+        try { $out = & $py -I "$T\tools\mod_scripts.py" $dir @flags @censusFlag --new-scripts-only "--assets=$work\assets" 2>&1 }
         catch { $out = "could not run Python: $_" }
         $ErrorActionPreference = $eap
         $out | Out-File -Encoding utf8 -LiteralPath "$T\_mod_update.log"
@@ -273,6 +278,7 @@ if ($wantNoWinter -and (Test-Path -LiteralPath "$T\mods\overlay-nowinter\dlc")) 
 # seconds on the loading screen, once per revision). Output: _mod_update_live.log.
 if ($envs.ARC_ASSET_OVERLAY) {
     $liveFlags = if ($envs.ARC_ASSET_OVERLAY -like "*overlay-nowinter") { "--store-settings --no-winter" } else { "--store-settings" }
+    if ($censusFlag) { $liveFlags += " --census-button" }
     $envs.ARC_OVERLAY_REFRESH_CMD = "$pyCommand -I `"$T\tools\mod_scripts.py`" `"$($envs.ARC_ASSET_OVERLAY)`" $liveFlags --new-scripts-only `"--assets=$work\assets`""
     $envs.ARC_OVERLAY_REFRESH_LOG = "$T\_mod_update_live.log"
 }

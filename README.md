@@ -26,6 +26,7 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Icons That Stay In Proportion to Zoom,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
 * **Enhanced Shopping Experience,** if you want it. Designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
 * **Enhanced Job List,** if you want it. Designed for a larger monitor and mouse controls: sorting, filtering, improved layout, option to open near the idle button.
+* **Census Button:** the Town Census one click away, above the idle citizens button in the top left corner.
 * **Other Enhanced Dialogs,** such as the Town Census and building dialogs.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
 * **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.

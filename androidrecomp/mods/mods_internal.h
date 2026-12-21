@@ -251,6 +251,7 @@ void InstallTown();
 void InstallJobList();
 void JobListFrame(uint64_t mgr, const FrameIn& in);
 void InstallHud();  // hud.cpp: the HUD's sizes
+bool OpenCensus();  // hud.cpp: the census button's press
 float HudMenuSize(int id);                      // a HUD menu's size setting, 1 for any other menu
 void HudMenuLaidOut(int id, uint64_t menu);     // right after the game laid it out
 void InstallTitle();  // title.cpp: straight into town, no tap to continue (ARC_SKIP_TITLE=0 turns it off)

@@ -68,6 +68,10 @@ void HudPressHook(Hooked& h) {
     const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
     if (s && Readable(s, 1)) name = reinterpret_cast<const char*>(s);
   }
+  if (name && strcmp(name, "CensusButton") == 0) {  // tools\mod_scripts.py --census-button; hud.cpp
+    detail::OpenCensus();
+    return;
+  }
   float want = -1;
   if (name) {
     if (strcmp(name, "ZoomMinButton") == 0) want = detail::ZoomMin();
@@ -96,14 +100,25 @@ void HudImageHook(Hooked& h) {
   const uint32_t id = static_cast<uint32_t>(h.X(1));
   h.Original();
   if (h.X(0)) return;
-  static int64_t bar_id = -1;
+  static int64_t bar_id = -1, census_id = -1;
   static const char kBar[] = "MOD_ZoomBar.rgb";
+  static const char kCensus[] = "cityhall_menu.rgb";  // the game's own picture, the one its census window shows
+  if (census_id == static_cast<int64_t>(id)) {
+    h.SetX(0, Addr(kCensus));
+    return;
+  }
   bool ours = bar_id == static_cast<int64_t>(id);
-  if (!ours && bar_id < 0 && id) {
+  if (!ours && (bar_id < 0 || census_id < 0) && id) {
     static uint64_t idbox;
     idbox = id;
     const uint64_t s = Call(0x13d38f0, {Addr(&idbox)}).x0;
     const char* name = (s && Readable(s, 1)) ? reinterpret_cast<const char*>(s) : nullptr;
+    if (name && strcmp(name, "CensusButtonIcon") == 0) {
+      census_id = id;
+      Log("[ui] census button picture: layer id %u -> %s\n", id, kCensus);
+      h.SetX(0, Addr(kCensus));
+      return;
+    }
     if (name && strcmp(name, "ZoomBarImage") == 0) {
       bar_id = id;
       ours = true;

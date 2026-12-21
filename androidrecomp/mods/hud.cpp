@@ -32,6 +32,9 @@ constexpr uint64_t kMenuWidth = 0x94, kMenuHeight = 0x98, kMenuRoot = 0x10;
 constexpr uint64_t kSetPosition = 0x13fb7f0;  // (element; x, y, z)
 constexpr uint64_t kSetScale = 0x13fb5b4;     // (element; x, y)
 constexpr uint64_t kTaskListSize = 0xc22718;  // the task list's size method: counts the rows that fit, once
+constexpr float kCensusStep = 100.0f;         // mod_scripts.py CENSUS_STEP: how far the idle button is moved down
+constexpr uint64_t kCensusState = 0x19f7168;  // GameState_Census's vtable (its entry 0x8e012c needs no building)
+constexpr uint64_t kStateMachine = 0x123dbe4, kSetNextState = 0x708d78;  // as the game's own buttons switch state
 
 struct Sizes {
   float bar, round, bottom, tasks;
@@ -82,7 +85,10 @@ void TaskListSizeHook(Hooked& h) {
   const uint64_t menu = h.X(0);
   const Sizes s = Now();
   const uint64_t bar = Call(0x1293234, Regs{Ptr(At(0x1ae0128)), kBarMenu, 0}).x0;
-  if (Ref<int32_t>(menu + 0x110) != 0 || !bar || !Ptr(bar + kMenuRoot) || (s.bar == s.tasks && s.round == s.tasks)) {
+  // The census button (tools\mod_scripts.py --census-button) stands above the idle button, which is that much lower.
+  const float census = bar && Ptr(bar + kMenuRoot) && HudElement(bar, "CensusButton") ? kCensusStep : 0.0f;
+  if (Ref<int32_t>(menu + 0x110) != 0 || !bar || !Ptr(bar + kMenuRoot) ||
+      (s.bar == s.tasks && s.round == s.tasks && census == 0.0f)) {
     h.Original();
     return;
   }
@@ -93,11 +99,22 @@ void TaskListSizeHook(Hooked& h) {
   };
   const float parts = height(0x1abec50) + height(0x1abec58), idle = height(0x1abec60);
   const float was = Ref<float>(menu + kMenuHeight);
-  Ref<float>(menu + kMenuHeight) = was + parts * (1.0f - s.bar / s.tasks) + idle * (1.0f - s.round / s.tasks);
+  Ref<float>(menu + kMenuHeight) =
+      was + parts * (1.0f - s.bar / s.tasks) + idle * (1.0f - s.round / s.tasks) - census * s.round / s.tasks;
   h.Original();
   Ref<float>(menu + kMenuHeight) = was;
-  Log("[hud] task list: %d rows (list %.0f%%, bar %.0f%%, round %.0f%%)\n", Ref<int32_t>(menu + 0x110), s.tasks * 100.0f,
-      s.bar * 100.0f, s.round * 100.0f);
+  Log("[hud] task list: %d rows (list %.0f%%, bar %.0f%%, round %.0f%%%s)\n", Ref<int32_t>(menu + 0x110), s.tasks * 100.0f,
+      s.bar * 100.0f, s.round * 100.0f, census > 0.0f ? ", census button above the idle button" : "");
+}
+
+// A state of the game's state machine by its vtable. The machine keeps its states in a map from a number given out at
+// run time to the state (root at +0x58; a node's children at +0 and +8, its state at +0x28), so it is walked.
+uint64_t FindState(uint64_t node, uint64_t vtable, int depth) {
+  if (!node || depth > 48 || !Readable(node, 0x30)) return 0;
+  const uint64_t state = Ptr(node + 0x28);
+  if (state && Readable(state, 8) && Ptr(state) == vtable) return state;
+  if (const uint64_t left = FindState(Ptr(node), vtable, depth + 1)) return left;
+  return FindState(Ptr(node + 8), vtable, depth + 1);
 }
 
 }  // namespace
@@ -112,6 +129,22 @@ bool HudSizesChanged() {
 
 namespace detail {
 
+// The census button (Nick, 2026-12-21: a button above the idle citizens button, always there). The Town Hall's own
+// way in is a state switch with nothing filled in, so the same switch is made here.
+bool OpenCensus() {
+  const uint64_t machine = Call(kStateMachine, Regs{}).x0;
+  if (!machine || !Readable(machine, 0x80)) return false;
+  const uint64_t state = FindState(Ptr(machine + 0x58), At(kCensusState), 0);
+  const int waiting = Ref<int32_t>(machine + 0x7c);
+  if (!state || waiting > 0 || Ptr(machine + 0x28) == state) {
+    Log("[hud] census button: not opened (%s)\n", !state ? "no census state" : waiting > 0 ? "a change of state is waiting" : "already open");
+    return false;
+  }
+  Call(kSetNextState, Regs{machine, state, 0, 0});
+  Log("[hud] census button: opened the Town Census\n");
+  return true;
+}
+
 float HudMenuSize(int id) {
   const Sizes s = Now();
   switch (id) {
@@ -125,6 +158,16 @@ float HudMenuSize(int id) {
 
 void HudMenuLaidOut(int id, uint64_t menu) {
   const Sizes s = Now();
+  if (id == kBarMenu) {
+    // The census button's picture is the game's Town Hall picture, larger than the button: made to fit the disc,
+    // and placed by eye (hidden runs, 2026-12-21): the picture stands on a ground tile, so its middle is not the file's.
+    if (const uint64_t icon = HudElement(menu, "CensusIconGroup")) {
+      const float k = SettingFloat("ARC_CENSUS_ICON_SCALE", 0.5f);
+      const float cx = SettingFloat("ARC_CENSUS_ICON_X", 61.0f), cy = SettingFloat("ARC_CENSUS_ICON_Y", 80.0f);
+      Call(kSetScale, Regs{icon}.S(0, k).S(1, k));
+      Call(kSetPosition, Regs{icon}.S(0, std::round(cx * (1.0f - k))).S(1, std::round(cy * (1.0f - k))).S(2, 0.0f));
+    }
+  }
   if (id == kBarMenu && s.round != s.bar) {
     SizeGroup(menu, "IdleCharacterGroup", s.round / s.bar, 0.0f);
     SizeGroup(menu, "ZoomBarGroup", s.round / s.bar, Ref<float>(menu + kMenuWidth));

@@ -41,6 +41,7 @@ Mods:
 import glob
 import io
 import os
+import re
 import shutil
 import struct
 import sys
@@ -54,6 +55,7 @@ ROOT = os.path.dirname(HERE)
 ASSETS = os.path.join(ROOT, "work", "assets")
 ART = os.path.join(ROOT, "mods", "art")
 NO_WINTER = False
+CENSUS_BUTTON = False
 # Raised when the script mods themselves change, so an overlay built by an older version is built again once (play.ps1
 # compares it with the number in the overlay's mods_version.txt). 2 (2026-12-17): the HUD groups for the sizes.
 MODS_VERSION = 2
@@ -389,6 +391,42 @@ def mod_mainhud(text):
     return text[:end] + block + text[end:]
 
 
+CENSUS_STEP = 100  # how far the idle button moves down (mods\hud.cpp kCensusStep)
+
+
+def mod_census_button(text):
+    """A census button where the idle citizens button was, and that button one step lower (Nick, 2026-12-21: "it
+    should appear in the top left corner ABOVE the idle citizen button. census is always available"). It wears the
+    idle button's own base; its picture comes from the HUD's resource provider, which the port answers (camera.cpp
+    HudImageHook), and the port handles the press (HudPressHook). Only with --census-button: a build without the
+    press handler would show a button that does nothing."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    assert "CensusButton" not in text, "mainhud.mnt already has the census button"
+    start = text.index('\tStartGroup "IdleCharacterButton b"')
+    last = text.index('"ICO_NIC_Idle_WOquest g ', start)
+    end = text.index(nl, last) + len(nl)
+    part = text[start:end]
+    m = re.search(r'"set area", \{(\d+),(\d+),(\d+),(\d+)\}', part)
+    assert m, "mainhud.mnt: the idle button has no area"
+    rect = "{%s,%s,%s,%s}" % m.groups()
+
+    def lower(mm):
+        x0, y0, x1, y1 = (int(v) for v in mm.groups())
+        return "{%d,%d,%d,%d}" % (x0, y0 + CENSUS_STEP, x1, y1 + CENSUS_STEP)
+
+    moved, n = re.subn(r"\{(\d+),(\d+),(\d+),(\d+)\}", lower, part)
+    assert n >= 6, "mainhud.mnt: the idle button is laid out differently"
+    button = nl.join([
+        '\tStartGroup "CensusButton b"',
+        '\t\tStdLayer "set area", ' + rect,
+        '\t\tStdLayer "CensusButtonBase g BSE_GENR_IdleCharacter", ' + rect,
+        "\tEndGroup",
+        '\tStartGroup "CensusIconGroup c"',  # a group of its own: the port makes the picture fit the disc (hud.cpp)
+        '\tStdLayer "CensusButtonIcon g align c c", ' + rect,
+        "\tEndGroup", ""])
+    return text[:start] + button + moved + text[end:]
+
+
 def mod_idle_group(text):
     """The idle citizens button and its small pictures in a group of their own (IdleCharacterGroup), so the port can
     size them apart from the level bar (mods\\hud.cpp). Nothing looks different at full size."""
@@ -606,8 +644,10 @@ def main():
         return write_pictures()
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     store_settings = "--store-settings" in sys.argv
-    global NO_WINTER, ASSETS, STORE_TEST
+    global NO_WINTER, ASSETS, STORE_TEST, CENSUS_BUTTON
     NO_WINTER = "--no-winter" in sys.argv
+    # --census-button (2026-12-21): play.ps1 passes it when the build it starts has the button's press handler.
+    CENSUS_BUTTON = "--census-button" in sys.argv
     STORE_TEST = "--store-test" in sys.argv
     if STORE_TEST and "testruns" not in os.path.abspath(args[0] if args else "").split(os.sep):
         print("--store-test only builds into a folder under testruns")
@@ -627,7 +667,7 @@ def main():
     if new_only:
         scripts = sorted(glob.glob(os.path.join(ASSETS, "dlc", "Main", "gamescripts-r*")))
         menu = glob.glob(os.path.join(ASSETS, "dlc", "3_0_30", "menu-ipad3-*"))
-        older = read_version(out_root) != MODS_VERSION
+        older = read_version(out_root) != version_now()
         missing = [s for s in scripts if older or not os.path.isdir(os.path.join(out_root, os.path.relpath(s, ASSETS)))]
         for s in missing:
             print(f"modding {'' if older else 'new '}revision {os.path.basename(s)}")
@@ -670,17 +710,23 @@ def main():
     return 0
 
 
+def version_now():
+    # The number, and what was asked for on top of it (play.ps1 builds the same text): an overlay made without the
+    # census button is made again once a build that has it is started, and the other way round.
+    return str(MODS_VERSION) + ("+census" if CENSUS_BUTTON else "")
+
+
 def read_version(out_root):
     try:
         with open(os.path.join(out_root, "mods_version.txt"), encoding="ascii") as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return 1  # built before there was a number
+            return f.read().strip() or "1"
+    except OSError:
+        return "1"  # built before there was a number
 
 
 def write_version(out_root):
     with open(os.path.join(out_root, "mods_version.txt"), "w", encoding="ascii") as f:
-        f.write(f"{MODS_VERSION}\n")
+        f.write(f"{version_now()}\n")
 
 
 def mod_one(script_dir, menu, out_root, store_settings):
@@ -711,6 +757,8 @@ def mod_one(script_dir, menu, out_root, store_settings):
 
     step("zoom bar", ("mainhud.mnt", mod_mainhud, "latin-1"))
     step("idle button group", ("mainhud.mnt", mod_idle_group, "latin-1"))
+    if CENSUS_BUTTON:
+        step("census button", ("mainhud.mnt", mod_census_button, "latin-1"))
     if NO_WINTER:
         step("no winter: the ground", ("settings_config.xml", no_winter_look, "utf-8"))
         step("no winter: the snow flag", ("dates.xml", no_winter_flag, "utf-8"))

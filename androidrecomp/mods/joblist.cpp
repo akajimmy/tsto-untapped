@@ -1190,9 +1190,12 @@ void HideBacks(uint64_t e, float sx, uint32_t* back, int depth = 0) {
 // Every row builder of the menu: its method (component + 10), (menu, handler, instance). The game builds its row
 // first, so what its provider does to the parts of it still has them; that row is kept out of sight beside the new one.
 // ARC_JOB_LIST_LOG=1: a row the game keeps, part by part (its words, what its provider shows, its elements).
+const uint64_t* g_log_table;  // (the menu's elements of the row kind being listed, to name each part of the tree)
 void LogRowParts(uint64_t e, int depth) {
   if (!e || depth > 8 || !Readable(e, 0xe8)) return;
-  Log("[menu19]   %*s+%#llx id %#x drawn %d at %.0f,%.0f scale %.2f size %dx%d\n", depth * 2, "",
+  int at = -1;
+  for (int n = 0; g_log_table && n < 0x40 && at < 0; ++n) at = g_log_table[n] == e ? n : at;
+  Log("[menu19]   %*selement %x +%#llx id %#x drawn %d at %.0f,%.0f scale %.2f size %dx%d\n", depth * 2, "", at,
       static_cast<unsigned long long>(Ref<uint64_t>(e) - At(0)), Ref<uint32_t>(e + 0x90), Ref<uint8_t>(e + 0xd1), Ref<float>(e + 0x14),
       Ref<float>(e + 0x24), Ref<float>(e + 0x08), Width(e), Height(e));
   if (Ref<uint64_t>(e) - At(0) != kVtContainer) return;
@@ -1203,7 +1206,7 @@ void LogRowParts(uint64_t e, int depth) {
 }
 void LogKeptRow(uint64_t row, int component, int instance) {
   std::string shown;
-  for (int e = 0; e <= 0x31; ++e) {
+  for (int e = 0; e <= 0x3f; ++e) {
     char b[8];
     if (Part(e, component, instance)) snprintf(b, sizeof b, " %x", e), shown += b;
     const std::string w = Say(e, component, instance);
@@ -1225,7 +1228,15 @@ void GeneralRowHook(Hooked& h, int component) {
   const Kind* const k = KindOf(component);
   if (!k) {  // the game's own row stays; its dark back goes, the frame's shows (and its round corners)
     g_p.own_rows = true;
-    if (g_log) LogKeptRow(old, component, instance);
+    // A row kind the list does not draw yet is listed once a run, switch or no switch: its words, the parts that
+    // are on and its tree, which is what writing it needs. Event rows cannot be opened in a hidden run.
+    static bool listed[0x40];
+    if (g_log || (component >= 0 && component < 0x40 && !listed[component])) {
+      if (component >= 0 && component < 0x40) listed[component] = true;
+      g_log_table = reinterpret_cast<const uint64_t*>(Ref<uint64_t>(menu + kMenuHeader + 8 * component));
+      LogKeptRow(old, component, instance);
+      g_log_table = nullptr;
+    }
     uint32_t back = 0;
     HideBacks(old, 1.0f, &back);
     return;

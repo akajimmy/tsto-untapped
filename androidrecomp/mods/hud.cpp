@@ -34,7 +34,7 @@ constexpr uint64_t kMenuWidth = 0x94, kMenuHeight = 0x98, kMenuRoot = 0x10;
 constexpr uint64_t kSetPosition = 0x13fb7f0;  // (element; x, y, z)
 constexpr uint64_t kSetScale = 0x13fb5b4;     // (element; x, y)
 constexpr uint64_t kTaskListSize = 0xc22718;  // the task list's size method: counts the rows that fit, once
-constexpr float kCensusStep = 100.0f;         // mod_scripts.py CENSUS_STEP: how far the idle button is moved down
+constexpr float kCensusStep = 100.0f;         // mod_scripts.py CENSUS_STEP: how far the idle button is moved (to the right)
 constexpr uint64_t kCensusState = 0x19f7168;  // GameState_Census's vtable (its entry 0x8e012c needs no building)
 constexpr uint64_t kStateMachine = 0x123dbe4, kSetNextState = 0x708d78;  // as the game's own buttons switch state
 constexpr uint64_t kSetShown = 0x13fb900;     // (element, shown)
@@ -138,9 +138,10 @@ void TaskListSizeHook(Hooked& h) {
   const uint64_t menu = h.X(0);
   const Sizes s = Now();
   const uint64_t bar = Call(0x1293234, Regs{Ptr(At(0x1ae0128)), kBarMenu, 0}).x0;
-  // The census button (tools\mod_scripts.py --census-button) stands above the idle button, which is that much lower.
+  // The older layout (tools\mod_scripts.py --census-button): the census button stands above the idle button, which
+  // is that much lower. In the newer one (--census-hall) the idle button goes to the right and the list keeps its room.
   const float census =
-      bar && Ptr(bar + kMenuRoot) && HudElement(bar, "CensusButton") && (g_hall || !g_census_moves) ? kCensusStep : 0.0f;
+      bar && Ptr(bar + kMenuRoot) && HudElement(bar, "CensusButton") && !g_census_moves ? kCensusStep : 0.0f;
   if (Ref<int32_t>(menu + 0x110) != 0 || !bar || !Ptr(bar + kMenuRoot) ||
       (s.bar == s.tasks && s.round == s.tasks && census == 0.0f)) {
     h.Original();
@@ -309,8 +310,10 @@ void HudMenuLaidOut(int id, uint64_t menu) {
       // 50 pixels too high, over the census button's lower end (Nick, 2026-12-21: "alignment is off").
       const float unit = static_cast<float>(Measure(census, 0x40)) / 96.0f;
       const float px = unit >= 0.25f && unit <= 8.0f ? unit : 1.5f;
-      Call(kSetPosition, Regs{move}.S(0, 0.0f).S(1, g_hall ? std::round(kCensusStep * px) : 0.0f).S(2, 0.0f));
-      Log("[hud] census button: %.3f pixels a unit, the idle button %.0f lower\n", px, g_hall ? std::round(kCensusStep * px) : 0.0f);
+      // To the right of the census button, not under it (Nick, 2026-12-22: "the idle citizen button should move to
+      // the right, not down").
+      Call(kSetPosition, Regs{move}.S(0, g_hall ? std::round(kCensusStep * px) : 0.0f).S(1, 0.0f).S(2, 0.0f));
+      Log("[hud] census button: %.3f pixels a unit, the idle button %.0f to the right\n", px, g_hall ? std::round(kCensusStep * px) : 0.0f);
       Log("[hud] census button: %s\n", g_hall ? "shown (the Town Hall stands in the town)" :
              SettingOff("ARC_CENSUS_BUTTON") ? "hidden (switched off in F1)" : "hidden (no Town Hall in the town)");
     }

@@ -525,8 +525,11 @@ bool TownShowing(uint64_t mgr) {
     // And (2026-12-01 late, Nick: no wheel zoom in move mode or in the friend town; menus from his log): move mode
     // (GameState_Rearrange) shows 5 eMenu_Decoration, 123 eMenu_TipText and, with a building picked up, 6
     // eMenu_ReorganizeOptions; a friend's town (FriendState) shows 4 eMenu_FriendHUD.
+    // And (2026-12-22, Nick: while placing a building the wheel pans; menus from his logs): placing a building that
+    // is paid for on the spot (GameState_PlaceBuilding) shows 6 and 135, eMenu_BuildingPlacementCurrencyMenu, the
+    // strip with what it costs. In 3 of his 7 placements it was up; without it the wheel already zoomed.
     const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 || id == 19 ||
-                            id == 7 || id == 4 || id == 5 || id == 6 || id == 123;
+                            id == 7 || id == 4 || id == 5 || id == 6 || id == 123 || id == 135;
     (hud_family ? hud : other) = true;
     if (!hud_family) other_id = id;
   }

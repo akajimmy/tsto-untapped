@@ -515,6 +515,7 @@ void InstallTown() {
 // HUD-family menus -- otherwise scroll, which menus with lists need.
 bool TownShowing(uint64_t mgr) {
   bool hud = false, other = false;
+  int other_id = -1;
   for (int id = 0; id < kMenuCount && !other; ++id) {
     const uint64_t menu = Menu(mgr, id);
     if (!menu || !Ref<uint8_t>(menu + 0xa5)) continue;
@@ -527,6 +528,15 @@ bool TownShowing(uint64_t mgr) {
     const bool hud_family = id == 2 || id == 3 || id == 24 || id == 25 || id == 71 || id == 75 || id == 19 ||
                             id == 7 || id == 4 || id == 5 || id == 6 || id == 123;
     (hud_family ? hud : other) = true;
+    if (!hud_family) other_id = id;
+  }
+  // What keeps the wheel from zooming, said when it changes (tests and play logs).
+  static int last_other = -2;
+  const int now_other = hud ? other_id : -1;
+  if (now_other != last_other) {
+    last_other = now_other;
+    static int said = 0;
+    if (now_other >= 0 && said++ < 200) Log("[wheel] the town HUD is up with menu %d over it: the wheel scrolls\n", now_other);
   }
   return hud && !other;
 }

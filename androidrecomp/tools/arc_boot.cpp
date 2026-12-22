@@ -3751,13 +3751,23 @@ int main(int argc, char** argv) {
       // none: only the HUD, or a screen that is a way of playing in the town or takes a tap anywhere itself. The numbers
       // are the game's own list of screens (eMenu_ names at 0x1a42040), not an event's.
       static long menu_since[0x9b] = {};  // the frame each screen began to show, 0 while it does not
+      // A screen that stays up while the game goes to another state belongs to what that state shows (Nick, 2026-12-22:
+      // "sometimes clicking tabs in that window just closes it": the event hub's frame 99 stays through a change of
+      // page, so from the second page on it was older than the page and its tabs counted as outside the dialog).
+      static long menu_group[0x9b] = {};  // as menu_since, and begun again at each change of state
       auto note_menus = [&] {
+        static char was[64] = "";
+        char now[64] = "";
+        arc::ShimCurrentStage(now, sizeof now);
+        const bool changed = strcmp(was, now) != 0;
+        if (changed) memcpy(was, now, sizeof was);
         const uint64_t mgr = ui_rd8(ctx.image_base + 0x1ae0128);
         for (int id = 0; mgr && id <= 0x9a; ++id) {
           const uint64_t menu = ui_rd8(mgr + 0x80 + id * 8);
           const bool shows = menu && ui_rdb(menu + 0xa5) == 1;
-          if (!shows) menu_since[id] = 0;
-          else if (!menu_since[id]) menu_since[id] = frames + 1;
+          if (!shows) menu_since[id] = menu_group[id] = 0;
+          else if (!menu_since[id]) menu_since[id] = menu_group[id] = frames + 1;
+          else if (changed) menu_group[id] = frames + 1;
         }
       };
       struct DialogBox { int menu = -1; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; bool menus[0x9b] = {}; };
@@ -3792,7 +3802,7 @@ int main(int argc, char** argv) {
         }
         long last = 0;
         for (int id = 0; id <= 0x9a; ++id)
-          if (menu_since[id] && !not_dialog(id)) last = std::max(last, menu_since[id]);
+          if (menu_group[id] && !not_dialog(id)) last = std::max(last, menu_group[id]);
         if (!last) return false;
         const uint64_t B = ctx.image_base, mgr = ui_rd8(B + 0x1ae0128);
         const float W = static_cast<float>(window.width()), H = static_cast<float>(window.height());
@@ -3856,7 +3866,7 @@ int main(int argc, char** argv) {
         for (int pass = 0; pass < 2 && out->x1 < out->x0; ++pass) {
           panels = pass == 0;
           for (int id = 0; id <= 0x9a; ++id) {
-            if (!menu_since[id] || not_dialog(id) || menu_since[id] < last - kTogether) continue;
+            if (!menu_group[id] || not_dialog(id) || menu_group[id] < last - kTogether) continue;
             const uint64_t menu = ui_rd8(mgr + 0x80 + id * 8);
             if (verbose) fprintf(stderr, "[dialog]  screen %d, showing since frame %ld%s\n", id, menu_since[id], pass ? ", no panels" : "");
             out->menu = id;

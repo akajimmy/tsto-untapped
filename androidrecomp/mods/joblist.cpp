@@ -668,7 +668,7 @@ struct Kind {
   int tip = 0;                  // a line of its own ("Earns extra Metal, Plastic, and Glass!")
 };
 constexpr uint64_t kVtButton = 0x1a518b0, kVtGraphic = 0x1a51a80, kVtRect = 0x1a51b78, kVtContainer = 0x1a51c48;
-constexpr int kSlot = 0x29;
+constexpr int kSlot = 0x29, kPaidJob = 0x2c;
 uint64_t g_game_row = 0;  // the game's row of the row being made: some of its parts stay (kSlot)
 constexpr Kind kKinds[] = {
     // component, face, name, sub, time, act, id, lock, buy, price, icon, buy id, more, rewards, colour, group
@@ -681,6 +681,9 @@ constexpr Kind kKinds[] = {
     // A place for one more worker (kSlot): what it takes to open, or what must come first. Its button says what its press
     // does (0x26: Unlock, or Get Now when something is missing); part 0x1f is on while it is locked.
     {kSlot, 3, 4, 0, 0, 0x26, 0xaaa3, 0x1f, -1, 0, 0, 0, -1, {}, kBlue, 5},
+    // A job that takes things to start (kPaidJob): its time, what it gives, and under that what it costs. Its button
+    // (0x9 Start, press 0xaa30 + row) is all that takes the press.
+    {kPaidJob, 3, 4, 0, 0x2e, 9, 0xaa30, -1, -1, 0, 0, 0, -1, {{0x1d, 0x1e}, {0x1f, 0x20}}, kBlue, 0},
 };
 // Not rows: the header, the costume strip, the words under the header, and the money above the window.
 constexpr int kAround[] = {0, 0x0a, 0x19, 0x1a, 0x28, 0x2d, 0x2e};
@@ -906,7 +909,8 @@ uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle,
 // of the game's words has its place at its lower left corner.
 void SlotParts(uint64_t parent, GeneralRow& r, bool locked, float x, float end, uint32_t grey) {
   const uint64_t old = g_game_row;
-  const int c = kSlot, i = r.instance;
+  const int c = r.kind->component, i = r.instance;
+  const bool slot = c == kSlot;  // (else a job with a cost: the word for its costs is 0x2c)
   if (!old) return;
   uint64_t* const table = reinterpret_cast<uint64_t*>(Ref<uint64_t>(g_p.menu + kMenuHeader + 8 * c));
   const auto each = [](uint64_t e, const auto& f) {
@@ -915,8 +919,24 @@ void SlotParts(uint64_t parent, GeneralRow& r, bool locked, float x, float end, 
     if (!kids || !Read(kids, &b) || !Read(kids + 8, &n) || !b || n < b || n - b > 8 * 500) return;
     for (; b < n; b += 8) f(Ref<uint64_t>(b));
   };
-  const uint64_t keep = table ? table[locked ? 6 : 9] : 0;
+  // (a job's costs: element 0x34 in the layout seen, 0x21 in the builder's other one)
+  uint64_t keep = table ? table[!slot ? 0x34 : locked ? 6 : 9] : 0;
+  if (!slot && table) {
+    bool there = false;
+    each(old, [&](uint64_t e) { there = there || e == keep; });
+    if (!there) keep = table[0x21];
+  }
   bool found = false;
+  if (g_log && table) {
+    std::string d;
+    each(old, [&](uint64_t e) {
+      int at = -1;
+      for (int n = 0; n < 0x40 && at < 0; ++n) at = table[n] == e ? n : at;
+      char b[16];
+      snprintf(b, sizeof b, " %x", at), d += b;
+    });
+    Log("[joblist] kept row type %#x: its parts by element:%s\n", c, d.c_str());
+  }
   each(old, [&](uint64_t e) { e == keep ? void(found = true) : Hide(e); });
   if (locked) {
     // The picture goes with an amount (money); a requirement by name has none, and the game leaves its place empty.
@@ -927,9 +947,9 @@ void SlotParts(uint64_t parent, GeneralRow& r, bool locked, float x, float end, 
     Text(parent, what, false, 11.5f, grey, x, P(21), std::max(P(16), end - x));
     return;
   }
-  x += Text(parent, Say(5, c, i), false, 11.5f, grey, x, P(37), end - x).w + P(6);
+  x += Text(parent, Say(slot ? 5 : 0x2c, c, i), false, 11.5f, grey, x, P(37), end - x).w + P(6);
   if (!found) {
-    Text(parent, Say(0xb, c, i), false, 11.5f, grey, x, P(37), std::max(P(16), end - x));
+    if (slot) Text(parent, Say(0xb, c, i), false, 11.5f, grey, x, P(37), std::max(P(16), end - x));
     return;
   }
   float tx = 0, ty = 0, tw = 0, th = 0;
@@ -941,7 +961,7 @@ void SlotParts(uint64_t parent, GeneralRow& r, bool locked, float x, float end, 
   const float s = std::min(P(10.0f) / th, std::max(0.2f, (end - x) / (tw + 8.0f)));
   SetScale(keep, s, s);
   SetPosition(keep, std::round(x - s * (tx - 8.0f)), std::round(P(44.5f) - s * (ty - th * 0.5f)));
-  if (g_log) Log("[joblist] a slot's costs: the game's line %.0f,%.0f %.0fx%.0f at scale %.2f\n", tx, ty, tw, th, s);
+  if (g_log) Log(slot ? "[joblist] a slot's costs: the game's line %.0f,%.0f %.0fx%.0f at scale %.2f\n" : "[joblist] a job's costs: the game's line %.0f,%.0f %.0fx%.0f at scale %.2f\n", tx, ty, tw, th, s);
 }
 
 void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
@@ -967,6 +987,14 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
     const float edge = StoreTab(parent, false, RowHeight()) - P(8);
     side = right - edge + Text(parent, Say(k.time, c, i), true, 16, held ? kWhite : kRed, edge, P(10), 0, true).w;
   } else if (waits) {
+  } else if (c == kPaidJob) {  // as a slot: the button alone, and the job's time beside it
+    const uint64_t plain = Container(0), under = Container(0);
+    const float left = std::floor(std::min(Tab(plain, act, kBlue, w, h), Tab(under, act, kBlueHeld, w, h)));
+    const uint64_t e = Touch(parent, k.id + i, left, 0, w - left, h, plain, under);
+    SetPosition(plain, -left, 0), SetPosition(under, -left, 0);
+    r.touch.push_back(Row{e, 0, left, w - left, h});
+    const float edge = left - P(8);
+    side = right - edge + Text(parent, Say(k.time, c, i), true, 16, kWhite, edge, std::round(h * 0.5f - P(9)), 0, true).w;
   } else if (c == kSlot) {  // only the button takes the press: it spends things
     // Two presses (the provider's handler 0x87a35c): 0xaaa3 + row asks for donuts for what is missing, 0x529f + row
     // opens the slot with what the player has. ARC_TEST_SLOT_UNLOCK=1: the second in any case, for a test.
@@ -1089,6 +1117,7 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   if (!sub.empty()) x += Text(parent, sub, false, 11.5f, grey, x, P(21), most).w + P(10);
   if (!r.tip.empty()) Text(parent, r.tip, false, 11.5f, held ? kWhite : kQuest, start, P(37), right - start);
   if (c == kSlot) SlotParts(parent, r, locked, locked ? x - P(6) : start, start + most, grey);
+  if (c == kPaidJob) SlotParts(parent, r, false, start, start + most, grey);
   for (int n = 0; n < 3 && !locked; ++n) {
     const int pic = k.rewards[n][0], amount = k.rewards[n][1];
     if (!amount || (n > 0 && k.more_part >= 0 && !Part(k.more_part, c, i))) continue;
@@ -1211,8 +1240,8 @@ void GeneralRowHook(Hooked& h, int component) {
   // What a paid worker brings extra is a line of its own.
   r.tip = k->tip ? Say(k->tip, component, instance) : std::string();
   if (!r.tip.empty()) r.h += P(16);
-  const bool slot = component == kSlot;
-  if (slot && !Part(k->lock_part, component, instance)) r.h += P(16);  // (its costs are a line of their own)
+  const bool slot = component == kSlot || component == kPaidJob;  // (rows that keep part of the game's row)
+  if (component == kPaidJob || (component == kSlot && !Part(k->lock_part, component, instance))) r.h += P(16);  // (its costs are a line of their own)
   g_game_row = slot ? old : 0;
   r.who = WhoIs(component, instance);
   r.left = SecondsLeft(r.who.job);
@@ -1270,6 +1299,7 @@ void HideRows(uint64_t menu) {
     cut[n] = open, can += open, g_p.cannot += all - open;
   }
   for (const int c : {0x0d, 0x15, 0x21}) g_p.cannot += Count(menu, c);
+  can += Count(menu, kPaidJob);
   g_p.can_hide = g_p.cannot && can;
   if (!g_p.can_hide || !HideCannot()) return;
   for (const int c : {0x0d, 0x15, 0x21}) Ref<int32_t>(menu + kMenuCounts + 8 * c) = 0;
@@ -1347,7 +1377,7 @@ std::string GeneralCount() {
     workers += r.kind->face != 0;
     const int c = r.kind->component;
     if (c == 0x15) ++people, idle += r.who.in_town && !r.who.job;
-    if ((c == 6 || c == 7) && !r.touch.empty() && !r.who.full) ++ready;
+    if ((c == 6 || c == 7 || c == kPaidJob) && !r.touch.empty() && !r.who.full) ++ready;
     if (c == 0x1d) ++working;
   }
   if (Census()) return std::to_string(people) + (people == 1 ? " person, " : " people, ") + std::to_string(idle) + " idle";

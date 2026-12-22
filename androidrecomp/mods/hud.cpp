@@ -177,9 +177,51 @@ namespace {
 bool CensusWanted() { return !SettingOff("ARC_CENSUS_BUTTON") && TownHallStands(); }
 }  // namespace
 
+namespace {
+// A bottom button the game has taken out of its row (2026-12-22, Nick with every size at 70: "the trophy icon is
+// overlaying the friendship level box"). On the friends map the game moves the first of menu 24's buttons, the
+// friend points trophy, to the right edge of the map's Friendship Level box (menu 0, 488 pixels wide at 2560): the
+// button's group gets x = 488 - the row's x (-2488 in a row at 2976; hidden run friend-map-sizes). The menu's root
+// is shrunk by the buttons' size, so at 70 that came out at 342 pixels, over the box, which keeps its size. A
+// group standing left of its row is put where the game meant it on screen: x = meant / size - the row's x. Looked
+// at every frame while the size is not 100, since the game places it after the layout; what was written is
+// remembered so that it is done once per move.
+void PlaceMovedButtons(float size) {
+  static std::unordered_map<uint64_t, float> written;
+  if (size == 1.0f) return;
+  const uint64_t menu = Call(0x1293234, Regs{Ptr(At(0x1ae0128)), kBottomMenu, 0}).x0;
+  uint64_t root = 0, list = 0, b = 0, e = 0;
+  if (!menu || !Ref<uint8_t>(menu + 0xa5) || !Read(menu + kMenuRoot, &root) || !root || !Readable(root, 0xe8)) return;
+  if (!Read(root + 0xe0, &list) || !list || !Read(list, &b) || !Read(list + 8, &e) || !b || e < b || e - b > 8 * 64) return;
+  for (uint64_t p = b; p < e; p += 8) {
+    uint64_t row = 0, rl = 0, rb = 0, re = 0;
+    if (!Read(p, &row) || !row || !Readable(row, 0xe8) || Ref<uint32_t>(row + 0xb0) != 0x2) continue;
+    if (!Read(row + 0xe0, &rl) || !rl || !Read(rl, &rb) || !Read(rl + 8, &re) || !rb || re < rb || re - rb > 8 * 64) continue;
+    const float row_x = Ref<float>(row + 0x14);
+    for (uint64_t q = rb; q < re; q += 8) {
+      uint64_t g = 0;
+      if (!Read(q, &g) || !g || !Readable(g, 0xe8) || Ref<uint32_t>(g + 0xb0) != 0x2) continue;
+      const float x = Ref<float>(g + 0x14);
+      const auto it = written.find(g);
+      if (it != written.end() && it->second == x) continue;  // as this left it
+      if (x >= 0.0f || row_x + x < 0.0f) {                   // in its row
+        if (it != written.end()) written.erase(it);
+        continue;
+      }
+      const float meant = row_x + x, to = std::round(meant / size - row_x);
+      Call(kSetPosition, Regs{g}.S(0, to).S(1, Ref<float>(g + 0x24)).S(2, Ref<float>(g + 0x34)));
+      written[g] = Ref<float>(g + 0x14);
+      static int said = 0;
+      if (said++ < 8) Log("[hud] a bottom button out of its row: meant at %.0f pixels, the buttons at %.0f%%: moved from %.0f to %.0f\n", meant, size * 100.0f, x, to);
+    }
+  }
+}
+}  // namespace
+
 bool HudSizesChanged() {
   static Sizes last = Now();
   const Sizes now = Now();
+  PlaceMovedButtons(now.bottom);
   // The Town Hall built, stored or put back: the HUD is laid out again, which shows or hides the census button
   // and counts the task list's rows again. Looked at twice a second.
   static int frame = 0;
@@ -226,8 +268,29 @@ float HudMenuSize(int id) {
   }
 }
 
+// ARC_HUD_TREE=MENU (tests): the menu's parts down to three levels as it leaves the layout, each with its place.
+void TreeOut(uint64_t node, int depth) {
+  uint64_t vt = 0;
+  if (depth > 6 || !Read(node, &vt) || vt < Base() + 0x1900000 || vt > Base() + 0x1b10000 || !Readable(node, 0xe8)) return;
+  Log("[hud-tree] %*s%#llx vt +%#llx id %#x flags %#x drawn %d at %.0f,%.0f scale %.2f size %dx%d\n", depth * 2, "",
+      static_cast<unsigned long long>(node), static_cast<unsigned long long>(vt - Base()), Ref<uint32_t>(node + 0x90),
+      Ref<uint32_t>(node + 0xb0), Ref<uint8_t>(node + 0xd1), Ref<float>(node + 0x14), Ref<float>(node + 0x24),
+      Ref<float>(node + 0x8), Ref<int32_t>(node + 0xb8), Ref<int32_t>(node + 0xbc));
+  uint64_t list = 0, b = 0, e = 0;
+  if (!Read(node + 0xe0, &list) || !list || !Read(list, &b) || !Read(list + 8, &e)) return;
+  if (!b || e < b || (e - b) % 8 || e - b > 8 * 200) return;
+  for (uint64_t q = b; q < e; q += 8) {
+    uint64_t child = 0;
+    if (Read(q, &child)) TreeOut(child, depth + 1);
+  }
+}
+
 void HudMenuLaidOut(int id, uint64_t menu) {
   const Sizes s = Now();
+  if (const int tree = static_cast<int>(SettingFloat("ARC_HUD_TREE", -1.0f)); tree == id || tree == 999) {
+    Log("[hud-tree] menu %d %#llx, manager scale %.3f\n", id, static_cast<unsigned long long>(menu), Ref<float>(Ptr(At(0x1ae0128)) + 0x5a8));
+    TreeOut(Ptr(menu + kMenuRoot), 0);
+  }
   if (id == kBarMenu) {
     // The census button's picture is the game's Town Hall picture, larger than the button (about 145 x 117 of
     // mainhud.mnt's units): drawn at 0.42 of its size, 61 x 49 units in the disc. The group's place for that size was

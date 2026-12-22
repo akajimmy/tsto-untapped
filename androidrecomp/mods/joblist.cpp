@@ -668,7 +668,7 @@ struct Kind {
   int tip = 0;                  // a line of its own ("Earns extra Metal, Plastic, and Glass!")
 };
 constexpr uint64_t kVtButton = 0x1a518b0, kVtGraphic = 0x1a51a80, kVtRect = 0x1a51b78, kVtContainer = 0x1a51c48;
-constexpr int kSlot = 0x29, kPaidJob = 0x2c;
+constexpr int kSlot = 0x29, kPaidJob = 0x2c, kLevel = 0x17;
 uint64_t g_game_row = 0;  // the game's row of the row being made: some of its parts stay (kSlot)
 constexpr Kind kKinds[] = {
     // component, face, name, sub, time, act, id, lock, buy, price, icon, buy id, more, rewards, colour, group
@@ -681,6 +681,10 @@ constexpr Kind kKinds[] = {
     // A place for one more worker (kSlot): what it takes to open, or what must come first. Its button says what its press
     // does (0x26: Unlock, or Get Now when something is missing); part 0x1f is on while it is locked.
     {kSlot, 3, 4, 0, 0, 0x26, 0xaaa3, 0x1f, -1, 0, 0, 0, -1, {}, kBlue, 5},
+    // A building's next level to buy (kLevel): its picture, the level it has, the next one, and a line for each thing
+    // that one gives (0x26, 0x29). Its button carries the price (0x36) and the picture of what is paid (0x39), or words
+    // (0x37) where there is no price; the press is 0xa8ed + row. It is the window's first row, as in the game.
+    {kLevel, 0x3a, 0x2c, 0x25, 0, 0, 0xa8ed, -1, -1, 0, 0, 0, -1, {}, kBlue, -1},
     // A job that takes things to start (kPaidJob): its time, what it gives, and under that what it costs. Its button
     // (0x9 Start, press 0xaa30 + row) is all that takes the press.
     {kPaidJob, 3, 4, 0, 0x2e, 9, 0xaa30, -1, -1, 0, 0, 0, -1, {{0x1d, 0x1e}, {0x1f, 0x20}}, kBlue, 0},
@@ -889,7 +893,7 @@ float Tab(uint64_t parent, const std::string& words, uint32_t colour, float edge
     if (t.e && e - b > 1) std::swap(e[-1], e[-2]);
   }
   float icon_w = 0.0f;
-  if (icon) NamedIcon(parent, icon, edge - P(8), y + h * 0.5f, P(17), &icon_w);
+  if (icon && *icon) NamedIcon(parent, icon, edge - P(8), y + h * 0.5f, P(17), &icon_w);  // ("": room for one only)
   return left - tip_w;
 }
 uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle, float h, float* w) {
@@ -987,6 +991,20 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
     const float edge = StoreTab(parent, false, RowHeight()) - P(8);
     side = right - edge + Text(parent, Say(k.time, c, i), true, 16, held ? kWhite : kRed, edge, P(10), 0, true).w;
   } else if (waits) {
+  } else if (c == kLevel) {  // the button alone: the price and what it is paid in, or the game's words
+    const std::string price = Say(0x36, c, i), words = price.empty() ? Say(0x37, c, i) : price;
+    if (!words.empty()) {
+      const char* const room = price.empty() ? nullptr : "";
+      const uint64_t plain = Container(0), under = Container(0);
+      const float left = std::floor(std::min(Tab(plain, words, kBlue, w, h, room), Tab(under, words, kBlueHeld, w, h, room)));
+      if (room)
+        for (const uint64_t box : {plain, under}) Picture(box, 0x39, i, w - P(8) - P(17), h * 0.5f, P(17), c);
+      const uint64_t e = Touch(parent, k.id + i, left, 0, w - left, h, plain, under);
+      SetPosition(plain, -left, 0), SetPosition(under, -left, 0);
+      r.touch.push_back(Row{e, 0, left, w - left, h});
+      side = right - left;
+    }
+    if (g_log) Log("[joblist] a level row: price '%s', button '%s'\n", price.c_str(), words.c_str());
   } else if (c == kPaidJob) {  // as a slot: the button alone, and the job's time beside it
     const uint64_t plain = Container(0), under = Container(0);
     const float left = std::floor(std::min(Tab(plain, act, kBlue, w, h), Tab(under, act, kBlueHeld, w, h)));
@@ -1092,6 +1110,7 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   }
   if (!person && !r.who.name.empty()) sub = r.who.name;
   if (c == kSlot) sub = Say(locked ? 5 : 0x15, c, i);  // "Requires:", or what it adds
+  if (c == kLevel && sub.empty() && side == 0.0f) sub = Say(6, c, i);  // (nothing left to buy: the game's words for that)
   if (waits) {
     name = r.who.work, sub = "Needs " + (r.who.name.empty() ? Say(k.name, c, i) : r.who.name);
     if (name.empty()) std::swap(name, sub);
@@ -1118,6 +1137,15 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   if (!r.tip.empty()) Text(parent, r.tip, false, 11.5f, held ? kWhite : kQuest, start, P(37), right - start);
   if (c == kSlot) SlotParts(parent, r, locked, locked ? x - P(6) : start, start + most, grey);
   if (c == kPaidJob) SlotParts(parent, r, false, start, start + most, grey);
+  if (c == kLevel) {
+    float y = P(37);
+    for (const int e : {0x26, 0x29}) {
+      const std::string line = Say(e, c, i);
+      if (line.empty()) continue;
+      Text(parent, line, false, 11.5f, grey, start, y, right - start);
+      y += P(16);
+    }
+  }
   for (int n = 0; n < 3 && !locked; ++n) {
     const int pic = k.rewards[n][0], amount = k.rewards[n][1];
     if (!amount || (n > 0 && k.more_part >= 0 && !Part(k.more_part, c, i))) continue;
@@ -1253,12 +1281,15 @@ void GeneralRowHook(Hooked& h, int component) {
   if (!r.tip.empty()) r.h += P(16);
   const bool slot = component == kSlot || component == kPaidJob;  // (rows that keep part of the game's row)
   if (component == kPaidJob || (component == kSlot && !Part(k->lock_part, component, instance))) r.h += P(16);  // (its costs are a line of their own)
+  const bool level = component == kLevel;
+  if (level)
+    for (const int e : {0x26, 0x29}) r.h += Say(e, component, instance).empty() ? 0.0f : P(16);
   g_game_row = slot ? old : 0;
   r.who = WhoIs(component, instance);
   r.left = SecondsLeft(r.who.job);
   const bool locked = k->lock_part == -2 || (k->lock_part >= 0 && Part(k->lock_part, component, instance));
   Clock clock;
-  if (component == 0x1d || slot) {
+  if (component == 0x1d || slot || level) {
     GeneralContents(top, r, false, &clock);  // (its button is all there is to press)
   } else if (locked || !k->id || (component == 0x15 && !Census())) {
     GeneralContents(top, r, false, nullptr);

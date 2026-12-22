@@ -261,6 +261,7 @@ void InstallTap();    // tap.cpp: a click on a building's own ground goes to it 
 void InstallDrawSort();  // drawsort_src.cpp: placing the objects in the draw order (ARC_SRC_SORT)
 
 bool TownShowing(uint64_t mgr);                                         // town.cpp
+bool FriendMapShowing(uint64_t mgr);                                    // town.cpp: the friends map alone on screen
 void ListAreas(uint64_t mgr, std::vector<std::array<int, 4>>* areas);   // town.cpp
 bool KwikWaitFrame();                                                   // store.cpp
 bool StoreFrame(uint64_t mgr, const FrameIn& in, FrameOut* out);        // store.cpp

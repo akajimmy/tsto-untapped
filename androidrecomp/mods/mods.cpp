@@ -93,6 +93,7 @@ bool Frame(const FrameIn& in, FrameOut* out) {
   const bool town = menus && detail::TownShowing(menus);
   const uint64_t mgr = wheel_modes ? menus : 0;
   out->town = wheel_modes && town;
+  out->friend_map = wheel_modes && menus && detail::FriendMapShowing(menus);
   detail::JobListFrame(town ? menus : 0, in);
   detail::ListAreas(out->town ? mgr : 0, &out->scroll_areas);
   if (!detail::KwikWaitFrame()) return false;

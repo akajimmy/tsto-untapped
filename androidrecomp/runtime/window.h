@@ -45,6 +45,9 @@ class Window {
   // Wheel mode (local, 2026-11-30): true = a notch is a two-finger pinch (zoom), for the town view; false = a
   // notch is a vertical drag (scroll), for menus with lists. The host sets it each frame from the open menus.
   void SetWheelZoom(bool zoom) { wheel_zoom_ = zoom; }
+  // The friends map (local, 2026-12-22, Nick: "mouse wheel scrolls left and right on this screen"): its towns stand
+  // in a row, so a notch there is a drag across the window, not down it. Read when a drag starts.
+  void SetWheelSideways(bool sideways) { wheel_sideways_ = sideways; }
   // Where the town zoom stands (local, 2026-11-30): -1 at its zoom-out limit, +1 at its zoom-in limit, 0
   // between. Wheel notches towards a limit the zoom is already at are dropped, and a pinch in progress stops
   // there: past the limit the game would take the two fingers' moves as a pan.
@@ -202,6 +205,8 @@ class Window {
   int wheel_pending_ = 0;  // signed pixels still to drag
   int wheel_x_ = 0, wheel_y_ = 0;
   bool wheel_active_ = false;  // a synthetic finger is currently down
+  bool wheel_sideways_ = false;  // the host's wish for the next drag (SetWheelSideways)
+  bool wheel_across_ = false;    // the drag in progress moves across the window
 
   // A wheel notch in the town, turned into a pinch (local, 2026-11-30). The game zooms with two fingers, and
   // its touch queue keeps a finger index (App::PointerPressed 0x13c9a70 queues {kind, x, y, id}), so two

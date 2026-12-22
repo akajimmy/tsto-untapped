@@ -531,6 +531,21 @@ bool TownShowing(uint64_t mgr) {
   return hud && !other;
 }
 
+// The friends map alone on screen (2026-12-22, Nick: the wheel should scroll it left and right): menu 0,
+// eMenu_FriendMap, with nothing but its own company showing (24 the bottom buttons, 75 the friend points box; menus
+// from his log of that day). Any other menu over it (the Friends list, a popup) keeps the wheel a scroll down a list.
+bool FriendMapShowing(uint64_t mgr) {
+  const uint64_t map = Menu(mgr, 0);
+  if (!map || !Ref<uint8_t>(map + 0xa5)) return false;
+  for (int id = 1; id < kMenuCount; ++id) {
+    const uint64_t menu = Menu(mgr, id);
+    if (menu && Ref<uint8_t>(menu + 0xa5) && id != 24 && id != 75) return false;
+  }
+  static bool said = false;
+  if (!said) said = true, Log("[wheel] the friends map is on screen: the wheel drags across\n");
+  return true;
+}
+
 // Lists inside the town's own panels (2026-12-02, Nick: the wheel must scroll the task list and a character's list
 // of jobs). The task sidebar (menu 3, CustomHUDSidebar) and a selected character's or building's panel (menu 19,
 // eMenu_Status) count as town for the zoom; over them the wheel scrolls (the window's drag, as in every other list).

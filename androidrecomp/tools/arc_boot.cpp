@@ -3197,6 +3197,7 @@ int main(int argc, char** argv) {
         mods::FrameOut out;
         if (alive && !mods::Frame(in, &out)) alive = false;
         window.SetWheelZoom(out.town);
+        window.SetWheelSideways(out.friend_map);
         window.SetWheelScrollAreas(out.scroll_areas);
         window.SetWheelStore(out.store_open);
         window.SetZoomLimit(out.zoom_limit);

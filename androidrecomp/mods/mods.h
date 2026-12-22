@@ -34,6 +34,7 @@ struct FrameIn {
 struct FrameOut {
   bool town = false;        // the town is what is on screen: the wheel zooms
   bool store_open = false;  // the store is open: the wheel scrolls its cards
+  bool friend_map = false;  // the friends map is what is on screen: the wheel drags across, not down
   int zoom_limit = 0;       // -1 the zoom is at its zoom-out limit, 1 at its zoom-in limit, 0 neither
   std::vector<std::array<int, 4>> scroll_areas;  // x0, y0, x1, y1: lists inside the town where the wheel scrolls
 };

@@ -714,6 +714,7 @@ bool Window::PumpEvents() {
   if (!down_) {
     if (wheel_pending_ != 0 && !wheel_active_) {
       wheel_active_ = true;
+      wheel_across_ = wheel_sideways_;
       pointers_.push_back({Pointer::Down, wheel_x_, wheel_y_, wheel_x_,
                            wheel_y_});
       last_x_ = wheel_x_;
@@ -722,10 +723,10 @@ bool Window::PumpEvents() {
       int step = wheel_pending_;
       if (step > kWheelStep) step = kWheelStep;
       if (step < -kWheelStep) step = -kWheelStep;
-      const int from_y = wheel_y_;
-      wheel_y_ += step;
+      const int from_x = wheel_x_, from_y = wheel_y_;
+      (wheel_across_ ? wheel_x_ : wheel_y_) += step;
       wheel_pending_ -= step;
-      pointers_.push_back({Pointer::Move, wheel_x_, wheel_y_, wheel_x_,
+      pointers_.push_back({Pointer::Move, wheel_x_, wheel_y_, from_x,
                            from_y});
       last_x_ = wheel_x_;
       last_y_ = wheel_y_;

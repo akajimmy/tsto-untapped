@@ -667,6 +667,9 @@ struct Kind {
   int group;                    // where the row goes in its window
   int tip = 0;                  // a line of its own ("Earns extra Metal, Plastic, and Glass!")
 };
+constexpr uint64_t kVtButton = 0x1a518b0, kVtGraphic = 0x1a51a80, kVtRect = 0x1a51b78, kVtContainer = 0x1a51c48;
+constexpr int kSlot = 0x29;
+uint64_t g_game_row = 0;  // the game's row of the row being made: some of its parts stay (kSlot)
 constexpr Kind kKinds[] = {
     // component, face, name, sub, time, act, id, lock, buy, price, icon, buy id, more, rewards, colour, group
     {0x06, 0x29, 0x2a, 0, 0x2e, 8, 0x662c, 6, 7, 0x13, 0x19, 0x5e5a, 9, {{0x24, 0x23}, {0x25, 0x26}, {0x27, 0x28}}, kBlue, 0},
@@ -675,6 +678,9 @@ constexpr Kind kKinds[] = {
     {0x15, 0x0e, 0x0f, 0x0d, 0, 7, 0x9bf2, -1, -1, 0, 0, 0, -1, {}, kBlue, 2},
     {0x1d, 0x1a, 0x1b, 0, 0x19, 0x0c, 0x2b1f, -1, -1, 0, 0, 0, -1, {}, kBlue, 1},
     {0x21, 0x2a, 0x2b, 0, 0x30, 9, 0xaaa3, 6, 7, 0x14, 0x1a, 0x13a8, 0x19, {{0x25, 0x24}, {0x26, 0x27}, {0x28, 0x29}}, kPink, 4, 0x2d},
+    // A place for one more worker (kSlot): what it takes to open, or what must come first. Its button says what its press
+    // does (0x26: Unlock, or Get Now when something is missing); part 0x1f is on while it is locked.
+    {kSlot, 3, 4, 0, 0, 0x26, 0xaaa3, 0x1f, -1, 0, 0, 0, -1, {}, kBlue, 5},
 };
 // Not rows: the header, the costume strip, the words under the header, and the money above the window.
 constexpr int kAround[] = {0, 0x0a, 0x19, 0x1a, 0x28, 0x2d, 0x2e};
@@ -894,6 +900,50 @@ uint64_t NamedIcon(uint64_t parent, const char* name, float right, float middle,
   return e;
 }
 
+// A slot's row (kSlot): the game's own row stays in place under the new one with everything in it hidden but what the
+// new row has no other way to: the picture of what a locked one requires (element 6), and the costs of an open one
+// (element 9: one line of amounts with a picture over each gap in it, 0xb), which is moved and sized as a whole. A line
+// of the game's words has its place at its lower left corner.
+void SlotParts(uint64_t parent, GeneralRow& r, bool locked, float x, float end, uint32_t grey) {
+  const uint64_t old = g_game_row;
+  const int c = kSlot, i = r.instance;
+  if (!old) return;
+  uint64_t* const table = reinterpret_cast<uint64_t*>(Ref<uint64_t>(g_p.menu + kMenuHeader + 8 * c));
+  const auto each = [](uint64_t e, const auto& f) {
+    const uint64_t kids = e && Readable(e, 0xe8) && Ref<uint64_t>(e) - At(0) == kVtContainer ? Ref<uint64_t>(e + 0xe0) : 0;
+    uint64_t b = 0, n = 0;
+    if (!kids || !Read(kids, &b) || !Read(kids + 8, &n) || !b || n < b || n - b > 8 * 500) return;
+    for (; b < n; b += 8) f(Ref<uint64_t>(b));
+  };
+  const uint64_t keep = table ? table[locked ? 6 : 9] : 0;
+  bool found = false;
+  each(old, [&](uint64_t e) { e == keep ? void(found = true) : Hide(e); });
+  if (locked) {
+    // The picture goes with an amount (money); a requirement by name has none, and the game leaves its place empty.
+    const std::string what = Say(7, c, i);
+    const bool amount = !what.empty() && what[0] >= '0' && what[0] <= '9';
+    if (found && amount) x += PlaceChild(keep, x, P(28), P(13)) + P(4);
+    else if (found) Hide(keep);
+    Text(parent, what, false, 11.5f, grey, x, P(21), std::max(P(16), end - x));
+    return;
+  }
+  x += Text(parent, Say(5, c, i), false, 11.5f, grey, x, P(37), end - x).w + P(6);
+  if (!found) {
+    Text(parent, Say(0xb, c, i), false, 11.5f, grey, x, P(37), std::max(P(16), end - x));
+    return;
+  }
+  float tx = 0, ty = 0, tw = 0, th = 0;
+  each(keep, [&](uint64_t e) {
+    if (Ref<uint64_t>(e) - At(0) == kVtGraphic || Width(e) <= 0 || Height(e) <= 0 || tw > 0) return;
+    tx = Ref<float>(e + 0x14), ty = Ref<float>(e + 0x24), tw = static_cast<float>(Width(e)), th = static_cast<float>(Height(e));
+  });
+  if (tw <= 0) return;
+  const float s = std::min(P(10.0f) / th, std::max(0.2f, (end - x) / (tw + 8.0f)));
+  SetScale(keep, s, s);
+  SetPosition(keep, std::round(x - s * (tx - 8.0f)), std::round(P(44.5f) - s * (ty - th * 0.5f)));
+  if (g_log) Log("[joblist] a slot's costs: the game's line %.0f,%.0f %.0fx%.0f at scale %.2f\n", tx, ty, tw, th, s);
+}
+
 void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   const Kind& k = *r.kind;
   const int c = k.component, i = r.instance;
@@ -917,6 +967,14 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
     const float edge = StoreTab(parent, false, RowHeight()) - P(8);
     side = right - edge + Text(parent, Say(k.time, c, i), true, 16, held ? kWhite : kRed, edge, P(10), 0, true).w;
   } else if (waits) {
+  } else if (c == kSlot) {  // only the button takes the press: it spends things
+    const bool donuts = act == GameWords("UI_GetNow", "Get Now");
+    const uint64_t plain = Container(0), under = Container(0);
+    const float left = std::floor(std::min(Tab(plain, act, donuts ? kPink : kBlue, w, h), Tab(under, act, donuts ? kPinkHeld : kBlueHeld, w, h)));
+    const uint64_t e = Touch(parent, k.id + i, left, 0, w - left, h, plain, under);
+    SetPosition(plain, -left, 0), SetPosition(under, -left, 0);
+    r.touch.push_back(Row{e, 0, left, w - left, h});
+    side = right - left;
   } else if (working) {  // a press finishes it now for donuts, so the row says so (Nick, 2026-12-16: "more obvious")
     // ... and while that runs the same press takes it back (Nick: "useful when misclicking").
     // ... and a job that is over has nothing left to speed up (Nick, 2026-12-16: "should change to go to").
@@ -1001,6 +1059,7 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
     sub = a.empty() ? sub : sub.empty() ? a : a + " " + sub;
   }
   if (!person && !r.who.name.empty()) sub = r.who.name;
+  if (c == kSlot) sub = Say(locked ? 5 : 0x15, c, i);  // "Requires:", or what it adds
   if (waits) {
     name = r.who.work, sub = "Needs " + (r.who.name.empty() ? Say(k.name, c, i) : r.who.name);
     if (name.empty()) std::swap(name, sub);
@@ -1025,6 +1084,7 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
   Text(parent, name, true, 14, held ? kWhite : store ? kRed : waits ? kLockedName : white, x, second ? P(4) : P(10.5f), most);
   if (!sub.empty()) x += Text(parent, sub, false, 11.5f, grey, x, P(21), most).w + P(10);
   if (!r.tip.empty()) Text(parent, r.tip, false, 11.5f, held ? kWhite : kQuest, start, P(37), right - start);
+  if (c == kSlot) SlotParts(parent, r, locked, locked ? x - P(6) : start, start + most, grey);
   for (int n = 0; n < 3 && !locked; ++n) {
     const int pic = k.rewards[n][0], amount = k.rewards[n][1];
     if (!amount || (n > 0 && k.more_part >= 0 && !Part(k.more_part, c, i))) continue;
@@ -1054,7 +1114,6 @@ void SetWidth(uint64_t menu) {
 // ---- where the game drew something ---------------------------------------------------------------------------------------
 
 // The box of everything drawn in an element, against its own place: x0, y0, x1, y1 (x1 < x0: nothing).
-constexpr uint64_t kVtButton = 0x1a518b0, kVtGraphic = 0x1a51a80, kVtRect = 0x1a51b78, kVtContainer = 0x1a51c48;
 void DrawnBox(uint64_t e, float px, float py, float sx, float sy, std::array<float, 4>& box, int depth = 0) {
   if (!e || depth > 12 || !Readable(e, 0xe8)) return;
   const uint64_t vt = Ref<uint64_t>(e) - At(0);
@@ -1097,6 +1156,30 @@ void HideBacks(uint64_t e, float sx, uint32_t* back, int depth = 0) {
 
 // Every row builder of the menu: its method (component + 10), (menu, handler, instance). The game builds its row
 // first, so what its provider does to the parts of it still has them; that row is kept out of sight beside the new one.
+// ARC_JOB_LIST_LOG=1: a row the game keeps, part by part (its words, what its provider shows, its elements).
+void LogRowParts(uint64_t e, int depth) {
+  if (!e || depth > 8 || !Readable(e, 0xe8)) return;
+  Log("[menu19]   %*s+%#llx id %#x drawn %d at %.0f,%.0f scale %.2f size %dx%d\n", depth * 2, "",
+      static_cast<unsigned long long>(Ref<uint64_t>(e) - At(0)), Ref<uint32_t>(e + 0x90), Ref<uint8_t>(e + 0xd1), Ref<float>(e + 0x14),
+      Ref<float>(e + 0x24), Ref<float>(e + 0x08), Width(e), Height(e));
+  if (Ref<uint64_t>(e) - At(0) != kVtContainer) return;
+  const uint64_t kids = Ref<uint64_t>(e + 0xe0);
+  uint64_t b = 0, n = 0;
+  if (!kids || !Read(kids, &b) || !Read(kids + 8, &n) || !b || n < b || n - b > 8 * 500) return;
+  for (; b < n; b += 8) LogRowParts(Ref<uint64_t>(b), depth + 1);
+}
+void LogKeptRow(uint64_t row, int component, int instance) {
+  std::string shown;
+  for (int e = 0; e <= 0x31; ++e) {
+    char b[8];
+    if (Part(e, component, instance)) snprintf(b, sizeof b, " %x", e), shown += b;
+    const std::string w = Say(e, component, instance);
+    if (!w.empty() && w != "*ERROR") Log("[menu19] row type %#x number %d words %#x: %s\n", component, instance, e, w.c_str());
+  }
+  Log("[menu19] row type %#x number %d parts on:%s\n", component, instance, shown.c_str());
+  LogRowParts(row, 0);
+}
+
 void GeneralRowHook(Hooked& h, int component) {
   const uint64_t menu = h.X(0), arg = h.X(1);
   const int instance = static_cast<int32_t>(h.X(2));
@@ -1109,6 +1192,7 @@ void GeneralRowHook(Hooked& h, int component) {
   const Kind* const k = KindOf(component);
   if (!k) {  // the game's own row stays; its dark back goes, the frame's shows (and its round corners)
     g_p.own_rows = true;
+    if (g_log) LogKeptRow(old, component, instance);
     uint32_t back = 0;
     HideBacks(old, 1.0f, &back);
     return;
@@ -1123,11 +1207,14 @@ void GeneralRowHook(Hooked& h, int component) {
   // What a paid worker brings extra is a line of its own.
   r.tip = k->tip ? Say(k->tip, component, instance) : std::string();
   if (!r.tip.empty()) r.h += P(16);
+  const bool slot = component == kSlot;
+  if (slot && !Part(k->lock_part, component, instance)) r.h += P(16);  // (its costs are a line of their own)
+  g_game_row = slot ? old : 0;
   r.who = WhoIs(component, instance);
   r.left = SecondsLeft(r.who.job);
   const bool locked = k->lock_part == -2 || (k->lock_part >= 0 && Part(k->lock_part, component, instance));
   Clock clock;
-  if (component == 0x1d) {
+  if (component == 0x1d || slot) {
     GeneralContents(top, r, false, &clock);  // (its button is all there is to press)
   } else if (locked || !k->id || (component == 0x15 && !Census())) {
     GeneralContents(top, r, false, nullptr);
@@ -1139,8 +1226,8 @@ void GeneralRowHook(Hooked& h, int component) {
     r.touch.push_back(Row{Touch(top, (buy ? k->buy_id : k->id) + instance, 0, 0, w, r.h, idle, held), 0, 0, w, r.h});
   }
   if (clock.e[0]) g_clocks.push_back(clock);
-  SetPosition(old, -30000.0f, 0.0f);
-  Hide(old);
+  if (!slot) SetPosition(old, -30000.0f, 0.0f), Hide(old);
+  g_game_row = 0;
   for (int n = 0; n < 5 && kHeights[component][n]; ++n) {
     const uint64_t e = Rect(top, 0, 0, 0, w, n ? 0 : r.h);
     Hide(e);

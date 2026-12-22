@@ -968,10 +968,14 @@ void GeneralContents(uint64_t parent, GeneralRow& r, bool held, Clock* clock) {
     side = right - edge + Text(parent, Say(k.time, c, i), true, 16, held ? kWhite : kRed, edge, P(10), 0, true).w;
   } else if (waits) {
   } else if (c == kSlot) {  // only the button takes the press: it spends things
-    const bool donuts = act == GameWords("UI_GetNow", "Get Now");
+    // Two presses (the provider's handler 0x87a35c): 0xaaa3 + row asks for donuts for what is missing, 0x529f + row
+    // opens the slot with what the player has. ARC_TEST_SLOT_UNLOCK=1: the second in any case, for a test.
+    static const bool test_unlock = SettingIs("ARC_TEST_SLOT_UNLOCK", '1');
+    const bool donuts = act == GameWords("UI_GetNow", "Get Now") && !test_unlock;
+    const int press = donuts ? k.id : 0x529f;
     const uint64_t plain = Container(0), under = Container(0);
     const float left = std::floor(std::min(Tab(plain, act, donuts ? kPink : kBlue, w, h), Tab(under, act, donuts ? kPinkHeld : kBlueHeld, w, h)));
-    const uint64_t e = Touch(parent, k.id + i, left, 0, w - left, h, plain, under);
+    const uint64_t e = Touch(parent, press + i, left, 0, w - left, h, plain, under);
     SetPosition(plain, -left, 0), SetPosition(under, -left, 0);
     r.touch.push_back(Row{e, 0, left, w - left, h});
     side = right - left;

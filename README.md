@@ -26,10 +26,10 @@ Many improvements have been added to improve the play experience on desktop. Mos
 * **Icons That Stay In Proportion to Zoom,** so a big town isn't buried under dollar signs and thumbs. Land price tags too.
 * **Enhanced Shopping Experience,** if you want it. Designed for a larger monitor: grid view, categories, filtering and sorting. The game's own store is still available.
 * **Enhanced Job List,** if you want it. Designed for a larger monitor and mouse controls: sorting, filtering, improved layout, option to open near the idle button.
-* **Census Quick Access Button:** the Town Census one click away, above the idle citizens button in the top left corner, once the Town Hall is built. It has a switch in the F1 settings.
+* **Census Quick Access Button:** the Town Census one click away in the top left corner, beside the idle citizens button, once the Town Hall is built. It has a switch in the F1 settings.
 * **Other Enhanced Dialogs,** such as the Town Census and building dialogs.
 * **Reward Pickup Enhancements,** picked up without the wait and/or combined into a single pile.
-* **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own. A smaller task list shows more tasks at once.
+* **Sizes** for the town screen's level and money bar, its top buttons, its bottom buttons and the task list, each on its own, from half size to double. A smaller task list shows more tasks at once.
 * **Mute Merrymakers:** no sound when you click one in the winter event.
 * **Smooth edges:** the town is drawn at 1.5 or 2 times the window's size and scaled down to reduce jagged edges.
 * **Skip Login Screen,** if you want it: skips the "tap to play" screen and goes straight into town. For online play, switch it on only after you have logged in.

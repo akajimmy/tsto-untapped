@@ -332,6 +332,11 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
   // focus and i click back into the window the first click does not register"). SDL drops it by default; his log
   // showed no mouse press after each "focus gained" for the click that caused it.
   SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+  // The window is drawn at the screen's own pixels whatever Windows' scale setting (GitHub issue 3, 2026-12-19, a
+  // 4K television: everything large and blurred, the Sizes at 50 no help). Without this Windows tells the game the
+  // screen is smaller by its scale (3840 wide at 300 percent: 1280), the game draws that small picture and Windows
+  // stretches it. At 100 percent nothing changes. ARC_DPI_AWARE=0 leaves it as it was.
+  if (const char* e = getenv("ARC_DPI_AWARE"); !e || *e != '0') SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     if (err) *err = SDL_GetError();
     return false;
@@ -367,6 +372,16 @@ bool Window::Open(const char* title, int width, int height, std::string* err,
   if (!w) {
     if (err) *err = SDL_GetError();
     return false;
+  }
+  {
+    float dpi = 0.0f;
+    int lw = 0, lh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(w, &lw, &lh);
+    SDL_GL_GetDrawableSize(w, &pw, &ph);
+    const int at = SDL_GetWindowDisplayIndex(w);
+    if (at >= 0 && SDL_GetDisplayDPI(at, nullptr, &dpi, nullptr) == 0)
+      fprintf(stderr, "[window] the screen's scale is %.0f percent; the window asked for %dx%d and draws %dx%d\n",
+              dpi / 96.0f * 100.0f, lw, lh, pw, ph);
   }
 #if defined(_WIN32)
   if (hidden) {

@@ -3526,6 +3526,7 @@ int main(int argc, char** argv) {
       const bool mouse_ui = [] { const char* v = arc::LiveSetting("ARC_MOUSE_UI"); return v && *v == '1'; }();
       struct MouseUi {
         uint64_t button = 0;  // the button held by the mouse, 0 when none
+        uint64_t twin = 0;    // a second button of the same screen lying exactly under it, pressed with it
         int down_x = 0, down_y = 0;
         bool drag = false;    // the click became a touch drag: pass the rest through until the button goes up
         bool store = false;   // the drag is the store's rows or scrollbar (mods::StoreDragStart): no touch
@@ -3622,15 +3623,20 @@ int main(int argc, char** argv) {
       struct UiBox { int menu; int id; float x0, y0, x1, y1; };
       int last_hit_menu = -1;       // the screen the last button_at hit is in
       bool last_hit_popup = false;  // the last button_at hit is in a non-HUD menu (popup, store): a drag may scroll it
+      // Two buttons of one screen with the same box: the game's touch presses both (edit mode's monorail pieces, screen
+      // 114: the piece's button and one over it; a touch logged SelectButton and SelectedButton, the click only the
+      // upper one, which picks nothing. GitHub issue 4, 2026-12-22). The lower one of the last button_at hit, or 0.
+      uint64_t last_hit_twin = 0;
       auto button_at = [&](int px, int py, bool verbose, std::vector<UiBox>* all = nullptr) -> uint64_t {
         const uint64_t base = ctx.image_base;
         const uint64_t mgr = ui_rd8(base + 0x1ae0128);
         if (!mgr) return 0;
         struct Affine { float a, b, c, d, tx, ty; };
         struct Clip { float x0, y0, x1, y1; };  // window pixels; a scrolling list's own area (see below)
-        uint64_t best = 0;
+        uint64_t best = 0, twin = 0;
         bool best_popup = false;
-        int visited = 0;
+        int visited = 0, best_menu = -1;
+        float best_box[4] = {};
         std::function<void(uint64_t, const Affine&, int, int, const Clip&)> walk =
             [&](uint64_t node, const Affine& P, int depth, int menu_id, const Clip& C) {
           if (!node || depth > 24 || ++visited > 6000) return;
@@ -3666,7 +3672,13 @@ int main(int argc, char** argv) {
               if (verbose)
                 fprintf(stderr, "[mouseui]   hit menu %d button %#llx id %#x box %.0f,%.0f-%.0f,%.0f\n", menu_id,
                         static_cast<unsigned long long>(node), ui_rd4(node + 0x90), x0, y0, x1, y1);
-              if (!hud || !best_popup) { best = node; best_popup = !hud; last_hit_menu = menu_id; }
+              if (!hud || !best_popup) {
+                const bool same = best && best_menu == menu_id && std::fabs(best_box[0] - x0) < 1.5f && std::fabs(best_box[1] - y0) < 1.5f &&
+                                  std::fabs(best_box[2] - x1) < 1.5f && std::fabs(best_box[3] - y1) < 1.5f;
+                twin = same ? best : 0;
+                best = node; best_popup = !hud; last_hit_menu = best_menu = menu_id;
+                best_box[0] = x0, best_box[1] = y0, best_box[2] = x1, best_box[3] = y1;
+              }
             }
           }
           const uint64_t holder = ui_rd8(node + 0x138);
@@ -3737,10 +3749,11 @@ int main(int argc, char** argv) {
               fprintf(stderr, "[mouseui]   hit indicator type %d item %#llx button %#llx hit box %.0f,%.0f-%.0f,%.0f\n",
                       ib.type, static_cast<unsigned long long>(ib.item), static_cast<unsigned long long>(ib.button),
                       ib.hx0, ib.hy0, ib.hx1, ib.hy1);
-            if (cx * cx + cy * cy < best_d) { best_d = cx * cx + cy * cy; best = ib.button; }
+            if (cx * cx + cy * cy < best_d) { best_d = cx * cx + cy * cy; best = ib.button; twin = 0; }
           }
         }
         last_hit_popup = best && best_popup;
+        last_hit_twin = twin;
         return best;
       };
       // Where the open dialog is (2026-12-16, Nick: "know where the active dialog is if it's open and any click that
@@ -3776,6 +3789,10 @@ int main(int argc, char** argv) {
           switch (id) {
             case 0: case 1: case 2: case 3: case 4: case 24: case 25: case 71: case 75:          // the HUDs and maps
             case 7: case 67: case 98: case 114: case 135:                                        // placing things
+            // ... and the line of instruction over the town (40, eMenu_InfoText: the tutorial's "Place the Simpson House
+            // in the shaded in area"). It was the open dialog, so the check that places the house, a button of screen 6,
+            // was a click outside it and Back was sent, which there asks to quit (GitHub issue 2, 2026-12-21).
+            case 40:
             // ... and edit mode's own bar (5) and the confirm / cancel buttons beside what is being placed (6): a
             // click in the town there lays a road or picks the next thing to move (Nick, 2026-12-18: Back was sent
             // 7 times while laying roads, and once out of edit mode).
@@ -3901,7 +3918,10 @@ int main(int argc, char** argv) {
         // the town picture's preview, 153, over a message: Save counted as outside the message and closed it).
         for (const int over : {8, 9, 10, 11, 31, 34, 35, 66, 110, 152, 153, 154})
           if (menu_since[over] > menu_since[d.menu]) return false;
-        if (button_at(x, y, false) && last_hit_menu >= 0 && d.menus[last_hit_menu]) return false;
+        // A button of the dialog is inside it wherever it is. The confirm and cancel buttons beside what is being placed
+        // (6) and edit mode's bar (5) are pressed whatever else shows: they belong to the town, not to a dialog.
+        if (button_at(x, y, false) && last_hit_menu >= 0 && (d.menus[last_hit_menu] || last_hit_menu == 5 || last_hit_menu == 6))
+          return false;
         constexpr float kEdge = 10;  // (a frame's corners are pictures beside the panels)
         return x < d.x0 - kEdge || x > d.x1 + kEdge || y < d.y0 - kEdge || y > d.y1 + kEdge;
       };
@@ -4276,10 +4296,16 @@ int main(int argc, char** argv) {
             return true;
           }
           mui.button = b;
+          mui.twin = last_hit_twin;
           mui.list = last_hit_popup;
           mui.down_x = q.x;
           mui.down_y = q.y;
           mui.down_t = std::chrono::steady_clock::now();
+          if (mui.twin) {
+            ui_guest(B + 0x13ff4c8, {mui.twin, static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y)});
+            fprintf(stderr, "[mouseui] press button %#llx id %#x, the one under it with the same box\n",
+                    static_cast<unsigned long long>(mui.twin), ui_rd4(mui.twin + 0x90));
+          }
           ui_guest(B + 0x13ff4c8, {b, static_cast<uint32_t>(q.x), static_cast<uint32_t>(q.y)});
           fprintf(stderr, "[mouseui] press button %#llx id %#x\n", static_cast<unsigned long long>(b), ui_rd4(b + 0x90));
           return true;
@@ -4429,8 +4455,11 @@ int main(int argc, char** argv) {
           long long ms = 0;
           if (!drag_past(q.x, q.y, &dist, &ms)) return true;
           // Became a drag: let go of the button (if it is still on screen) and start a touch drag where the press was.
-          if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
-          mui.button = 0;
+          if (button_at(mui.down_x, mui.down_y, false) == b) {
+            if (mui.twin && last_hit_twin == mui.twin) ui_guest(B + 0x13ff5dc, {mui.twin});
+            ui_guest(B + 0x13ff5dc, {b});
+          }
+          mui.button = mui.twin = 0;
           if (mods::StoreDragStart(mui.down_x, mui.down_y)) {
             mui.store = true;
             mods::StoreDragTo(q.y);
@@ -4446,6 +4475,7 @@ int main(int argc, char** argv) {
         }
         // Up: the button's own release when the mouse is still over it, otherwise a cancel.
         const bool over = button_at(q.x, q.y, false) == b;
+        const uint64_t twin = mui.twin && last_hit_twin == mui.twin ? mui.twin : 0;  // (still there, under it)
         // A message (MessageAction, screen 12) takes the game's button handler back in every frame (0xee95bc) and keeps
         // the one it took it from at +0x88. With another screen opened over it (the town picture's preview over
         // "Sideshow Bob has been spotted", case portrait, 2026-12-16) that screen's first press answered the hidden
@@ -4459,10 +4489,16 @@ int main(int argc, char** argv) {
             fprintf(stderr, "[mouseui] screen %d lies over a message: the press goes to the screen\n", last_hit_menu);
           }
         }
-        if (over) ui_guest(B + 0x13ff570, {b});
-        else if (button_at(mui.down_x, mui.down_y, false) == b) ui_guest(B + 0x13ff5dc, {b});
+        if (over) {
+          if (twin) ui_guest(B + 0x13ff570, {twin});
+          // (the lower one's press may have taken the upper one away: it is released only if it is still the one there)
+          if (!twin || button_at(q.x, q.y, false) == b) ui_guest(B + 0x13ff570, {b});
+        } else if (button_at(mui.down_x, mui.down_y, false) == b) {
+          if (mui.twin && last_hit_twin == mui.twin) ui_guest(B + 0x13ff5dc, {mui.twin});
+          ui_guest(B + 0x13ff5dc, {b});
+        }
         fprintf(stderr, "[mouseui] frame %ld up %d,%d: %s\n", frames, q.x, q.y, over ? "button released (click)" : "cancelled");
-        mui.button = 0;
+        mui.button = mui.twin = 0;
         return true;
       };
       // Cutscene videos (local, 2026-12-02, Nick: a quest cutscene left his game on a black screen, "Play the

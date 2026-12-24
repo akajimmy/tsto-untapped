@@ -68,6 +68,22 @@ void LayoutMenuHook(Hooked& h) {
   h.Original();
   Ref<float>(manager + kManagerScale) = before;
   if (laid) detail::HudMenuLaidOut(id, menu);
+  // The bottom buttons' area is what the game places a building's or a character's panel by (menu 19; GitHub issue 4,
+  // 2026-12-22: with Bottom Buttons at 50 the panel stood off the window's right edge, at 70 half off; 0x9046b0 and
+  // 14 routines like it give the panel the area +0x94 wide and +0x98 less +0xa0 high). Laid out, the menu says the
+  // window's size again. Not the other sized menus: the task list counts its rows by its own.
+  if (menu && id == 24 && size != 1.0f && !SettingOff("ARC_HUD_BOTTOM_AREA")) {
+    static int said = 0;
+    if (said++ < 3)
+      Log("[mods] menu %d: laid out on %.0fx%.0f, says %.0fx%.0f again\n", id, Ref<float>(menu + 0x94), Ref<float>(menu + 0x98),
+          Ref<float>(menu + 0x94) / scale, Ref<float>(menu + 0x98) / scale);
+    Ref<float>(menu + 0x94) /= scale, Ref<float>(menu + 0x98) /= scale;
+    // (+0xa0: the height the game keeps for the buttons, a share of the area it was laid out on, 270 of 1080)
+    // The game writes it when the menu is made, not at each layout: it is brought down once for each value it writes.
+    static uint32_t mine = 0xffffffff;
+    if (Ref<uint32_t>(menu + 0xa0) != mine)
+      mine = Ref<uint32_t>(menu + 0xa0) = static_cast<uint32_t>(static_cast<float>(Ref<uint32_t>(menu + 0xa0)) / scale + 0.5f);
+  }
   if (size == 1.0f) Log("[mods] menu %d laid out %.3f times the window, to fit\n", id, scale);
 }
 

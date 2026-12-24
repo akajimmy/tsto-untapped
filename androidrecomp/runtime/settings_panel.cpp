@@ -96,9 +96,12 @@ constexpr Choice kSpeeds[] = {{"slow", "1.05", L"Slow"}, {"normal", "1.1", L"Nor
 // Store UI Size (Nick, 2026-12-08: "make that a tweakable setting (Store UI Size, scales the whole thing)"): the new
 // store's whole screen scaled about the centre (mods/store_src.cpp StoreUiSize, ARC_STORE_UI_SIZE, percent).
 constexpr Choice kStoreSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"}, {"70", "70", L"70%"}};
-// The HUD's sizes (Nick, 2026-12-17: a size for each group; mods/hud.cpp, percent).
-constexpr Choice kHudSizes[] = {{"100", "100", L"Full"}, {"90", "90", L"90%"}, {"80", "80", L"80%"},
-                                {"70", "70", L"70%"},    {"60", "60", L"60%"}, {"50", "50", L"50%"}};
+// The HUD's sizes (Nick, 2026-12-17: a size for each group; mods/hud.cpp, percent). Over 100 since 2026-12-23 (Nick:
+// "add hud sizes over 100"), for a large screen drawn at its own pixels, where the game's HUD is small.
+constexpr Choice kHudSizes[] = {{"200", "200", L"200%"}, {"175", "175", L"175%"}, {"150", "150", L"150%"},
+                                {"125", "125", L"125%"}, {"110", "110", L"110%"}, {"100", "100", L"Full"},
+                                {"90", "90", L"90%"},    {"80", "80", L"80%"},    {"70", "70", L"70%"},
+                                {"60", "60", L"60%"},    {"50", "50", L"50%"}};
 // New Store (Nick, 2026-12-09: "Add the switch"): a toggle whose settings.ini words are these, off then on. play.ps1
 // turns enhanced into ARC_STORE_GRID; the store's hooks go in while the game loads, so it is for the next start.
 constexpr Choice kStoreLayouts[] = {{"vanilla", "", L""}, {"enhanced", "", L""}};
@@ -213,13 +216,13 @@ constexpr Item kItems[] = {
      L"No sound when you click one (winter event)", kNow, false, -1, nullptr, 0, 0},
     // Sizes (Nick, 2026-12-17)
     {L"TOWN SCREEN", false, kChoice, "HudSizeBar", "ARC_HUD_SIZE_BAR", L"Level and Money Bar", L"With the task book", kNow, false, -1,
-     kHudSizes, 6, 0},
+     kHudSizes, 11, 5},
     {L"TOWN SCREEN", false, kChoice, "HudSizeRound", "ARC_HUD_SIZE_ROUND", L"Top Buttons",
-     L"Idle citizens, daily and event buttons, zoom bar", kNow, false, -1, kHudSizes, 6, 0},
+     L"Idle citizens, daily and event buttons, zoom bar", kNow, false, -1, kHudSizes, 11, 5},
     {L"TOWN SCREEN", false, kChoice, "HudSizeBottom", "ARC_HUD_SIZE_BOTTOM", L"Bottom Buttons", L"Friends, move and build",
-     kNow, false, -1, kHudSizes, 6, 0},
+     kNow, false, -1, kHudSizes, 11, 5},
     {L"TOWN SCREEN", false, kChoice, "HudSizeTasks", "ARC_HUD_SIZE_TASKS", L"Task List",
-     L"Smaller shows more tasks at once", kNow, false, -1, kHudSizes, 6, 0},
+     L"Smaller shows more tasks at once", kNow, false, -1, kHudSizes, 11, 5},
 };
 constexpr int kCount = static_cast<int>(sizeof(kItems) / sizeof(kItems[0]));
 static_assert(std::string_view(kItems[kRowIcons].key) == "ShrinkIndicatorsWithZoom");

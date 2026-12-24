@@ -98,7 +98,7 @@ struct Sizes {
 
 float Percent(const char* name) {
   const float v = SettingFloat(name, 100.0f) / 100.0f;
-  return v >= 0.4f && v <= 1.5f ? v : 1.0f;
+  return v >= 0.4f && v <= 2.0f ? v : 1.0f;
 }
 Sizes Now() {
   return {Percent("ARC_HUD_SIZE_BAR"), Percent("ARC_HUD_SIZE_ROUND"), Percent("ARC_HUD_SIZE_BOTTOM"), Percent("ARC_HUD_SIZE_TASKS")};

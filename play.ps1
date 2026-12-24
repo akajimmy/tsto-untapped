@@ -136,9 +136,9 @@ if ($settings.ContainsKey("StoreUISize") -and $settings.StoreUISize -match '^(5\
     $envs.ARC_STORE_UI_SIZE = $settings.StoreUISize
 }
 # HudSizeBar, HudSizeRound, HudSizeBottom, HudSizeTasks (2026-12-17): the sizes of the town screen's level bar, top
-# buttons, bottom buttons and task list, in percent, 50 to 100 (ARC_HUD_SIZE_...; F1 panel: Sizes).
+# buttons, bottom buttons and task list, in percent, 50 to 200 (ARC_HUD_SIZE_...; F1 panel: Sizes).
 foreach ($k in "Bar", "Round", "Bottom", "Tasks") {
-    if ($settings.ContainsKey("HudSize$k") -and $settings["HudSize$k"] -match '^([5-9]\d|100)$') { $envs["ARC_HUD_SIZE_$($k.ToUpper())"] = $settings["HudSize$k"] }
+    if ($settings.ContainsKey("HudSize$k") -and $settings["HudSize$k"] -match '^([5-9]\d|1\d\d|200)$') { $envs["ARC_HUD_SIZE_$($k.ToUpper())"] = $settings["HudSize$k"] }
 }
 # StoreSort and StoreFilters (2026-12-08): the new store's sort and filter bar, written by the game when they change
 # (mods\store_src.cpp). StoreSort: store, low, high, newest, name, cashhour or xphour. StoreFilters: a comma list of
